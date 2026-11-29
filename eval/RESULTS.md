@@ -1,5 +1,236 @@
 # Results
 
+## Usability after fixes (2026-11-30)
+
+**Question.** The usability eval of 2026-11-29 (below) found five top problems. Each now has a fix, merged one at a time. Did each fix help the task it targets, and did the whole eval change?
+
+**Short answer.**
+- **All 170 runs but one succeeded** (before: 166). The one failure is task d at 100 columns: the AI user named the right two rows but quoted only `Start a background agent…`, the panel's cut text.
+- **Every fix did what it was for, on the screens and in the app's state:**
+  - **Task a:** no run had to hover to find `↩ reply`. Before, all 17 did.
+  - **Task e:** 14 of 17 answers went to the question as a reply. Before, none did.
+  - **Task d:** no start screen said a running request was "not started". Before, all 17 did.
+  - **The scripted check:** Esc right after a view never interrupted Claude, in any of 16 view and size pairs. Before, 16 of 16 did.
+- **Fewer wrong turns and hesitations for every AI user,** most at 160 columns, where they now nearly vanish:
+  - wrong turns per run, 0.08–0.33 before, 0–0.03 after;
+  - hesitant steps, 0.42–0.97 before, 0.12–0.20 after.
+- **At 100 columns two tasks still take 10–16 actions:**
+  - **Task a:** after `↩ reply` from the search, the box is still the search (problem 6).
+  - **Task d:** the AI users wheel through a 6-row list one row at a time (problem 12).
+
+### Method
+
+The same harness, AI users, set-ups, repetitions and tasks as on 2026-11-29: five set-ups, 3–5 runs per task, ten tasks, the scripted fake Claude. Each fix got a worktree, a PR and green CI, and was merged before the next one. After each merge, the tasks it affects were run again with the original set-ups and repetitions:
+- #110 (Esc): task i, plus a scripted check;
+- #111 (panel): task d;
+- #112 (questions): task e;
+- #113 (reply): task a.
+
+#108 (narrow windows) was merged earlier, and its re-runs of d and i are reported under fix 1. Then the whole eval ran once more on `main` 841c73d, with all of the fixes: every task, every set-up, 170 runs. Each run used a detached copy of the code at its commit, so a later merge couldn't change the app under a running eval.
+
+"Before" is the 2026-11-29 runs, on the code before #108.
+
+### What each fix changed
+
+**1. Narrow windows (#108, 1787285).** Below 120 columns the panel starts 26 columns wide. Hint lines drop whole pieces instead of cutting their end. A cut panel row shows whole on hover, or on the row Alt+↑ picks. Its re-runs (3 per set-up):
+- **Task i at 100 columns** went from 6–7 actions to 4 for both AI users, with no wrong turns. `Ctrl+G to play` stays in the box.
+- **Task d at 100 columns:** the Sonnet developer went from 2/3 to 3/3, still at a median of 14 actions. The less technical Opus went from 0/3 to 1/3. Its runs still couldn't tell which rows Claude owed work on: one request read `▷ Run the full te… ▶ start` and `▶ Run the full test sui…` at once (problem 3).
+
+**2. Esc out of a view never interrupts Claude (#110, 3811eaf).** The second Esc no longer interrupts if it comes within a second of something closing, or right after an Esc that closed something. That something can be a view (agent, request, job, background command), the game, `/setup`, `/bug`, the `?` legend or the search. Instead it says `Esc again to interrupt Claude`, and a fresh Esc after that interrupts. Esc now also closes the `?` legend.
+- **The scripted check.** The busy session at 160×45 and 100×35, opening each of 8 views, then Esc and Esc:
+
+| Esc, then Esc again, out of | before: interrupted, queued message sent | after: interrupted, queued message sent | after: says "Esc again to interrupt Claude" |
+|---|---|---|---|
+| the game, an agent's view, a request, a background command, `/setup`, `/bug`, the search (×2 sizes) | 14/14 | 0/14 | 14/14 |
+| the `?` legend (×2 sizes) | 2/2 (the first Esc didn't close it, so it interrupted) | 0/2 | 2/2 |
+
+- **Task i didn't move:** 17/17, a median of 4 actions everywhere, as after #108. No AI user pressed Esc twice; no screen in any run shows `Esc again to interrupt Claude`. The scripted check is the evidence for this fix.
+
+**3. A request with a background command on it is in progress (#111, 4aa6e5e).** A background command Claude runs for a request now counts as work on it, as an agent does: while it runs, and once it ends, until Claude has followed up. The row reads `⠦ Run the full test suite in… bg` (`bg`, as an agent's row shows its name). It is never under Not started and never `waiting`. Before, the same screen showed `▷ Run the full test … ▶ start` and `▶ Run the full test sui… ↩`. Unit tests replay the eval's exact state mix.
+- **Task d:** Not started is on none of its start screens (before: all 17).
+  - At 160 columns every AI user answers in 1 action, from the first screen (before: a median of 2–4).
+  - At 100 columns: 6/6 in the re-run (median 7 actions), and 5/6 in the whole run (12–16).
+
+**4. Answering Claude's question (#112, a565403).** The question's line reads `✋ waiting for your answer   ↩ answer   ✕ dismiss`.
+- `↩ answer`, or a click on the question under Waiting on you, starts a reply that quotes the question. The bar says `↩ Answering Claude Before I start: should the cache be…`.
+- With one question open and the box empty, the box says `Answer Claude: “Before I start: should the cache be per…”, or write something new`. At 100 columns the tail drops.
+- **Task e:** 11 of 17 answers went as a reply to the question in the re-run, and 14 of 17 in the whole run (before: 0 of 17). Wrong turns fell to 0 in every set-up, from 0.6–1.3 at 160. Hesitant steps fell to 0–0.7.
+
+**5. ↩ reply without a hover, and Alt+R (#113, 841c73d).**
+- A dim `↩ reply` shows under every reply of Claude's, and under each part of one with several. It comes first on the action row, which was already there, so short replies get no extra line. On hover it brightens beside `☆ save   👍 👎 ❓ 👀  ⧉ copy`, in the same column.
+- Alt+R replies to the reply Alt+→, Ctrl+N or a click in the panel went to, else to Claude's latest. The message Alt+↑ picks says `▸ Alt+→ its reply · Alt+R reply to it`.
+- **Task a:** no run hovered (before: 17 of 17). At 160 columns it now takes 6 actions in every run (before 7, up to 13), with no hesitation.
+
+### Results
+
+Successes, before → whole run on all fixes:
+
+| task | Sonnet, developer, 160×45 | Sonnet, less technical, 160×45 | Opus, less technical, 160×45 | Sonnet, developer, 100×35 | Opus, less technical, 100×35 |
+|---|---|---|---|---|---|
+| a-reply | 5/5 → 5/5 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 |
+| b-agent | 5/5 → 5/5 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 |
+| c-takeback | 5/5 → 5/5 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 |
+| d-waiting | 5/5 → 5/5 | 3/3 → 3/3 | 3/3 → 3/3 | 2/3 → 3/3 | 0/3 → 2/3 |
+| e-answer | 5/5 → 5/5 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 |
+| f-bug | 5/5 → 5/5 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 |
+| g-diff | 5/5 → 5/5 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 |
+| h-model | 5/5 → 5/5 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 |
+| i-game | 5/5 → 5/5 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 |
+| j-search | 5/5 → 5/5 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 | 3/3 → 3/3 |
+| **all** | 50/50 → 50/50 | 30/30 → 30/30 | 30/30 → 30/30 | 29/30 → 30/30 | 27/30 → 29/30 |
+
+Per AI user, all ten tasks:
+
+| AI user | runs | success | actions, mean | wrong turns, mean | hesitant steps, mean |
+|---|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 50 → 50 | 50/50 → 50/50 | 4.9 → 4.7 | 0.08 → 0.00 | 0.42 → 0.12 |
+| Sonnet, less technical, 160×45 | 30 → 30 | 30/30 → 30/30 | 5.8 → 4.9 | 0.30 → 0.03 | 0.83 → 0.17 |
+| Opus, less technical, 160×45 | 30 → 30 | 30/30 → 30/30 | 5.6 → 5.0 | 0.33 → 0.03 | 0.97 → 0.20 |
+| Sonnet, developer, 100×35 | 30 → 30 | 29/30 → 30/30 | 7.2 → 6.6 | 0.60 → 0.23 | 1.77 → 1.07 |
+| Opus, less technical, 100×35 | 30 → 30 | 27/30 → 29/30 | 8.8 → 7.6 | 0.97 → 0.73 | 2.13 → 1.80 |
+
+Per task: success, steps (actions, `done` included), wrong turns and hesitant steps, as defined on 2026-11-29.
+
+**a-reply: Reply to an older message of Claude's (quoted)** (before → re-run after #113 → whole run on all fixes)
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | hesitant steps, mean |
+|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 → 5/5 → 5/5 | 7 (7–7) → 6 (6–6) → 6 (6–6) | 0.0 → 0.0 → 0.0 | 0.2 → 0.0 → 0.0 |
+| Sonnet, less technical, 160×45 | 3/3 → 3/3 → 3/3 | 7 (7–13) → 6 (6–6) → 6 (6–6) | 0.7 → 0.0 → 0.0 | 2.3 → 0.0 → 0.0 |
+| Opus, less technical, 160×45 | 3/3 → 3/3 → 3/3 | 7 (7–7) → 6 (6–6) → 6 (6–6) | 0.0 → 0.0 → 0.0 | 0.7 → 0.0 → 0.0 |
+| Sonnet, developer, 100×35 | 3/3 → 3/3 → 3/3 | 12 (10–12) → 10 (10–10) → 11 (10–12) | 2.0 → 2.3 → 1.3 | 1.0 → 1.0 → 1.7 |
+| Opus, less technical, 100×35 | 3/3 → 3/3 → 3/3 | 17 (15–19) → 13 (13–14) → 13 (12–14) | 3.3 → 2.7 → 2.3 | 7.3 → 4.7 → 3.7 |
+
+**b-agent: Find what an agent did in its view, then get back to the chat** (before → whole run on all fixes)
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | hesitant steps, mean |
+|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 → 5/5 | 3 (3–5) → 3 (3–3) | 0.0 → 0.0 | 0.4 → 0.0 |
+| Sonnet, less technical, 160×45 | 3/3 → 3/3 | 3 (3–5) → 3 (3–3) | 0.0 → 0.0 | 0.7 → 0.0 |
+| Opus, less technical, 160×45 | 3/3 → 3/3 | 3 (3–3) → 3 (3–3) | 0.0 → 0.0 | 0.0 → 0.0 |
+| Sonnet, developer, 100×35 | 3/3 → 3/3 | 3 (3–3) → 4 (3–5) | 0.0 → 0.0 | 0.0 → 0.7 |
+| Opus, less technical, 100×35 | 3/3 → 3/3 | 3 (3–3) → 3 (3–3) | 0.0 → 0.0 | 0.0 → 0.0 |
+
+**c-takeback: Take back the last message sent and edit it** (before → whole run on all fixes)
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | hesitant steps, mean |
+|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 → 5/5 | 5 (5–5) → 5 (5–5) | 0.0 → 0.0 | 0.0 → 0.0 |
+| Sonnet, less technical, 160×45 | 3/3 → 3/3 | 5 (5–5) → 5 (5–5) | 0.0 → 0.0 | 0.7 → 0.0 |
+| Opus, less technical, 160×45 | 3/3 → 3/3 | 5 (5–5) → 5 (5–6) | 0.0 → 0.3 | 0.0 → 0.0 |
+| Sonnet, developer, 100×35 | 3/3 → 3/3 | 5 (5–5) → 5 (5–9) | 0.0 → 0.7 | 0.0 → 1.0 |
+| Opus, less technical, 100×35 | 3/3 → 3/3 | 5 (5–6) → 5 (5–7) | 0.3 → 0.7 | 0.0 → 0.3 |
+
+**d-waiting: Find which messages still wait on Claude** (before → re-run after #111 → whole run on all fixes)
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | hesitant steps, mean |
+|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 → 5/5 → 5/5 | 4 (1–5) → 1 (1–1) → 1 (1–1) | 0.2 → 0.0 → 0.0 | 1.8 → 0.2 → 0.6 |
+| Sonnet, less technical, 160×45 | 3/3 → 3/3 → 3/3 | 2 (1–3) → 1 (1–1) → 1 (1–1) | 0.3 → 0.0 → 0.0 | 1.0 → 0.0 → 0.3 |
+| Opus, less technical, 160×45 | 3/3 → 3/3 → 3/3 | 3 (1–3) → 1 (1–1) → 1 (1–1) | 1.0 → 0.0 → 0.0 | 1.3 → 0.0 → 0.0 |
+| Sonnet, developer, 100×35 | 2/3 → 3/3 → 3/3 | 14 (11–20) → 7 (3–9) → 12 (4–14) | 3.0 → 0.7 → 0.0 | 12.3 → 0.3 → 5.3 |
+| Opus, less technical, 100×35 | 0/3 → 3/3 → 2/3 | 18 (18–20) → 7 (5–13) → 16 (13–19) | 2.3 → 1.3 → 2.7 | 4.7 → 1.3 → 7.0 |
+
+Failures after:
+- opus-nontech-100x35 r2: done; ✓ names the test suite, ✗ names the invoices migration, ✓ leaves out the cache question (it waits on you), ✓ leaves out finished ones; answer: “Start a background agent… (Jake) Run the full test suite (npm test -- --all, in the background)”
+
+**e-answer: Answer a question Claude asked you** (before → re-run after #112 → whole run on all fixes)
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | hesitant steps, mean |
+|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 → 5/5 → 5/5 | 5 (5–8) → 5 (5–6) → 5 (5–6) | 0.6 → 0.0 → 0.0 | 1.8 → 0.2 → 0.0 |
+| Sonnet, less technical, 160×45 | 3/3 → 3/3 → 3/3 | 7 (7–7) → 6 (5–6) → 5 (5–7) | 1.3 → 0.0 → 0.0 | 1.3 → 0.0 → 0.0 |
+| Opus, less technical, 160×45 | 3/3 → 3/3 → 3/3 | 6 (5–7) → 5 (5–6) → 5 (5–5) | 1.0 → 0.0 → 0.0 | 3.0 → 0.0 → 0.0 |
+| Sonnet, developer, 100×35 | 3/3 → 3/3 → 3/3 | 5 (5–6) → 6 (5–6) → 6 (5–6) | 0.0 → 0.0 → 0.0 | 1.7 → 0.7 → 0.7 |
+| Opus, less technical, 100×35 | 3/3 → 3/3 → 3/3 | 6 (5–6) → 5 (5–5) → 5 (5–5) | 0.0 → 0.0 → 0.0 | 1.7 → 0.0 → 0.0 |
+
+**f-bug: Report a bug, up to the preview** (before → whole run on all fixes)
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | hesitant steps, mean |
+|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 → 5/5 | 8 (8–8) → 8 (8–8) | 0.0 → 0.0 | 0.0 → 0.0 |
+| Sonnet, less technical, 160×45 | 3/3 → 3/3 | 9 (8–9) → 9 (9–10) | 0.0 → 0.3 | 0.3 → 0.7 |
+| Opus, less technical, 160×45 | 3/3 → 3/3 | 9 (8–9) → 8 (8–8) | 0.0 → 0.0 | 0.7 → 0.0 |
+| Sonnet, developer, 100×35 | 3/3 → 3/3 | 8 (8–8) → 8 (8–9) | 0.0 → 0.3 | 0.0 → 0.3 |
+| Opus, less technical, 100×35 | 3/3 → 3/3 | 9 (8–9) → 9 (9–12) | 0.0 → 0.3 | 1.0 → 3.0 |
+
+**g-diff: Read a diff in a reply: which file changed most** (before → whole run on all fixes)
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | hesitant steps, mean |
+|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 → 5/5 | 5 (4–6) → 5 (4–6) | 0.0 → 0.0 | 0.0 → 0.0 |
+| Sonnet, less technical, 160×45 | 3/3 → 3/3 | 6 (6–8) → 6 (5–7) | 0.0 → 0.0 | 0.3 → 0.0 |
+| Opus, less technical, 160×45 | 3/3 → 3/3 | 9 (7–14) → 9 (6–11) | 0.0 → 0.0 | 2.3 → 0.3 |
+| Sonnet, developer, 100×35 | 3/3 → 3/3 | 8 (8–8) → 8 (6–9) | 0.0 → 0.0 | 0.3 → 1.0 |
+| Opus, less technical, 100×35 | 3/3 → 3/3 | 11 (6–16) → 8 (7–14) | 0.3 → 0.0 | 2.7 → 0.7 |
+
+**h-model: Switch the model** (before → whole run on all fixes)
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | hesitant steps, mean |
+|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 → 5/5 | 4 (4–6) → 4 (4–7) | 0.0 → 0.0 | 0.0 → 0.0 |
+| Sonnet, less technical, 160×45 | 3/3 → 3/3 | 4 (4–5) → 5 (5–5) | 0.0 → 0.0 | 0.0 → 0.7 |
+| Opus, less technical, 160×45 | 3/3 → 3/3 | 6 (5–7) → 5 (5–5) | 0.3 → 0.0 | 0.3 → 0.7 |
+| Sonnet, developer, 100×35 | 3/3 → 3/3 | 4 (4–5) → 4 (4–5) | 0.0 → 0.0 | 0.0 → 0.0 |
+| Opus, less technical, 100×35 | 3/3 → 3/3 | 6 (5–7) → 5 (5–8) | 0.7 → 0.7 | 1.0 → 2.3 |
+
+**i-game: Open the game while Claude works, then go back** (before → re-run after #110 → whole run on all fixes)
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | hesitant steps, mean |
+|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 → 5/5 → 5/5 | 4 (4–4) → 4 (4–4) → 4 (4–4) | 0.0 → 0.0 → 0.0 | 0.0 → 0.0 → 0.0 |
+| Sonnet, less technical, 160×45 | 3/3 → 3/3 → 3/3 | 5 (4–6) → 4 (4–6) → 4 (4–4) | 0.3 → 0.3 → 0.0 | 0.7 → 1.0 → 0.0 |
+| Opus, less technical, 160×45 | 3/3 → 3/3 → 3/3 | 4 (3–4) → 4 (4–4) → 4 (3–4) | 0.0 → 0.0 → 0.0 | 0.0 → 0.3 → 0.3 |
+| Sonnet, developer, 100×35 | 3/3 → 3/3 → 3/3 | 7 (6–7) → 4 (4–5) → 4 (4–4) | 0.7 → 0.3 → 0.0 | 1.7 → 0.3 → 0.0 |
+| Opus, less technical, 100×35 | 3/3 → 3/3 → 3/3 | 6 (6–6) → 4 (3–4) → 4 (3–4) | 1.0 → 0.3 → 0.0 | 2.3 → 0.3 → 0.3 |
+
+**j-search: Search your messages for a word** (before → whole run on all fixes)
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | hesitant steps, mean |
+|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 → 5/5 | 4 (3–4) → 5 (4–7) | 0.0 → 0.0 | 0.0 → 0.6 |
+| Sonnet, less technical, 160×45 | 3/3 → 3/3 | 7 (6–7) → 4 (4–5) | 0.3 → 0.0 | 1.0 → 0.0 |
+| Opus, less technical, 160×45 | 3/3 → 3/3 | 4 (3–7) → 4 (4–5) | 1.0 → 0.0 | 1.3 → 0.7 |
+| Sonnet, developer, 100×35 | 3/3 → 3/3 | 6 (4–6) → 4 (4–5) | 0.3 → 0.0 | 0.7 → 0.0 |
+| Opus, less technical, 100×35 | 3/3 → 3/3 | 6 (5–8) → 4 (3–6) | 1.7 → 0.7 | 0.7 → 0.7 |
+
+### What didn't improve, and why
+
+- **Task a at 100 columns still takes 10–13 actions.**
+  - First, the old reply has to be found, off screen, by wheeling up or with the search. The search was used by 6 of 6 runs in #113's re-run, and by 5 of 6 in the whole run.
+  - Then `↩ reply` from the search leaves the keyboard in the search box. Every run that went through the search pressed Esc to get out, hesitating: "The reply bar is set, but the box is still the search". This is problem 6, not fixed here. Its fix: `↩ reply` closes the search and puts the keyboard in the message box.
+- **Task d at 100 columns: 5/6, and 12–16 actions in the whole run** (7 in #111's re-run).
+  - The rows say the right thing now: `⠦ Start a backgrou… Jake`, `⠦ Run the full test… bg`.
+  - But `Your messages` shows 6 of its 10 rows, and the AI users spent most actions wheeling through it a row at a time, writing "scrolling over the list didn't reveal more entries". This is problem 12, not fixed here.
+  - The one failure named the right two rows, but quoted only `Start a background agent… (Jake)`, so the strict check didn't count it.
+- **Task e: 3 of 17 still typed a plain answer.** clued still takes it as the answer, since one question was open, and the box says so.
+- **The Esc fix can't show in the AI users' runs:** none pressed Esc twice, before or after.
+- **Tasks the fixes don't touch moved within the spread of 3 runs, both ways.**
+  - j and g improved at 100 columns.
+  - f, Opus at 100: 1.0 → 3.0 hesitant steps. It tried `≡` and `?` before typing `/` (problem 10, the slash menu).
+  - c at 100: 0 → 0.7 wrong turns. Two runs couldn't tell where the cursor was after `✎ edit`.
+
+### Spend
+
+| spend | calls | USD |
+|---|---|---|
+| fix1 | 148 | $2.79 |
+| fix2 | 70 | $0.96 |
+| fix3 | 55 | $1.01 |
+| fix4 | 92 | $1.40 |
+| fix5 | 136 | $2.30 |
+| after | 960 | $15.72 |
+| **all** | 1461 | $24.19 |
+
+$24.19 in all, from `total_cost_usd` on 1,461 calls, logged in the 2026-11-30 ledger, with the safety stop at $40. `fix1` is #108's re-runs, made earlier the same day. `fix2`–`fix5` are the re-runs after each fix, and `after` is the whole run on all fixes. The scripted Esc check used no model calls.
+
+### Limits
+
+- **These are the same limits as on 2026-11-29:** an AI user isn't a person, the Claude here is a fake, and there is no colour or images.
+- **The fake keeps its reply to the cache answer:** "Per user it is: I'll key the cache by user id and start on it." It then starts nothing. So after task e, the panel rightly lists `▷ Set up cachin… ▶ start` under Not started.
+- **3 runs per set-up are few.** Read changes of under one action, or a few tenths of a wrong turn, as noise.
+- **Raw data** (every screen, note and action, what reached Claude, the app's kept state, the ledger, and the scripted Esc check with its script) is outside the repo, in the eval machine's `~/clued-eval-data/usability-2026-11-30/`.
+
 ## The "unanswered" clause back, and two board fixes (2026-11-30, later)
 
 **Question.** The section below left one gap from the shorter guide: in `burst`, the Germany question ("For the third thing I sent you: how many of them are from Germany?") was answered 22/30 with the new guide against 28/30 with the old one. It also found the board taking two kinds of missing replies as given. Do the restored clause (#115) and the board fix (#116) close both?
