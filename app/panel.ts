@@ -109,6 +109,8 @@ export type AgentEntry = { text: string } | { step: Step }
 const AGENT_KEEP_MS = 10 * 60 * 1000
 
 export const ago = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))}s` : ms < 3_600_000 ? `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s` : `${Math.floor(ms / 3_600_000)}h`)
+/** A tool as people read it: an MCP tool by its server and name ("trino: run_sql"), as the chat shows it. */
+const toolName = (tool: string) => tool.replace(/^mcp__([^_]+)__/, '$1: ')
 /**
  * A worker's right-hand note: the tool it waits on, quiet, or the time since its last step. `short`
  * when the panel is narrow (the name needs the room): "Bash 6m", "12s ago".
@@ -117,7 +119,7 @@ const pulseText = (pulse: Pulse | undefined, now: number, plain?: string, short 
   !pulse ? plain ?? ''
   // Claude's own quick steps would flicker by: its tool shows once it has run a while.
   : pulse.kind === 'tool' && plain && now - pulse.since < 10_000 ? plain
-  : pulse.kind === 'tool' ? `${short ? '' : 'running '}${pulse.tool} ${ago(now - pulse.since)}`
+  : pulse.kind === 'tool' ? `${short ? '' : 'running '}${toolName(pulse.tool)} ${ago(now - pulse.since)}`
   : pulse.kind === 'you' ? 'waiting on you'
   : pulse.kind === 'quiet' ? `quiet ${ago(now - pulse.since)}`
   : plain ?? (short ? ago(now - pulse.since) : `last step ${ago(now - pulse.since)} ago`)
@@ -438,14 +440,18 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     const rows: Line[] = []
     // Claude itself opens its own live view.
     const open = p.openWork
+    // Its note never pushes "Claude (lead)" out: the long one when it fits, else the short one, else how long.
+    const onN = p.main?.for.length ? ` · on ${p.main.for.length} message${p.main.for.length > 1 ? 's' : ''}` : ''
+    const leadNotes = !p.main ? ['idle'] : [pulseText(p.main.pulse, now, 'working'), pulseText(p.main.pulse, now, 'working', true), p.main.pulse ? ago(now - p.main.pulse.since) : 'working']
+    const leadNote = leadNotes.find(t => 4 + cells('Claude (lead)') + cells(onN) + 1 + cells(t) <= iw) ?? leadNotes.at(-1)!
     rows.push(row(iw, [
       { text: p.agentView === 'main' ? '▸' : ' ', style: { fg: C.claude }, action: open },
       { text: '✻ ', style: { fg: C.claude }, action: open },
       { text: 'Claude', style: { bold: true }, action: open },
       { text: ' (lead)', style: { fg: C.faint }, action: open },
       // While it works: how many of your messages its turn is on.
-      { text: p.main?.for.length ? ` · on ${p.main.for.length} message${p.main.for.length > 1 ? 's' : ''}` : '', style: { fg: C.magenta }, action: open },
-    ], [{ text: !p.main ? 'idle' : pulseText(p.main.pulse, now, 'working'), style: { fg: p.main?.pulse?.kind === 'quiet' || p.main?.pulse?.kind === 'you' ? C.yellow : p.main ? C.cyan : C.faint }, action: open }]))
+      { text: onN, style: { fg: C.magenta }, action: open },
+    ], [{ text: leadNote, style: { fg: p.main?.pulse?.kind === 'quiet' || p.main?.pulse?.kind === 'you' ? C.yellow : p.main ? C.cyan : C.faint }, action: open }]))
     if (p.main) about(rows, p.main.for, p.main.last, false, open)
     const running = shownAgents.filter(a => a.state === 'running').length + (p.main ? 1 : 0)
     for (const a of shownAgents) {

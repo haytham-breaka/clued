@@ -67,6 +67,16 @@ describe('your recent messages', () => {
     assert.ok(text(ctx([ref('a', {})], { isLegend: true }), 60).some(l => /Maya · task 2 +who is on it \(Claude or an agent\)/.test(l)))
   })
 
+  test('a long tool note never pushes "Claude (lead)" out of a narrow panel, and an MCP tool reads as server: name', () => {
+    const pulse = { kind: 'tool' as const, tool: 'mcp__trino__run_sql', since: Date.now() - 44_000 }
+    const wide = text(ctx([], { main: { for: ['k1'], last: '', pulse } }), 80)
+    assert.ok(wide.some(l => /✻ Claude \(lead\) · on 1 message +running trino: run_sql 4\ds$/.test(l)), wide.join('\n'))
+    const narrow = text(ctx([], { main: { for: ['k1'], last: '', pulse } }), 56)
+    assert.ok(narrow.some(l => /✻ Claude \(lead\) · on 1 message +trino: run_sql 4\ds$/.test(l)), narrow.join('\n'))
+    const tiny = text(ctx([], { main: { for: ['k1'], last: '', pulse } }), 42)
+    assert.ok(tiny.some(l => /✻ Claude \(lead\) · on 1 message +4\ds$/.test(l)), tiny.join('\n'))
+  })
+
   test('Claude (lead) says how many of your messages its turn is on', () => {
     const lines = text(ctx([], { main: { for: ['k1', 'k2'], last: 'thinking' } }), 60)
     assert.ok(lines.some(l => /✻ Claude \(lead\) · on 2 messages +working/.test(l)))
