@@ -102,6 +102,20 @@ The limits:
 - Selecting text across an image copies the words around it, not the image.
 - You can delete `~/.clued/cache` at any time.
 
+## Code changes in replies
+
+When Claude shows you a code change, it writes it as a ```` ```diff ```` block with a unified diff (the app's guide asks it to, with the `--- a/path` and `+++ b/path` headers). clued draws it the way it draws Claude's own edits:
+
+- Each file starts with a header line: its path (`old → new` for a rename, `(new)` or `(deleted)` when it says so) and how many lines it adds and removes, `+N −M`.
+- Each hunk starts with a dim `⋯ line N ⋯` line, followed by the function or section name the diff gives, if there is one.
+- Every line has its number in the gutter: the new file's number for kept and added lines, the old file's for removed ones, then `-` or `+`. Removed lines are on dark red and added lines on dark green. When a removed line and an added line are mostly alike, the words that changed are brighter. The code is coloured by its file's language, as in a code block. Kept lines are on the code background.
+- A long diff shows its first 40 changed lines, then `▸ N more lines`. Click it to see the rest, and click `▴ fewer lines` to fold it again.
+- When the chat is wide enough (the bubble has 120 or more columns), the old and new sides sit side by side, and the bubble widens past its usual 80 columns to fit them. Click a file's header (`⇆ unified` / `⇆ split`) to switch views. clued remembers your choice for that diff until you quit. In a narrower window the diff is always shown unified.
+- `⧉ copy` on the first header copies the diff exactly as Claude wrote it, ready for `git apply`. Selecting rows copies only the code, without the numbers or the signs.
+- Right-to-left text inside a diff (an Arabic string or comment) reads right to left within its line, and the line itself stays left to right like the rest of the code.
+
+A ```` ```diff ```` block that isn't a unified diff, for example a few `-` and `+` lines with no `@@` hunk header, shows as before, as code with its `+` lines green and its `-` lines red.
+
 ## Setup: the optional extras
 
 clued works without anything more, but a few extras make it better, and `/setup` installs them. It opens a view in the chat's place (`← back` or Esc closes it) listing each one with its status: ✓ there, — missing (with what it gives you), · not for this terminal, ℹ information only.

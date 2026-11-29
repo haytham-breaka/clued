@@ -6,6 +6,7 @@ import type { Line, Span, Style } from './text.ts'
 import { clean, hardWrap, highlight, K, langOf } from './code.ts'
 import { arabicMode, bidiLine, bidiMode, isRtl } from './bidi.ts'
 import { localPath } from './inline-images.ts'
+import { diffBlock, viewsKey } from './patch.ts'
 
 /**
  * Images in markdown (inline-images.ts gives these): `image` lays out `![alt](src)` under its
@@ -110,10 +111,11 @@ function table(rows: string[], width: number): Line[] {
  */
 const rendered = new Map<string, Line[]>()
 
-export function markdown(src: string, width: number, copy?: (text: string) => void, media?: Media, streaming = false): Line[] {
+export function markdown(src: string, width: number, copy?: (text: string) => void, media?: Media, streaming = false, wide = width): Line[] {
   // The chat draws every reply on every frame: each text is rendered once per width. (A cached line's
   // copy action holds an earlier frame's copy function, which does the same.)
-  const key = `${width}${copy ? 'c' : ''}${bidiMode()}${arabicMode()}${media ? `|${media.key}` : ''}\0${src}`
+  // `wide`: the room a diff can take side by side; the views (split, folded) of the diffs in it.
+  const key = `${width}/${wide}${copy ? 'c' : ''}${bidiMode()}${arabicMode()}${media ? `|${media.key}` : ''}|${viewsKey(src)}\0${src}`
   // Callers add to the lines they get (the caret while a reply streams): each gets its own copy,
   // or the final reply, the same words, would keep the caret.
   const known = rendered.get(key)
@@ -121,7 +123,7 @@ export function markdown(src: string, width: number, copy?: (text: string) => vo
   copyNow = copy
   openNow = media?.open
   try {
-    const lines = render(src, width, copy, media)
+    const lines = render(src, width, copy, media, wide)
     if (streaming) return lines
     remember(rendered, key, lines)
     return lines.map(l => [...l])
@@ -131,7 +133,7 @@ export function markdown(src: string, width: number, copy?: (text: string) => vo
   }
 }
 
-function render(src: string, width: number, copy?: (text: string) => void, media?: Media): Line[] {
+function render(src: string, width: number, copy?: (text: string) => void, media?: Media, wide = width): Line[] {
   const lines = src.replace(/\r/g, '').split('\n')
   const out: Line[] = []
   let para: string[] = []
@@ -179,6 +181,14 @@ function render(src: string, width: number, copy?: (text: string) => void, media
         // Its source can still be copied, beside its caption.
         const last = out.at(-1)
         if (copy && last && lineCells(last) + 8 <= width) last.push({ text: '  ⧉ copy', style: { fg: C.cyan }, action: () => copy(whole) })
+        blank = false
+        gap()
+        continue
+      }
+      // A unified diff: drawn as Claude's edits are (patch.ts); anything else in a diff block stays code.
+      const diff = /^(diff|patch|udiff)$/i.test(fence[2] ?? '') ? diffBlock(whole, width, Math.max(width, wide), copy) : undefined
+      if (diff) {
+        out.push(...diff)
         blank = false
         gap()
         continue

@@ -831,6 +831,8 @@ async function scenario(m: Msg) {
   if (t.includes('show me a chart'))
     return finish(m, `Here is the chart.\n\n![sales by month](${dir}/chart.png)\n\nA remote one stays a link: ![logo](https://example.com/logo.png)`)
   if (t.includes('draw a diagram')) return finish(m, ['The flow:', '', '```mermaid', 'graph TD', '  A --> B', '```', '', 'That is it.'].join('\n'))
+  // A code change as a unified diff ($FAKE_DIR/reply.diff, a test writes it).
+  if (t.includes('show me a diff')) return finish(m, ['Here is the change:', '', '```diff', readFileSync(`${dir}/reply.diff`, 'utf8'), '```', '', 'That is all.'].join('\n'))
   // Arabic in, Arabic out: a reply in Arabic, with English words, inline code and a number in it.
   if (t.includes('بالعربية'))
     return finish(m, ['أهلاً بك! هذا رد بالعربية.', '', 'شغّل `npm test` ثم افتح app/main.ts في 3 دقائق.'].join('\n'))

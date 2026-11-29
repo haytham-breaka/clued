@@ -467,6 +467,8 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
   const IN = 4
   // A readable measure: lines past about 80 columns are hard to follow.
   const claudeMax = Math.max(20, Math.min(80, width - 6 - IN))
+  // A diff side by side can take all the room there is (patch.ts): its bubble widens past the measure.
+  const wideMax = Math.max(claudeMax, width - 6 - IN)
 
   // Which message each line belongs to, for hover.
   const owners: string[] = []
@@ -690,8 +692,8 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
         const id = part.id ?? `${turn.key}:${i}`
         const isUnread = ctx.unread.has(id)
         const asks = ctx.waiting.has(id)
-        const body = markdown(part.text, claudeMax, ctx.copy, ctx.media)
-        let inner = snug(body, claudeMax)
+        const body = markdown(part.text, claudeMax, ctx.copy, ctx.media, false, wideMax)
+        let inner = snug(body, wideMax)
         // The tag: which of your messages this answers (a click goes to it); ● when unread.
         const replied = part.to.map(t => ctx.messageOf(t, turn)).filter((m): m is Turn => !!m)
         // What it answers, one quote each: a message, or each question of one that asks several
@@ -716,7 +718,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
         const tag: Span | undefined = tagText
           ? { text: clip(tagText, claudeMax - 4), style: { fg: isUnread ? C.magenta : C.cyan, bold: isUnread }, ...(quotes.length === 1 ? { action: () => ctx.jump(quotes[0]!.anchor) } : {}) }
           : undefined
-        if (tag) inner = Math.min(claudeMax, Math.max(inner, cells(tag.text) + 1))
+        if (tag) inner = Math.max(inner, Math.min(claudeMax, cells(tag.text) + 1))
         // Answering several: each of them listed on its own line at the top, a click goes to it.
         let rows = body
         if (many) {
@@ -725,7 +727,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
             const shown = anchor.startsWith('me:') ? `“${preview(text, 200)}”` : text
             return [{ text: '↩ ', style: { fg: C.cyan }, action: go }, { text: clip(shown, claudeMax - 2), style: { fg: C.gray, italic: true }, action: go }]
           })
-          inner = Math.min(claudeMax, Math.max(inner, ...heads.map(lineCells)))
+          inner = Math.max(inner, Math.min(claudeMax, Math.max(0, ...heads.map(lineCells))))
           rows = [...heads.map(h => clipped(h, inner)), [{ text: '─'.repeat(inner), style: { fg: C.faint } }], ...body]
         }
         anchors[`part:${id}`] = out.length
@@ -805,7 +807,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       liveParts.forEach((part, i) => {
         if (i) out.push([])
         // The part being written changes with each word Claude sends: not kept in the markdown cache.
-        const body = markdown(part.text, claudeMax, ctx.copy, links(ctx), i === liveParts.length - 1 && !!turn.live)
+        const body = markdown(part.text, claudeMax, ctx.copy, links(ctx), i === liveParts.length - 1 && !!turn.live, wideMax)
         // A caret at the end of the part being written.
         if (i === liveParts.length - 1) {
           const last = body.at(-1)
@@ -815,7 +817,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
         }
         const m = part.to.map(id => ctx.messageOf(id, turn)).find((x): x is Turn => !!x)
         const tag: Span | undefined = m ? { text: clip(`↩ “${preview(m.text, 40)}”`, claudeMax - 4), style: { fg: C.cyan }, action: () => ctx.jump(`me:${m.key}`) } : undefined
-        const inner = Math.min(claudeMax, Math.max(snug(body, claudeMax), tag ? cells(tag.text) + 1 : 0))
+        const inner = Math.max(snug(body, wideMax), Math.min(claudeMax, tag ? cells(tag.text) + 1 : 0))
         out.push(...bubble(body, inner, IN, { fg: C.faint }, undefined, undefined, tag))
       })
     } else if (working && !notYet) {

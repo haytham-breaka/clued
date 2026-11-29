@@ -126,6 +126,8 @@ const APP_GUIDE = [
   'Use them on your own, unasked, when a picture explains better than text: a flow, an architecture, a comparison, a',
   'chart of numbers; keep plain text for the rest. Give a picture you make a solid background and strong contrast (dark',
   'text and lines on light, or light on dark; never light lines on a clear background): it is also opened in image viewers.',
+  'To show a code change in a reply, write a ```diff block with a unified diff, including the --- a/path and +++ b/path',
+  'headers, so the app can draw it.',
 ].join(' ')
 
 // ---- State -----------------------------------------------------------------------

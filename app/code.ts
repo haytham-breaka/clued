@@ -612,7 +612,7 @@ export function block(rows: Row[], width: number, head?: { left: Span[]; right?:
   return out
 }
 
-const gutterOf: Style = { fg: K.lineNo, bg: K.gutterBg }
+export const gutterOf: Style = { fg: K.lineNo, bg: K.gutterBg }
 
 /** Code with line numbers from `first` (none when undefined), highlighted in `lang`; `mark` follows each number. */
 export function codeRows(lines: string[], lang: Lang | undefined, first?: number, style: { fg?: number; bg?: number } = {}, mark = ''): Row[] {
@@ -658,6 +658,30 @@ export function shellRows(command: string, output: string | undefined, isError =
 
 // ---- Diffs ----------------------------------------------------------------------------
 
+type WordPair = NonNullable<ReturnType<typeof wordDiff>> | undefined
+
+/**
+ * A change's removed and added lines paired for marking the words that changed: each added line pairs
+ * with the removed one it most resembles, in order (a long run pairs by place). `g` and `c` rise together.
+ */
+export function pairLines(gone: string[], came: string[]): { g: number; c: number; w: NonNullable<WordPair> }[] {
+  const out: { g: number; c: number; w: NonNullable<WordPair> }[] = []
+  const search = gone.length * came.length <= 400
+  let from = 0
+  for (let c = 0; c < came.length; c++) {
+    let best: { g: number; w: NonNullable<WordPair> } | undefined
+    for (let g = search ? from : c; g < (search ? gone.length : Math.min(gone.length, c + 1)); g++) {
+      const w = wordDiff(gone[g]!, came[c]!)
+      if (w && (!best || w.likeness > best.w.likeness)) best = { g, w }
+    }
+    if (best) {
+      out.push({ g: best.g, c, w: best.w })
+      from = best.g + 1
+    }
+  }
+  return out
+}
+
 /** An edit's lines: removed in red, added in green, the words that changed brighter, context dimmed. */
 export function diffRows(before: string, after: string): { rows: Row[]; added: number; removed: number } {
   const d = lineDiff(clean(before), clean(after))
@@ -679,22 +703,11 @@ export function diffRows(before: string, after: string): { rows: Row[]; added: n
     while (i < d.length && d[i]!.kind === '+') came.push(d[i++]!.text)
     removed += gone.length
     added += came.length
-    // Each added line pairs with the removed one it most resembles, in order (a long run pairs by place).
-    const pairs: ReturnType<typeof wordDiff>[] = []
-    const pairOf: ReturnType<typeof wordDiff>[] = []
-    const search = gone.length * came.length <= 400
-    let from = 0
-    for (let c = 0; c < came.length; c++) {
-      let best: { g: number; w: NonNullable<ReturnType<typeof wordDiff>> } | undefined
-      for (let g = search ? from : c; g < (search ? gone.length : Math.min(gone.length, c + 1)); g++) {
-        const w = wordDiff(gone[g]!, came[c]!)
-        if (w && (!best || w.likeness > best.w.likeness)) best = { g, w }
-      }
-      if (best) {
-        pairs[best.g] = best.w
-        pairOf[c] = best.w
-        from = best.g + 1
-      }
+    const pairs: WordPair[] = []
+    const pairOf: WordPair[] = []
+    for (const p of pairLines(gone, came)) {
+      pairs[p.g] = p.w
+      pairOf[p.c] = p.w
     }
     const marked = (pieces: { text: string; isChanged: boolean }[], fg: number, wordBg: number): Span[] =>
       pieces.map(p => ({ text: p.text, style: p.isChanged ? { fg: K.wordFg, bg: wordBg } : { fg } }))
