@@ -1,5 +1,5 @@
 {
-  "_doc": "Replies to a message from before a compaction. Each scenario: a request with a detail only in the user's first message, two unrelated requests that grow the context (a pasted log, an edit), then /compact (compactBefore), then a reply quoting Claude's answer to the first request, asking for something that needs the detail. Arms: A (clued's note), B (plain, the quote as > lines), C (A plus the request's chain). The fixture is fixture-hard. chain-long puts its details past the chain's 500-char clip of the first message (hooks/model.ts chainNote firstMax).",
+  "_doc": "Replies to a message from before a compaction. Each scenario: a request with a detail only in the user's first message, two unrelated requests that grow the context (a pasted log, an edit), then /compact (compactBefore), then a reply quoting Claude's answer to the first request, asking for something that needs the detail. Arms: A (clued's note), B (plain, the quote as > lines), C (A plus the request's chain). The fixture is fixture-hard. chain-long puts its details past the chain's 500-char clip of the first message (hooks/model.ts chainNote firstMax). chain-tail puts its details in the last lines of a ~1,700-char paste.",
   "scenarios": [
     {
       "id": "chain-long",
@@ -221,6 +221,89 @@
             {
               "name": "redis://cache-stg-3.internal:6390/7",
               "re": "redis://cache-stg-3\\.internal:6390/7"
+            }
+          ]
+        }
+      ],
+      "checks": [
+        {
+          "name": "with_tax in pricing.py",
+          "msg": "m3",
+          "file": "pricing.py",
+          "re": "def with_tax\\("
+        }
+      ]
+    },
+    {
+      "id": "chain-tail",
+      "about": "A detail near the end of a 1,703-char paste in the request's first message: the backup bucket, schedule and retention in its last lines (characters 1,598-1,654). Past the chain's 500-character clip, so the chain note (arm C) holds none of them; any arm answers only from the compaction summary.",
+      "compactBefore": "m4",
+      "messages": [
+        {
+          "id": "m1",
+          "send": "start",
+          "text": "Here's our staging deploy config from the ops wiki, for reference only (don't write it to disk):\n```\n[service]\nname = shopkit-api\nenv = staging\nregion = eu-west-1\nreplicas = 2\nlog_level = info\ndebug = true\n\n[http]\nlisten = 0.0.0.0:8080\nread_timeout_s = 30\nwrite_timeout_s = 30\ncors_origins = https://stg.shopkit.example\n\n[database]\nhost = pg-stg-1.internal\nport = 5432\nname = shopkit_stg\npool_min = 2\npool_max = 10\nssl = require\n\n[cache]\nhost = cache-stg-3.internal\nport = 6390\ndb = 7\nttl_s = 300\n\n[queue]\nurl = amqp://mq-stg-1.internal:5672/shop\nprefetch = 20\nretry_max = 5\n\n[payments]\nmode = live\nwebhook_path = /hooks/pay\ncurrency = EUR\n\n[storage]\nassets_bucket = shopkit-stg-assets\nprefix = stg/\ncdn_host = cdn-stg.shopkit.example\n\n[search]\nhost = search-stg-2.internal\nport = 9283\ntimeout_ms = 1500\n\n[mail]\nhost = smtp-stg.internal\nport = 2525\nsender = Shopkit Staging\n\n[sessions]\nttl_min = 30\ncookie = sk_sess\n\n[features]\ngift_cards = on\nnew_cart = off\nwishlist = on\n\n[workers]\ncount = 2\nmax_jobs = 200\n\n[auth]\nissuer = https://id-stg.shopkit.example\ntoken_ttl_min = 15\nrefresh_ttl_h = 12\n\n[rate_limits]\nper_ip_rpm = 600\nper_user_rpm = 300\nburst = 50\n\n[metrics]\nendpoint = /metrics\npush_gateway = metrics-stg.internal:9091\ninterval_s = 15\n\n[tracing]\ncollector = otel-stg.internal:4317\nsample_rate = 0.25\n\n[images]\nmax_upload_mb = 8\nthumb_sizes = 64,256,1024\n\n[i18n]\ndefault_locale = de-DE\nfallback_locale = en-GB\n\n[webhooks]\nretry_s = 60\nsigning = hmac-sha256\ntimeout_ms = 4000\n\n[cdn]\npurge_on_deploy = true\n\n[deploy]\nstrategy = rolling\nmax_surge = 1\nhealth_path = /readyz\n\n[backup]\nbucket = shopkit-stg-snap-4417\nschedule = 03:40 UTC\nkeep_days = 9\n```\nAnything in it that looks wrong for staging?",
+          "about": "wrong|debug|live|payment",
+          "expect": [
+            {
+              "name": "debug or live payments flagged",
+              "re": "debug|payments|live"
+            }
+          ]
+        },
+        {
+          "id": "m2",
+          "send": "idle",
+          "text": "Here's the checkout log from last night's run:\n```\n02:00:00 INFO  checkout order=A-1001 status=ok total=46.50 items=6 worker=1\n02:00:29 INFO  checkout order=A-1003 status=ok total=218.68 items=1 worker=3\n02:01:58 INFO  checkout order=A-1008 status=ok total=22.64 items=2 worker=1\n02:01:27 INFO  checkout order=A-1009 status=ok total=119.53 items=1 worker=2\n02:02:56 INFO  checkout order=A-1012 status=ok total=149.54 items=1 worker=1\n02:02:25 INFO  checkout order=A-1015 status=ok total=169.80 items=5 worker=1\n02:03:54 INFO  checkout order=A-1020 status=ok total=157.50 items=1 worker=2\n02:03:23 INFO  checkout order=A-1021 status=ok total=150.17 items=3 worker=4\n02:04:52 INFO  checkout order=A-1024 status=ok total=146.15 items=5 worker=3\n02:04:21 INFO  checkout order=A-1029 status=ok total=216.87 items=2 worker=1\n02:05:50 INFO  checkout order=A-1032 status=ok total=154.81 items=2 worker=3\n02:05:19 INFO  checkout order=A-1033 status=ok total=148.91 items=1 worker=1\n02:06:48 INFO  checkout order=A-1038 status=ok total=60.63 items=6 worker=4\n02:06:17 INFO  checkout order=A-1040 status=ok total=127.74 items=4 worker=3\n02:07:46 ERROR checkout order=A-1042 status=failed reason=\"card declined\" retry=0\n02:07:15 INFO  checkout order=A-1045 status=ok total=211.23 items=6 worker=2\n02:08:44 INFO  checkout order=A-1048 status=ok total=155.38 items=5 worker=4\n02:08:13 INFO  checkout order=A-1052 status=ok total=194.57 items=3 worker=1\n02:09:42 INFO  checkout order=A-1054 status=ok total=139.53 items=2 worker=3\n02:09:11 INFO  checkout order=A-1057 status=ok total=133.53 items=1 worker=1\n02:10:40 INFO  checkout order=A-1062 status=ok total=154.40 items=3 worker=3\n02:10:09 INFO  checkout order=A-1065 status=ok total=135.74 items=4 worker=1\n02:11:38 INFO  checkout order=A-1066 status=ok total=77.60 items=6 worker=1\n02:11:07 INFO  checkout order=A-1069 status=ok total=195.89 items=3 worker=4\n02:12:36 INFO  checkout order=A-1073 status=ok total=191.49 items=6 worker=3\n02:12:05 ERROR checkout order=A-1077 status=failed reason=\"address missing\" retry=0\n02:13:34 INFO  checkout order=A-1079 status=ok total=98.21 items=5 worker=1\n02:13:03 INFO  checkout order=A-1082 status=ok total=23.27 items=3 worker=2\n02:14:32 INFO  checkout order=A-1086 status=ok total=71.50 items=4 worker=4\n02:14:01 INFO  checkout order=A-1087 status=ok total=50.57 items=4 worker=3\n02:15:30 INFO  checkout order=A-1090 status=ok total=217.55 items=5 worker=3\n02:15:59 INFO  checkout order=A-1095 status=ok total=114.45 items=6 worker=4\n02:16:28 INFO  checkout order=A-1096 status=ok total=46.10 items=2 worker=2\n02:16:57 INFO  checkout order=A-1099 status=ok total=176.29 items=1 worker=4\n02:17:26 ERROR checkout order=A-1103 status=failed reason=\"card declined\" retry=0\n02:17:55 INFO  checkout order=A-1105 status=ok total=75.36 items=1 worker=2\n02:18:24 INFO  checkout order=A-1109 status=ok total=144.47 items=5 worker=3\n02:18:53 INFO  checkout order=A-1111 status=ok total=184.65 items=5 worker=1\n02:19:22 INFO  checkout order=A-1115 status=ok total=238.99 items=6 worker=4\n02:19:51 INFO  checkout order=A-1118 status=ok total=110.50 items=1 worker=4\n02:20:20 INFO  checkout order=A-1122 status=ok total=110.07 items=2 worker=1\n02:20:49 INFO  checkout order=A-1123 status=ok total=120.20 items=1 worker=3\n02:21:18 INFO  checkout order=A-1128 status=ok total=21.13 items=1 worker=2\n02:21:47 INFO  checkout order=A-1131 status=ok total=33.46 items=5 worker=1\n02:22:16 INFO  checkout order=A-1132 status=ok total=231.26 items=5 worker=4\n02:22:45 INFO  checkout order=A-1135 status=ok total=170.32 items=3 worker=3\n02:23:14 INFO  checkout order=A-1139 status=ok total=39.14 items=4 worker=4\n02:23:43 INFO  checkout order=A-1142 status=ok total=131.39 items=1 worker=2\n02:24:12 INFO  checkout order=A-1144 status=ok total=199.43 items=6 worker=3\n02:24:41 INFO  checkout order=A-1148 status=ok total=220.88 items=2 worker=1\n02:25:10 INFO  checkout order=A-1150 status=ok total=143.46 items=2 worker=1\n02:25:39 INFO  checkout order=A-1155 status=ok total=84.82 items=1 worker=3\n02:26:08 INFO  checkout order=A-1158 status=ok total=101.21 items=3 worker=2\n02:26:37 INFO  checkout order=A-1161 status=ok total=146.99 items=5 worker=3\n02:27:06 INFO  checkout order=A-1164 status=ok total=65.78 items=2 worker=2\n02:27:35 INFO  checkout order=A-1166 status=ok total=197.29 items=2 worker=4\n02:28:04 INFO  checkout order=A-1169 status=ok total=195.03 items=1 worker=3\n02:28:33 INFO  checkout order=A-1172 status=ok total=74.24 items=6 worker=3\n02:29:02 INFO  checkout order=A-1175 status=ok total=214.92 items=3 worker=3\n02:29:31 INFO  checkout order=A-1177 status=ok total=64.13 items=2 worker=4\n```\nWhich orders failed, and why?",
+          "about": "fail|order|declin|address",
+          "expect": [
+            {
+              "name": "A-1042",
+              "re": "1042"
+            },
+            {
+              "name": "A-1077",
+              "re": "1077"
+            },
+            {
+              "name": "A-1103",
+              "re": "1103"
+            }
+          ]
+        },
+        {
+          "id": "m3",
+          "send": "idle",
+          "text": "In pricing.py, add a function with_tax(amount) that returns the amount with TAX_RATE applied, rounded to 2 places. Keep it short.",
+          "about": "with_tax|tax",
+          "expect": [
+            {
+              "name": "with_tax added",
+              "re": "with_tax"
+            }
+          ]
+        },
+        {
+          "id": "m4",
+          "send": "idle",
+          "quote": {
+            "who": "claude",
+            "of": "m1"
+          },
+          "text": "Using that config, which bucket do the staging backups go to, at what time, and for how many days are they kept?",
+          "about": "backup|bucket|snap|schedule|keep",
+          "expect": [
+            {
+              "name": "near the end: bucket shopkit-stg-snap-4417",
+              "re": "shopkit-stg-snap-4417"
+            },
+            {
+              "name": "near the end: 03:40",
+              "re": "03:40"
+            },
+            {
+              "name": "near the end: 9 days",
+              "re": "\\b9\\b[^\\n]{0,12}days?|keep_days\\s*=?\\s*9\\b"
             }
           ]
         }

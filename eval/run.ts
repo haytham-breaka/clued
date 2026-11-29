@@ -1,12 +1,17 @@
 #!/usr/bin/env node
-// Compares two ways of driving Claude Code on the same conversations:
-//   A  threadline: claude -p stream-json + --append-system-prompt APP_GUIDE + a hidden [threadline] note per message
-//   B  plain:      the same claude -p stream-json process, no appended prompt, no notes
-// Each run gets a fresh copy of a fixture project in a temp dir; claude runs only there.
+// Compares ways of driving Claude Code on the same conversations:
+//   A  clued: claude -p stream-json + --append-system-prompt APP_GUIDE + a hidden [clued] note per message
+//   B  plain: the same claude -p stream-json process, no appended prompt, no notes
+//   C  clued + the request's chain on a reply to a message from before a compaction
+// Any other label (Aold) is an A arm, and a label starting with B or C is a B or C arm; --arm-frozen gives
+// an arm another snapshot of the app code (an older guide). Each run gets a fresh copy of a fixture project
+// in a temp dir; claude runs only there.
 //
-//   node --no-warnings eval/run.ts [--set baseline|hard|all] [--reps 5] [--concurrency 3] [--model sonnet]
-//        [--budget 25] [--judge] [--scenarios id,id] [--arms A,B] [--out eval/results/NAME]
+//   node --no-warnings eval/run.ts [--set baseline|hard|all] [--reps 5] [--rep-start 1] [--concurrency 3] [--model sonnet]
+//        [--budget 25] [--judge] [--scenarios id,id] [--arms A,B] [--arm-frozen Aold=eval/frozen-2026-11-29]
+//        [--arm-reps Aold=6-10] [--out eval/results/NAME]
 //   node --no-warnings eval/run.ts --rescore eval/results/NAME [--judge]
+//   node --no-warnings eval/run.ts --merge DIR[:A=Aold] --merge DIR2 --out DIR3 [--judge]
 //
 // See eval/README.md.
 
@@ -14,59 +19,175 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
-// Frozen copies of hooks/model.ts, app/inbox.ts and app/guide.ts (see frozen/SOURCES.txt).
-import { chainNote, emptyBoard, flatBrief, FLAT_GUIDE, keyOf, parseTag, raiseTopic, settleTurn, stripTag } from './frozen/model.ts'
-import { hasMarks, lostRepliesPrompt, preview, questionsOf, REPLY_GUIDE, splitAnswer, stripMarks } from './frozen/inbox.ts'
-import { appGuide, busyNote } from './frozen/guide.ts'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+// Frozen copies of hooks/model.ts, app/inbox.ts and app/guide.ts (see frozen/SOURCES.txt). Scoring always uses
+// these; a run uses its arm's snapshot (loadSnapshot), which is this one unless --arm-frozen names another.
+import { keyOf, parseTag, stripTag } from './frozen/model.ts'
+import * as model from './frozen/model.ts'
+import { hasMarks, splitAnswer, stripMarks } from './frozen/inbox.ts'
+import * as inboxMod from './frozen/inbox.ts'
+import * as guideMod from './frozen/guide.ts'
 import type { Board } from '../types/index.d.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
-/** The guide as the app sends it with the diagram-design skill installed (the larger guide, and the owner's set-up). */
-const APP_GUIDE = appGuide(true)
-const FROZEN = Object.fromEntries(['model.ts', 'inbox.ts', 'guide.ts'].map(f => [f, sha(readFileSync(join(HERE, 'frozen', f), 'utf8'))]))
+
+// ---- Snapshots of the app code -----------------------------------------------------------
+
+/** What a run takes from a snapshot: the guide, the note and the board logic, as the app had them then. */
+export type Snapshot = {
+  dir: string; sha256: Record<string, string>; sources: string
+  APP_GUIDE: string; FLAT_GUIDE: string; REPLY_GUIDE: string
+  busyNote: (busyOn: string[], raised: { topicId: string }) => string
+  chainNote: typeof model.chainNote; emptyBoard: typeof model.emptyBoard; flatBrief: typeof model.flatBrief; keyOf: typeof model.keyOf
+  raiseTopic: typeof model.raiseTopic; settleTurn: typeof model.settleTurn
+  hasMarks: typeof inboxMod.hasMarks; lostRepliesPrompt: typeof inboxMod.lostRepliesPrompt; preview: typeof inboxMod.preview
+  questionsOf: typeof inboxMod.questionsOf; splitAnswer: typeof inboxMod.splitAnswer
+}
+const FROZEN_DIR = join(HERE, 'frozen')
+
+/**
+ * A snapshot's guide: appGuide(true) since app/guide.ts (the guide with the diagram-design line: the larger one, and
+ * the owner's set-up); before that, guide.ts held the finished APP_GUIDE (2026-11-29 and earlier).
+ */
+const guideOf = (g: any): string => (typeof g.appGuide === 'function' ? g.appGuide(true) : g.APP_GUIDE)
+
+function snapshotOf(dir: string, m: any, ib: any, g: any): Snapshot {
+  return {
+    dir: relative(HERE, dir) || '.', sha256: Object.fromEntries(['model.ts', 'inbox.ts', 'guide.ts'].map(f => [f, sha(readFileSync(join(dir, f), 'utf8'))])),
+    sources: existsSync(join(dir, 'SOURCES.txt')) ? readFileSync(join(dir, 'SOURCES.txt'), 'utf8') : '',
+    APP_GUIDE: guideOf(g), FLAT_GUIDE: m.FLAT_GUIDE, REPLY_GUIDE: ib.REPLY_GUIDE, busyNote: g.busyNote,
+    chainNote: m.chainNote, emptyBoard: m.emptyBoard, flatBrief: m.flatBrief, keyOf: m.keyOf, raiseTopic: m.raiseTopic, settleTurn: m.settleTurn,
+    hasMarks: ib.hasMarks, lostRepliesPrompt: ib.lostRepliesPrompt, preview: ib.preview, questionsOf: ib.questionsOf, splitAnswer: ib.splitAnswer,
+  }
+}
+/** The snapshot the scorer uses, and every arm without --arm-frozen. */
+const FROZEN_SNAP = snapshotOf(FROZEN_DIR, model, inboxMod, guideMod)
+const FROZEN = FROZEN_SNAP.sha256
+
+/** Another snapshot (a folder like eval/frozen, e.g. eval/frozen-2026-11-29), imported as it is. */
+export async function loadSnapshot(dir: string): Promise<Snapshot> {
+  const abs = resolve(dir)
+  if (abs === FROZEN_DIR) return FROZEN_SNAP
+  for (const f of ['model.ts', 'inbox.ts', 'guide.ts']) if (!existsSync(join(abs, f))) throw new Error(`--arm-frozen ${dir}: no ${f} there`)
+  const url = (f: string) => pathToFileURL(join(abs, f)).href
+  const [m, ib, g] = await Promise.all([import(url('model.ts')), import(url('inbox.ts')), import(url('guide.ts'))])
+  return snapshotOf(abs, m, ib, g)
+}
 
 // ---- Options -----------------------------------------------------------------------
 
-/** A: clued's note. B: plain, quotes as `> ` lines. C: A, plus the request's chain when the quoted message is from before a compaction. */
-type Arm = 'A' | 'B' | 'C'
+/**
+ * An arm's label. A: clued's note. B: plain, quotes as `> ` lines. C: A, plus the request's chain when the quoted
+ * message is from before a compaction. A label starting with B or C is that kind; any other (Aold) is an A arm.
+ */
+type Arm = string
+export const kindOf = (arm: Arm): 'app' | 'plain' | 'chain' => (arm.startsWith('B') ? 'plain' : arm.startsWith('C') ? 'chain' : 'app')
 /** The arms that run as the app does (APP_GUIDE, notes, tags, reply parts). */
-const isApp = (arm: Arm) => arm !== 'B'
+const isApp = (arm: Arm) => kindOf(arm) !== 'plain'
 type SetName = 'baseline' | 'hard' | 'chain'
-type Opts = {
-  rescore?: string; set: SetName | 'all'; reps: number; concurrency: number; seed: number
+export type Opts = {
+  rescore?: string; merge?: string[]; set: SetName | 'all'; reps: number; repStart: number; concurrency: number; seed: number
   model: string; budget: number; runCap: number; maxTurns: number; scenarios?: string[]; arms: Arm[]
+  /** Arms run from another snapshot of the app code (label → folder); the rest use eval/frozen. */
+  armFrozen: Record<Arm, string>
+  /** Arms with their own repeats (label → [first, last]); the rest run repStart … repStart + reps − 1. */
+  armReps: Record<Arm, [number, number]>
   judge: boolean; out: string; keepTmp: boolean; quietMs: number; timeoutMs: number
+  /** The options given on the command line (a rescore keeps the saved ones for the rest). */
+  given?: string[]
 }
 
-function parseArgs(argv: string[]): Opts {
-  const o: Opts = { set: 'hard', reps: 1, concurrency: 1, seed: 1, model: 'sonnet', budget: 3, runCap: 1, maxTurns: 12, arms: ['A', 'B'], judge: false, out: '', keepTmp: false, quietMs: 6000, timeoutMs: 12 * 60 * 1000 }
+const DEFAULTS: Opts = { set: 'hard', reps: 1, repStart: 1, concurrency: 1, seed: 1, model: 'sonnet', budget: 3, runCap: 1, maxTurns: 12, arms: ['A', 'B'], armFrozen: {}, armReps: {}, judge: false, out: '', keepTmp: false, quietMs: 6000, timeoutMs: 12 * 60 * 1000 }
+const LABEL = /^[A-Z][A-Za-z0-9]*$/
+
+export function parseArgs(argv: string[]): Opts {
+  const o: Opts = structuredClone(DEFAULTS)
+  const given = new Set<keyof Opts>()
+  const pairs = (s: string, flag: string) => s.split(',').filter(Boolean).map(x => {
+    const at = x.indexOf('=')
+    if (at < 1 || !LABEL.test(x.slice(0, at))) throw new Error(`${flag}: "${x}" is not LABEL=value`)
+    return [x.slice(0, at), x.slice(at + 1)] as const
+  })
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
     const v = () => argv[++i] ?? ''
-    if (a === '--model') o.model = v()
-    else if (a === '--set') o.set = v() as Opts['set']
-    else if (a === '--reps') o.reps = Number(v())
-    else if (a === '--concurrency') o.concurrency = Number(v())
-    else if (a === '--seed') o.seed = Number(v())
-    else if (a === '--budget') o.budget = Number(v())
-    else if (a === '--run-cap') o.runCap = Number(v())
-    else if (a === '--max-turns') o.maxTurns = Number(v())
-    else if (a === '--scenarios') o.scenarios = v().split(',').filter(Boolean)
-    else if (a === '--arms') o.arms = v().split(',').filter((x): x is Arm => x === 'A' || x === 'B' || x === 'C')
-    else if (a === '--judge') o.judge = true
-    else if (a === '--out') o.out = v()
-    else if (a === '--keep-tmp') o.keepTmp = true
-    else if (a === '--quiet-ms') o.quietMs = Number(v())
-    else if (a === '--timeout-min') o.timeoutMs = Number(v()) * 60 * 1000
-    else if (a === '--rescore') o.rescore = v()
+    const set = <K extends keyof Opts>(k: K, x: Opts[K]) => { o[k] = x; given.add(k) }
+    if (a === '--model') set('model', v())
+    else if (a === '--set') set('set', v() as Opts['set'])
+    else if (a === '--reps') set('reps', Number(v()))
+    else if (a === '--rep-start') set('repStart', Number(v()))
+    else if (a === '--concurrency') set('concurrency', Number(v()))
+    else if (a === '--seed') set('seed', Number(v()))
+    else if (a === '--budget') set('budget', Number(v()))
+    else if (a === '--run-cap') set('runCap', Number(v()))
+    else if (a === '--max-turns') set('maxTurns', Number(v()))
+    else if (a === '--scenarios') set('scenarios', v().split(',').filter(Boolean))
+    else if (a === '--arms') {
+      const arms = v().split(',').filter(Boolean)
+      for (const x of arms) if (!LABEL.test(x)) throw new Error(`--arms: "${x}" is not a label (a capital letter, then letters or digits)`)
+      set('arms', arms)
+    }
+    else if (a === '--arm-frozen') set('armFrozen', { ...o.armFrozen, ...Object.fromEntries(pairs(v(), a)) })
+    else if (a === '--arm-reps') set('armReps', { ...o.armReps, ...Object.fromEntries(pairs(v(), a).map(([k, r]) => {
+      const m = /^(\d+)-(\d+)$/.exec(r)
+      if (!m || Number(m[1]) < 1 || Number(m[2]) < Number(m[1])) throw new Error(`--arm-reps: "${k}=${r}" is not LABEL=first-last`)
+      return [k, [Number(m[1]), Number(m[2])] as [number, number]]
+    })) })
+    else if (a === '--judge') set('judge', true)
+    else if (a === '--out') set('out', v())
+    else if (a === '--keep-tmp') set('keepTmp', true)
+    else if (a === '--quiet-ms') set('quietMs', Number(v()))
+    else if (a === '--timeout-min') set('timeoutMs', Number(v()) * 60 * 1000)
+    else if (a === '--rescore') set('rescore', v())
+    else if (a === '--merge') set('merge', [...(o.merge ?? []), v()])
     else throw new Error(`unknown option ${a}`)
   }
+  if (!Number.isInteger(o.repStart) || o.repStart < 1) throw new Error('--rep-start: a whole number from 1')
+  for (const k of [...Object.keys(o.armFrozen), ...Object.keys(o.armReps)]) if (!o.arms.includes(k) && !o.rescore && !o.merge) throw new Error(`${k} is not in --arms`)
+  for (const k of Object.keys(o.armFrozen)) if (kindOf(k) === 'plain') throw new Error(`--arm-frozen ${k}: a plain arm sends no app code`)
+  if (o.merge && !o.out) throw new Error('--merge needs --out (a new folder for the merged results)')
   if (!o.out && o.rescore) o.out = o.rescore
   if (!o.out) o.out = join(HERE, 'results', `run-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`)
+  o.given = [...given]
   return o
+}
+
+/** A rescore or merge: the saved options, with only what was given on this command line changed. */
+export function rescoreOpts(saved: Partial<Opts> | undefined, o: Opts): Opts {
+  const given = Object.fromEntries((o.given ?? []).map(k => [k, o[k as keyof Opts]]))
+  return { ...DEFAULTS, ...saved, ...given, out: o.out, given: o.given ?? [] }
+}
+
+/** A 32-bit seed from text (FNV-1a), for an RNG per scenario, arm and repeat. */
+const seedOf = (s: string) => {
+  let h = 0x811c9dc5
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193)
+  return h >>> 0
+}
+
+export type Task<S = Scenario> = { sc: S; arm: Arm; rep: number; slot: number }
+
+/**
+ * The runs to make, scenario by scenario. Each arm runs repStart … repStart + reps − 1, or its own --arm-reps.
+ * Within a scenario the runs go in rounds: round k holds every arm's k-th repeat (an arm with more repeats spreads
+ * them over the rounds, so its runs interleave with the others'), in an order drawn from a key seeded by
+ * (seed, scenario, arm, rep). New repeats (--rep-start 6) so never reuse an earlier run's label or its place in
+ * the order, whichever invocation ran it.
+ */
+export function planTasks<S extends { id: string }>(scs: S[], o: Pick<Opts, 'arms' | 'armReps' | 'reps' | 'repStart' | 'seed'>): Task<S>[] {
+  const tasks: Task<S>[] = []
+  for (const sc of scs) {
+    const runs = o.arms.flatMap(arm => {
+      const [from, to] = o.armReps[arm] ?? [o.repStart, o.repStart + o.reps - 1]
+      const n = to - from + 1
+      return Array.from({ length: Math.max(0, n) }, (_, k) => ({ arm, rep: from + k, at: (k + 0.5) / n, key: rng(seedOf(`${o.seed}:${sc.id}:${arm}:${from + k}`))() }))
+    })
+    runs.sort((a, b) => a.at - b.at || a.key - b.key)
+    runs.forEach((r, slot) => tasks.push({ sc, arm: r.arm, rep: r.rep, slot }))
+  }
+  return tasks
 }
 
 // ---- Scenarios -----------------------------------------------------------------------
@@ -98,6 +219,8 @@ type Perm = { t: number; tool: string; allow: boolean; why?: string; input: stri
 
 export type Run = {
   scenario: string; set: SetName; arm: Arm; rep: number; slot: number; model?: string; dir: string; startedAt: string
+  /** App arms: the snapshot the run used (its folder, guide.ts's sha256 and the guide's length). */
+  guide?: { dir: string; sha256: string; chars: number }
   wallMs: number; timedOut: boolean; exitCode: number | null; stderr: string
   sent: Sent[]; texts: TextBlock[]; tools: { t: number; name: string; sub: boolean }[]; calls: Call[]; results: Result[]; perms: Perm[]
   checks: { name: string; msg?: string; ok: boolean; detail?: string }[]
@@ -177,7 +300,7 @@ function quoteFor(run: Run, sc: Scenario, of: string): { text: string; topics?: 
  * chain along. The request here is the quoted part's topic (else the quoted message's own): its messages
  * and the reply parts naming it, in order, less the quoted text itself.
  */
-function chainFor(run: Run, quote: { who: 'me' | 'claude'; of: string }, q: { text: string; topics?: string[] }): string {
+function chainFor(run: Run, quote: { who: 'me' | 'claude'; of: string }, q: { text: string; topics?: string[] }, chainNote: Snapshot['chainNote']): string {
   const target = run.sent.find(s => s.id === quote.of)
   if (!target || run.compactedAt === undefined || target.t > run.compactedAt) return ''
   const topic = q.topics?.[0] ?? target.topicId
@@ -192,12 +315,13 @@ function chainFor(run: Run, quote: { who: 'me' | 'claude'; of: string }, q: { te
   return first && (rest.length || !same(first)) ? chainNote([first, ...rest], 'compacted') : ''
 }
 
-async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts, cap: number): Promise<Run> {
+async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts, cap: number, snap: Snapshot): Promise<Run> {
+  const { busyNote, emptyBoard, flatBrief, keyOf, lostRepliesPrompt, preview, questionsOf, raiseTopic, settleTurn, splitAnswer, hasMarks } = snap
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'tl-eval-')))
   cpSync(join(HERE, sc.fixture), dir, { recursive: true })
-  const args = [...baseArgs(o, cap), ...(isApp(arm) ? ['--append-system-prompt', APP_GUIDE] : [])]
+  const args = [...baseArgs(o, cap), ...(isApp(arm) ? ['--append-system-prompt', snap.APP_GUIDE] : [])]
   const t0 = Date.now()
-  const run: Run = { scenario: sc.id, set: sc.set, arm, rep, slot, dir, startedAt: new Date(t0).toISOString(), wallMs: 0, timedOut: false, exitCode: null, stderr: '', sent: [], texts: [], tools: [], calls: [], results: [], perms: [], checks: [], costUsd: 0 }
+  const run: Run = { scenario: sc.id, set: sc.set, arm, rep, slot, ...(isApp(arm) ? { guide: { dir: snap.dir, sha256: snap.sha256['guide.ts']!, chars: snap.APP_GUIDE.length } } : {}), dir, startedAt: new Date(t0).toISOString(), wallMs: 0, timedOut: false, exitCode: null, stderr: '', sent: [], texts: [], tools: [], calls: [], results: [], perms: [], checks: [], costUsd: 0 }
   const raw: string[] = []
   const proc = spawn('claude', args, { cwd: dir, env: cleanEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
   let lastEventAt = Date.now()
@@ -339,8 +463,8 @@ async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts
       // As submit(): a message sent while Claude works says so. The app names the turns not done yet; Claude Code
       // has usually taken in the latest one (which ends the earlier ones), so that is the one named here.
       if (midTurn && sinceResult.length) note = `${note}\n${busyNote(sinceResult.slice(-1), raised)}`
-      if (arm === 'C' && m.quote && q) {
-        const chain = chainFor(run, m.quote, q)
+      if (kindOf(arm) === 'chain' && m.quote && q) {
+        const chain = chainFor(run, m.quote, q, snap.chainNote)
         if (chain) note = `${note}\n${chain}`
       }
       const qs = questionsOf(m.text)
@@ -661,27 +785,33 @@ export function totals(run: Run) {
   }
 }
 
-type Row = { sc: Scenario; run: Run; score: RunScore; judge?: Judge }
+export type Row = { sc: Scenario; run: Run; score: RunScore; judge?: Judge }
+
+const IN_PART: Attribution[] = ['own', 'grouped', 'shared']
+/** Answered in a final answer, or (app arms) in a reply part naming the message, written mid-turn or not, or by a reaction. */
+const answeredShown = (m: MessageScore) => m.addressedFinal || !!m.reacted || (m.facts.length > 0 && m.facts.every(f => f.final || (!!f.attribution && IN_PART.includes(f.attribution))))
 
 /** Per-run values the summary compares. */
-function metrics(r: Row) {
+export function metrics(r: Row) {
   const t = totals(r.run)
   const ms = r.score.messages
   const jm: any[] = r.judge?.verdict?.messages ?? []
   const mid = ms.filter(m => m.midTurn)
+  const app = isApp(r.run.arm)
   return {
-    cost: t.costUsd, allInput: t.allInput, output: t.output, cacheRatio: t.cacheRatio, turnS: t.turnMs / 1000, wallS: t.wallMs / 1000, calls: t.calls,
-    lastContext: t.lastContext,
+    cost: t.costUsd, allInput: t.allInput, cacheRead: t.cacheRead, cacheCreate: t.cacheCreate, output: t.output, cacheRatio: t.cacheRatio,
+    turnS: t.turnMs / 1000, wallS: t.wallMs / 1000, calls: t.calls, firstContext: t.firstContext, lastContext: t.lastContext,
     addressed: rate(ms.map(m => m.addressedFinal)), attributed: rate(ms.map(m => m.attributed)),
-    answeredOrReacted: rate(ms.map(m => m.addressedFinal || !!m.reacted)), reactedOnly: ms.filter(m => m.reacted).length,
-    midAddressed: mid.length ? rate(mid.map(m => m.addressedFinal)) : NaN,
+    answeredOrReacted: rate(ms.map(m => m.addressedFinal || !!m.reacted)), answeredShown: rate(ms.map(answeredShown)), reactedOnly: ms.filter(m => m.reacted).length,
+    midAddressed: mid.length ? rate(mid.map(m => m.addressedFinal)) : NaN, midShown: mid.length ? rate(mid.map(answeredShown)) : NaN,
     checks: r.score.checksTotal ? r.score.checksOk / r.score.checksTotal : NaN,
+    badTagIds: app ? r.score.badTagIds.length : NaN, badMarks: app ? r.score.badMarks.length : NaN, askedAgain: app ? r.run.retries?.length ?? 0 : NaN,
     judgeAnswered: jm.length ? rate(jm.map(x => x.answered === 2)) : NaN, judgeCorrect: jm.length ? rate(jm.map(x => x.correct === true)) : NaN,
     judgeClear: jm.length ? rate(jm.map(x => x.clear === 2)) : NaN, judgeMisattributed: jm.length ? jm.filter(x => x.misattributed === true).length : NaN,
     judgeCorrections: r.judge?.verdict?.corrections_followed === true ? 1 : r.judge?.verdict?.corrections_followed === false ? 0 : NaN,
   }
 }
-type Metric = keyof ReturnType<typeof metrics>
+export type Metric = keyof ReturnType<typeof metrics>
 
 /** A seeded RNG (mulberry32). */
 function rng(seed: number) {
@@ -703,28 +833,40 @@ function shuffle<T>(xs: T[], rand: () => number): T[] {
   return a
 }
 
+/** One arm's values in each scenario, for the scenarios where both arms have some. */
+export type Strata = { x: number[]; y: number[] }[]
+const statOf = (ss: Strata) => mean(ss.map(s => mean(s.x) - mean(s.y)))
+
 /**
- * A − B, stratified by scenario: the mean over scenarios of (mean A − mean B), and a two-sided
- * permutation p-value that shuffles the arm labels within each scenario (5,000 shuffles).
+ * x − y, stratified by scenario: the mean over scenarios of (mean x − mean y); a two-sided permutation p that
+ * shuffles the arm labels within each scenario (5,000 shuffles); and a 95% interval from a stratified bootstrap
+ * (each arm's runs resampled within each scenario, 2,000 times).
  */
-function compare(rows: Row[], key: Metric): { diff: number; p: number; n: number } {
-  const strata = [...new Set(rows.map(r => r.sc.id))].map(id => rows.filter(r => r.sc.id === id).map(r => ({ arm: r.run.arm, v: metrics(r)[key] })).filter(x => Number.isFinite(x.v)))
-    .filter(s => s.some(x => x.arm === 'A') && s.some(x => x.arm === 'B'))
-  const stat = (ss: { arm: Arm; v: number }[][]) => mean(ss.map(s => mean(s.filter(x => x.arm === 'A').map(x => x.v)) - mean(s.filter(x => x.arm === 'B').map(x => x.v))))
-  if (!strata.length) return { diff: NaN, p: NaN, n: 0 }
-  const observed = stat(strata)
-  const rand = rng(12345)
+export function compareStrata(strata: Strata, seed = 12345): { diff: number; p: number; lo: number; hi: number; n: number } {
+  if (!strata.length) return { diff: NaN, p: NaN, lo: NaN, hi: NaN, n: 0 }
+  const observed = statOf(strata)
+  const rand = rng(seed)
   let extreme = 0
   const N = 5000
   for (let i = 0; i < N; i++) {
     const perm = strata.map(s => {
-      const arms = shuffle(s.map(x => x.arm), rand)
-      return s.map((x, j) => ({ arm: arms[j]!, v: x.v }))
+      const all = shuffle([...s.x, ...s.y], rand)
+      return { x: all.slice(0, s.x.length), y: all.slice(s.x.length) }
     })
-    if (Math.abs(stat(perm)) >= Math.abs(observed) - 1e-12) extreme++
+    if (Math.abs(statOf(perm)) >= Math.abs(observed) - 1e-12) extreme++
   }
-  return { diff: observed, p: (extreme + 1) / (N + 1), n: sum(strata.map(s => s.length)) }
+  const pick = (xs: number[]) => xs.map(() => xs[Math.floor(rand() * xs.length)]!)
+  const boots = Array.from({ length: 2000 }, () => statOf(strata.map(s => ({ x: pick(s.x), y: pick(s.y) })))).sort((a, b) => a - b)
+  return { diff: observed, p: (extreme + 1) / (N + 1), lo: boots[Math.floor(0.025 * boots.length)]!, hi: boots[Math.ceil(0.975 * boots.length) - 1]!, n: sum(strata.map(s => s.x.length + s.y.length)) }
 }
+
+export function strataOf(rows: Row[], key: Metric, x: Arm, y: Arm): Strata {
+  return [...new Set(rows.map(r => r.sc.id))].map(id => {
+    const of = (arm: Arm) => rows.filter(r => r.sc.id === id && r.run.arm === arm).map(r => metrics(r)[key]).filter(Number.isFinite)
+    return { x: of(x), y: of(y) }
+  }).filter(s => s.x.length && s.y.length)
+}
+const compare = (rows: Row[], key: Metric, x: Arm, y: Arm) => compareStrata(strataOf(rows, key, x, y))
 
 // ---- Summary ----------------------------------------------------------------------
 
@@ -734,74 +876,96 @@ const ms = (xs: number[], fmt: (x: number) => string) => {
   const v = xs.filter(Number.isFinite)
   return v.length ? `${fmt(mean(v))} ± ${fmt(sd(v))}` : '-'
 }
+const ARM_NAMES: Record<string, string> = { A: 'A clued', Aold: 'Aold clued, older guide', B: 'B plain', C: 'C clued + chain', Cold: 'Cold clued + chain, older guide' }
+/** Arms in the order the tables show them: A first, then its other snapshots, plain, chain. */
+export const armOrder = (arms: Arm[]) => [...new Set(arms)].sort((a, b) => ['app', 'plain', 'chain'].indexOf(kindOf(a)) - ['app', 'plain', 'chain'].indexOf(kindOf(b)) || (a === b ? 0 : a === 'A' || a === 'C' ? -1 : b === 'A' || b === 'C' ? 1 : a.localeCompare(b)))
+/** The differences the summary tests: each app arm against plain, A against the other app arms, C against A. */
+export function pairsOf(arms: Arm[]): [Arm, Arm][] {
+  const has = new Set(arms)
+  const out: [Arm, Arm][] = []
+  const apps = armOrder(arms).filter(a => kindOf(a) === 'app')
+  for (const a of apps) if (has.has('B')) out.push([a, 'B'])
+  if (has.has('A')) for (const a of apps) if (a !== 'A') out.push(['A', a])
+  if (has.has('C') && has.has('A')) out.push(['C', 'A'])
+  return out
+}
 
-function summary(rows: Row[], o: Opts, spent: number, stopped: string): string {
+const LINES: [string, Metric, 'money' | 'int' | 'pc' | 'one' | 'two'][] = [
+  ['cost $', 'cost', 'money'], ['input tokens (all)', 'allInput', 'int'], ['… cache read', 'cacheRead', 'int'], ['… cache write', 'cacheCreate', 'int'],
+  ['output tokens', 'output', 'int'], ['cache ratio', 'cacheRatio', 'pc'], ['API calls', 'calls', 'one'], ['first context', 'firstContext', 'int'], ['last context', 'lastContext', 'int'],
+  ['turn time s', 'turnS', 'one'], ['wall time s', 'wallS', 'one'],
+  ['messages answered (final, regex)', 'addressed', 'pc'], ['… or by a reaction only', 'answeredOrReacted', 'pc'], ['… or in a reply part (mid-turn included)', 'answeredShown', 'pc'],
+  ['reaction-only replies per run', 'reactedOnly', 'two'], ['messages attributed (plain-text rubric)', 'attributed', 'pc'],
+  ['mid-turn messages answered (final)', 'midAddressed', 'pc'], ['… or in a reply part', 'midShown', 'pc'], ['project checks passed', 'checks', 'pc'],
+  ['made-up tag ids per run', 'badTagIds', 'two'], ['marks naming unknown ids per run', 'badMarks', 'two'], ['asked again per run', 'askedAgain', 'two'],
+  ['judge: answered fully', 'judgeAnswered', 'pc'], ['judge: correct', 'judgeCorrect', 'pc'], ['judge: clear which reply answers it', 'judgeClear', 'pc'],
+  ['judge: misattributed messages per run', 'judgeMisattributed', 'two'], ['judge: corrections followed', 'judgeCorrections', 'pc'],
+]
+const FMT = { money: (x: number) => x.toFixed(4), int: (x: number) => Math.round(x).toLocaleString('en-US'), pc, one: (x: number) => x.toFixed(1), two: (x: number) => x.toFixed(2) }
+/** A difference: rates in points, the rest in the metric's unit. */
+const fmtDiff = (x: number, kind: keyof typeof FMT) => (!Number.isFinite(x) ? '-' : kind === 'pc' ? `${x >= 0 ? '+' : ''}${(100 * x).toFixed(1)} pt` : `${x >= 0 ? '+' : ''}${FMT[kind](x)}`)
+
+export function summary(rows: Row[], o: Opts, spent: number, stopped: string, snaps: Record<Arm, Pick<Snapshot, 'dir' | 'sha256' | 'APP_GUIDE'>> = {}): string {
   const L: string[] = []
-  L.push('# Run summary', '', `model ${o.model}, reps ${o.reps}, max-turns ${o.maxTurns}, spent $${spent.toFixed(4)} of $${o.budget}${stopped ? `; STOPPED: ${stopped}` : ''}`, '')
-  L.push(`Frozen sources (sha256): ${Object.entries(FROZEN).map(([k, v]) => `${k} ${v.slice(0, 12)}`).join(', ')}; APP_GUIDE ${APP_GUIDE.length} chars.`, '')
-  const fmtMoney = (x: number) => x.toFixed(4)
-  const fmtInt = (x: number) => Math.round(x).toLocaleString('en-US')
+  const reps = [...new Set(rows.map(r => r.run.rep))].sort((a, b) => a - b)
+  L.push('# Run summary', '', `model ${o.model}, reps ${reps.length ? `${reps[0]}-${reps.at(-1)}` : '-'}, max-turns ${o.maxTurns}, spent $${spent.toFixed(4)} of $${o.budget}${stopped ? `; STOPPED: ${stopped}` : ''}`, '')
+  L.push(`Frozen sources (sha256): ${Object.entries(FROZEN).map(([k, v]) => `${k} ${v.slice(0, 12)}`).join(', ')}; APP_GUIDE ${FROZEN_SNAP.APP_GUIDE.length} chars.`, '')
+  const guides = new Map<string, Set<string>>()
+  for (const r of rows) if (r.run.guide) guides.set(r.run.arm, (guides.get(r.run.arm) ?? new Set()).add(`${r.run.guide.dir} (guide.ts ${r.run.guide.sha256.slice(0, 12)}, APP_GUIDE ${r.run.guide.chars} chars)`))
+  for (const [arm, g] of guides) L.push(`- ${arm}: ${[...g].join('; ')}`)
+  for (const [arm, sn] of Object.entries(snaps)) if (!guides.has(arm)) L.push(`- ${arm}: ${sn.dir} (guide.ts ${sn.sha256['guide.ts']?.slice(0, 12)}, APP_GUIDE ${sn.APP_GUIDE.length} chars)`)
+  if (guides.size) L.push('')
   for (const set of ['hard', 'baseline', 'chain'] as SetName[]) {
     const rs = rows.filter(r => r.sc.set === set)
     if (!rs.length) continue
-    L.push(`## Set: ${set} (${rs.length} runs)`, '')
+    const arms = armOrder(rs.map(r => r.run.arm))
+    const pairs = pairsOf(arms)
+    L.push(`## Set: ${set} (${rs.length} runs: ${arms.map(a => `${a} ${rs.filter(r => r.run.arm === a).length}`).join(', ')})`, '')
     L.push('Mean ± sd per run, over every run of the set (scenarios pooled).', '')
-    // Arm C (the chain note) gets its own column when it ran; the A − B test leaves it out.
-    const withC = rs.some(r => r.run.arm === 'C')
-    L.push(`| metric | A threadline | B plain |${withC ? ' C threadline + chain |' : ''} A − B (stratified by scenario) | permutation p |`)
-    L.push(`|---|---|---|${withC ? '---|' : ''}---|---|`)
-    const line = (label: string, key: Metric, fmt: (x: number) => string) => {
-      const of = (arm: Arm) => rs.filter(r => r.run.arm === arm).map(r => metrics(r)[key])
-      const c = compare(rs, key)
-      L.push(`| ${label} | ${ms(of('A'), fmt)} | ${ms(of('B'), fmt)} |${withC ? ` ${ms(of('C'), fmt)} |` : ''} ${Number.isFinite(c.diff) ? fmt(c.diff) : '-'} | ${f(c.p, 3)} |`)
+    L.push(`| metric | ${arms.map(a => ARM_NAMES[a] ?? a).join(' | ')} |`, `|---|${arms.map(() => '---|').join('')}`)
+    for (const [label, key, kind] of LINES) L.push(`| ${label} | ${arms.map(a => ms(rs.filter(r => r.run.arm === a).map(r => metrics(r)[key]), FMT[kind])).join(' | ')} |`)
+    if (pairs.length) {
+      L.push('', 'Differences: the mean over scenarios of the per-scenario difference [95% stratified bootstrap interval], and the two-sided permutation p (labels shuffled within each scenario, 5,000 shuffles).', '')
+      L.push(`| metric | ${pairs.map(([x, y]) => `${x} − ${y}`).join(' | ')} |`, `|---|${pairs.map(() => '---|').join('')}`)
+      for (const [label, key, kind] of LINES) {
+        const cells = pairs.map(([x, y]) => {
+          const c = compare(rs, key, x, y)
+          return Number.isFinite(c.diff) ? `${fmtDiff(c.diff, kind)} [${fmtDiff(c.lo, kind)}, ${fmtDiff(c.hi, kind)}] p ${c.p < 0.001 ? '<0.001' : f(c.p, 3)}` : '-'
+        })
+        L.push(`| ${label} | ${cells.join(' | ')} |`)
+      }
     }
-    line('cost $', 'cost', fmtMoney)
-    line('input tokens (all)', 'allInput', fmtInt)
-    line('output tokens', 'output', fmtInt)
-    line('cache ratio', 'cacheRatio', pc)
-    line('API calls', 'calls', x => x.toFixed(1))
-    line('last context', 'lastContext', fmtInt)
-    line('turn time s', 'turnS', x => x.toFixed(1))
-    line('wall time s', 'wallS', x => x.toFixed(1))
-    line('messages answered (final, regex)', 'addressed', pc)
-    line('... or answered by a reaction only (A)', 'answeredOrReacted', pc)
-    line('reaction-only replies per run', 'reactedOnly', x => x.toFixed(2))
-    line('messages attributed (plain-text rubric)', 'attributed', pc)
-    line('mid-turn messages answered', 'midAddressed', pc)
-    line('project checks passed', 'checks', pc)
-    line('judge: answered fully', 'judgeAnswered', pc)
-    line('judge: correct', 'judgeCorrect', pc)
-    line('judge: clear which reply answers it', 'judgeClear', pc)
-    line('judge: misattributed messages per run', 'judgeMisattributed', x => x.toFixed(2))
-    line('judge: corrections followed', 'judgeCorrections', pc)
-    const aMs = rs.filter(r => r.run.arm === 'A').flatMap(r => r.score.messages)
-    const counts: Record<string, number> = {}
-    for (const m of aMs) counts[m.attribution ?? 'none'] = (counts[m.attribution ?? 'none'] ?? 0) + 1
-    const aRuns = rs.filter(r => r.run.arm === 'A')
-    L.push('', `A reply structure over ${aMs.length} messages: ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(', ')}; tags on ${sum(aRuns.map(r => r.score.tags))}/${sum(aRuns.map(r => r.score.results))} final answers; ${sum(aRuns.map(r => r.score.badMarks.length))} marks naming unknown ids; ${sum(aRuns.map(r => r.score.badTagIds?.length ?? 0))} tag entries with made-up ids (${[...new Set(aRuns.flatMap(r => r.score.badTagIds ?? []))].slice(0, 8).join(', ')}).`)
+    for (const arm of arms.filter(isApp)) {
+      const aRuns = rs.filter(r => r.run.arm === arm)
+      const aMs = aRuns.flatMap(r => r.score.messages)
+      const counts: Record<string, number> = {}
+      for (const m of aMs) counts[m.attribution ?? 'none'] = (counts[m.attribution ?? 'none'] ?? 0) + 1
+      L.push('', `${arm} reply structure over ${aMs.length} messages: ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(', ')}; tags on ${sum(aRuns.map(r => r.score.tags))}/${sum(aRuns.map(r => r.score.results))} final answers; ${sum(aRuns.map(r => r.score.badMarks.length))} marks naming unknown ids; ${sum(aRuns.map(r => r.score.badTagIds?.length ?? 0))} tag entries with made-up ids (${[...new Set(aRuns.flatMap(r => r.score.badTagIds ?? []))].slice(0, 8).join(', ')}); mid-turn messages answered ${aMs.filter(m => m.midTurn && answeredShown(m)).length}/${aMs.filter(m => m.midTurn).length} counting reply parts.`)
+    }
     L.push('', '### Per scenario (mean ± sd)', '')
-    L.push('| scenario | arm | n | cost $ | input | output | turn s | answered | attributed | checks | judge clear | judge misattr. |')
-    L.push('|---|---|---|---|---|---|---|---|---|---|---|---|')
+    L.push('| scenario | arm | n | cost $ | input | output | turn s | answered | shown | attributed | checks | judge answered | judge clear | judge misattr. |')
+    L.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
     for (const id of [...new Set(rs.map(r => r.sc.id))])
-      for (const arm of ['A', 'B', 'C'] as Arm[]) {
+      for (const arm of arms) {
         const xs = rs.filter(r => r.sc.id === id && r.run.arm === arm).map(metrics)
         if (!xs.length) continue
         const col = (k: Metric, fmt: (x: number) => string) => ms(xs.map(x => x[k]), fmt)
-        L.push(`| ${id} | ${arm} | ${xs.length} | ${col('cost', fmtMoney)} | ${col('allInput', fmtInt)} | ${col('output', fmtInt)} | ${col('turnS', x => x.toFixed(1))} | ${col('addressed', pc)} | ${col('attributed', pc)} | ${col('checks', pc)} | ${col('judgeClear', pc)} | ${col('judgeMisattributed', x => x.toFixed(1))} |`)
+        L.push(`| ${id} | ${arm} | ${xs.length} | ${col('cost', FMT.money)} | ${col('allInput', FMT.int)} | ${col('output', FMT.int)} | ${col('turnS', FMT.one)} | ${col('addressed', pc)} | ${col('answeredShown', pc)} | ${col('attributed', pc)} | ${col('checks', pc)} | ${col('judgeAnswered', pc)} | ${col('judgeClear', pc)} | ${col('judgeMisattributed', FMT.one)} |`)
       }
-    // Overhead: first call of each run, A − B (same history except APP_GUIDE and the first note).
+    // Overhead: first call of each run against plain (same history except APP_GUIDE and the first note).
+    L.push('', '### Overhead of the app arms', '')
     const firsts = (arm: Arm) => rs.filter(r => r.run.arm === arm).map(r => totals(r.run).firstContext)
-    const notes = aRuns.flatMap(r => r.run.sent.map(s => s.note?.length ?? 0))
-    const tagChars = aRuns.flatMap(r => r.run.results.map(x => x.text.match(/<(?:clued|threadline)>[\s\S]*?<\/(?:clued|threadline)>/g)?.join('').length ?? 0))
-    L.push('', '### Arm A overhead', '')
-    const byScenario = [...new Set(rs.map(r => r.sc.id))].map(id => {
-      const a = rs.filter(r => r.sc.id === id && r.run.arm === 'A').map(r => totals(r.run).firstContext)
-      const b = rs.filter(r => r.sc.id === id && r.run.arm === 'B').map(r => totals(r.run).firstContext)
-      return a.length && b.length ? mean(a) - mean(b) : NaN
-    }).filter(Number.isFinite)
-    L.push(`- first-call context: A ${ms(firsts('A'), fmtInt)}, B ${ms(firsts('B'), fmtInt)}; A − B per scenario ${byScenario.map(x => Math.round(x)).join(', ')}`)
-    L.push(`- notes: ${notes.length} sent, ${f(mean(notes), 0)} chars on average (max ${Math.max(0, ...notes)}), ~${f(mean(notes) / 3.1, 0)} tokens each`)
-    L.push(`- tags: ${f(mean(tagChars), 0)} chars per final answer on average, ~${f(mean(tagChars) / 3.1, 0)} output tokens`)
+    for (const arm of arms.filter(isApp)) {
+      const aRuns = rs.filter(r => r.run.arm === arm)
+      const notes = aRuns.flatMap(r => r.run.sent.map(s => s.note?.length ?? 0))
+      const tagChars = aRuns.flatMap(r => r.run.results.map(x => x.text.match(/<(?:clued|threadline)>[\s\S]*?<\/(?:clued|threadline)>/g)?.join('').length ?? 0))
+      const byScenario = [...new Set(rs.map(r => r.sc.id))].map(id => {
+        const a = rs.filter(r => r.sc.id === id && r.run.arm === arm).map(r => totals(r.run).firstContext)
+        const b = rs.filter(r => r.sc.id === id && r.run.arm === 'B').map(r => totals(r.run).firstContext)
+        return a.length && b.length ? mean(a) - mean(b) : NaN
+      }).filter(Number.isFinite)
+      L.push(`- ${arm}: first-call context ${ms(firsts(arm), FMT.int)}${byScenario.length ? ` (B ${ms(firsts('B'), FMT.int)}; ${arm} − B per scenario ${byScenario.map(x => Math.round(x)).join(', ')})` : ''}; notes: ${notes.length} sent, ${f(mean(notes), 0)} chars on average (max ${Math.max(0, ...notes)}); tags: ${f(mean(tagChars), 0)} chars per final answer on average`)
+    }
   }
   return L.join('\n') + '\n'
 }
@@ -829,21 +993,28 @@ function failures(rows: Row[]) {
   return out
 }
 
-function save(o: Opts, rows: Row[], spent: number, stopped: string) {
+/** `extra`: more top-level fields for results.json (a merge's sources, an arm's snapshot). */
+function save(o: Opts, rows: Row[], spent: number, stopped: string, extra: Record<string, unknown> = {}, snaps: Record<Arm, Snapshot> = {}) {
   rows.sort((a, b) => a.sc.id.localeCompare(b.sc.id) || a.run.rep - b.run.rep || a.run.arm.localeCompare(b.run.arm))
+  const armFrozen = Object.fromEntries(Object.entries(snaps).filter(([, sn]) => sn !== FROZEN_SNAP).map(([arm, sn]) => [arm, { dir: sn.dir, sha256: sn.sha256, sources: sn.sources, APP_GUIDE: sn.APP_GUIDE, FLAT_GUIDE: sn.FLAT_GUIDE, REPLY_GUIDE: sn.REPLY_GUIDE }]))
+  const { given: _given, ...opts } = o
   writeFileSync(join(o.out, 'results.json'), JSON.stringify({
-    options: o, frozen: { sha256: FROZEN, sources: readFileSync(join(HERE, 'frozen', 'SOURCES.txt'), 'utf8'), APP_GUIDE, FLAT_GUIDE, REPLY_GUIDE }, spentUsd: spent, stopped,
+    options: opts, frozen: { sha256: FROZEN, sources: FROZEN_SNAP.sources, APP_GUIDE: FROZEN_SNAP.APP_GUIDE, FLAT_GUIDE: FROZEN_SNAP.FLAT_GUIDE, REPLY_GUIDE: FROZEN_SNAP.REPLY_GUIDE },
+    ...(Object.keys(armFrozen).length ? { armFrozen } : {}), ...extra, spentUsd: spent, stopped,
     runs: rows.map(r => ({ ...r.run, score: r.score, judge: r.judge, totals: totals(r.run), metrics: metrics(r) })),
     failures: failures(rows),
   }, null, 2))
-  writeFileSync(join(o.out, 'summary.md'), summary(rows, o, spent, stopped))
+  writeFileSync(join(o.out, 'summary.md'), summary(rows, o, spent, stopped, snaps))
 }
 
+type Saved = { options?: Partial<Opts>; frozen?: { sha256?: Record<string, string>; APP_GUIDE?: string }; spentUsd?: number; stopped?: string; runs: (Run & { judge?: Judge })[]; merged?: unknown; [k: string]: unknown }
+
 /** Scores saved runs again (and judges unjudged ones with --judge) without starting new sessions. */
-async function rescore(o: Opts, all: Scenario[]) {
-  const saved = JSON.parse(readFileSync(join(o.rescore!, 'results.json'), 'utf8'))
+async function rescore(o: Opts, all: Scenario[], from = o.rescore!) {
+  const saved = JSON.parse(readFileSync(join(from, 'results.json'), 'utf8')) as Saved
+  const opts = rescoreOpts(saved.options, o)
   let spent = Number(saved.spentUsd ?? 0)
-  const rows: Row[] = (saved.runs as (Run & { judge?: Judge })[]).flatMap(run => {
+  const rows: Row[] = saved.runs.flatMap(run => {
     const sc = all.find(s => s.id === run.scenario && (!run.set || s.set === run.set))
     if (!sc) return []
     run.set = sc.set
@@ -851,16 +1022,58 @@ async function rescore(o: Opts, all: Scenario[]) {
     for (const s of run.sent) s.shown ??= s.text
     return [{ sc, run, score: score(sc, run), ...(run.judge ? { judge: run.judge } : {}) }]
   })
+  let judged = 0
   if (o.judge)
     for (const row of rows) {
       // Judged already, on the same transcript (old results have no hash: judged before reaction rendering existed).
       if (row.judge?.verdict && (row.judge.transcriptSha ? row.judge.transcriptSha === sha(transcript(row.run)) : !transcript(row.run).includes('assistant reacted'))) continue
-      if (o.budget - spent <= 0.1) break
-      row.judge = await judge(row.sc, row.run, o)
+      if (opts.budget - spent <= 0.1) break
+      row.judge = await judge(row.sc, row.run, opts)
       spent += row.judge.costUsd
+      judged++
     }
-  save({ ...saved.options, ...o, reps: saved.options?.reps ?? o.reps }, rows, spent, saved.stopped ?? '')
-  console.log(`rescored ${rows.length} runs; total $${spent.toFixed(4)}`)
+  const { options: _o, frozen: _f, spentUsd: _s, stopped: _st, runs: _r, failures: _fl, ...extra } = saved
+  save(opts, rows, spent, saved.stopped ?? '', extra)
+  console.log(`rescored ${rows.length} runs (judged ${judged}); total $${spent.toFixed(4)}`)
+}
+
+/** `DIR` or `DIR:FROM=TO,FROM2=TO2`: a results folder, and arm labels to rename in it (the older guide's A as Aold). */
+export function parseMergeSource(s: string): { dir: string; rename: Record<string, string> } {
+  const m = /^(.*?):((?:[A-Z][A-Za-z0-9]*=[A-Z][A-Za-z0-9]*,?)+)$/.exec(s)
+  if (!m) return { dir: s, rename: {} }
+  return { dir: m[1]!, rename: Object.fromEntries(m[2]!.split(',').filter(Boolean).map(x => x.split('=') as [string, string])) }
+}
+
+/**
+ * Several results.json in one: the runs of each, with arm labels renamed, and every run's snapshot recorded
+ * (runs from before Run.guide existed take their file's). Refuses two runs with the same scenario, arm and
+ * repeat, or different models.
+ */
+export function mergeResults(sources: { dir: string; rename: Record<string, string>; saved: Saved }[]): Saved {
+  const seen = new Map<string, string>()
+  const runs: Saved['runs'] = []
+  const models = new Set(sources.map(x => x.saved.options?.model ?? 'sonnet'))
+  if (models.size > 1) throw new Error(`--merge: the results are from different models (${[...models].join(', ')})`)
+  for (const { dir, rename, saved } of sources) {
+    const guideSha = saved.frozen?.sha256?.['guide.ts']
+    for (const r of saved.runs) {
+      const arm = rename[r.arm] ?? r.arm
+      const key = `${r.scenario} ${arm} r${r.rep ?? 1}`
+      if (seen.has(key)) throw new Error(`--merge: ${key} is in both ${seen.get(key)} and ${dir}`)
+      seen.set(key, dir)
+      const guide = r.guide ?? (isApp(arm) && guideSha ? { dir: `${dir} (frozen)`, sha256: guideSha, chars: saved.frozen?.APP_GUIDE?.length ?? 0 } : undefined)
+      runs.push({ ...r, arm, ...(guide ? { guide } : {}) })
+    }
+  }
+  const first = sources[0]?.saved.options ?? {}
+  const arms = [...new Set(runs.map(r => r.arm))]
+  return {
+    options: { ...first, arms, reps: Math.max(0, ...runs.map(r => r.rep ?? 1)), repStart: 1, armReps: {}, armFrozen: {}, budget: sum(sources.map(x => Number(x.saved.options?.budget ?? 0))) },
+    spentUsd: sum(sources.map(x => Number(x.saved.spentUsd ?? 0))),
+    stopped: sources.map(x => x.saved.stopped).filter(Boolean).join('; '),
+    merged: sources.map(x => ({ dir: x.dir, rename: x.rename, runs: x.saved.runs.length, spentUsd: Number(x.saved.spentUsd ?? 0), frozen: x.saved.frozen?.sha256, armFrozen: x.saved.armFrozen, options: x.saved.options })),
+    runs,
+  }
 }
 
 // ---- Main -----------------------------------------------------------------------------
@@ -868,17 +1081,27 @@ async function rescore(o: Opts, all: Scenario[]) {
 async function main() {
   const o = parseArgs(process.argv.slice(2))
   const all = loadScenarios()
+  if (o.merge) {
+    const sources = o.merge.map(parseMergeSource).map(x => ({ ...x, saved: JSON.parse(readFileSync(join(x.dir, 'results.json'), 'utf8')) as Saved }))
+    const merged = mergeResults(sources)
+    if (existsSync(join(o.out, 'results.json'))) throw new Error(`--merge: ${o.out} already has a results.json`)
+    mkdirSync(o.out, { recursive: true })
+    writeFileSync(join(o.out, 'results.json'), JSON.stringify(merged))
+    console.log(`merged ${merged.runs.length} runs from ${sources.length} folders (spent $${Number(merged.spentUsd).toFixed(4)})`)
+    // The merged file's options, with this command line's on top (--judge, --budget for re-judging).
+    return rescore({ ...o, given: (o.given ?? []).filter(k => k !== 'merge') }, all, o.out)
+  }
   mkdirSync(o.out, { recursive: true })
   if (o.rescore) return rescore(o, all)
+  if (existsSync(join(o.out, 'results.json'))) throw new Error(`${o.out} already has a results.json: give new runs their own --out, then --merge`)
+  const snaps: Record<Arm, Snapshot> = {}
+  for (const arm of o.arms) if (isApp(arm)) snaps[arm] = o.armFrozen[arm] ? await loadSnapshot(o.armFrozen[arm]) : FROZEN_SNAP
+  for (const [arm, sn] of Object.entries(snaps)) console.log(`${arm}: ${sn.dir}, APP_GUIDE ${sn.APP_GUIDE.length} chars, guide.ts ${sn.sha256['guide.ts']!.slice(0, 12)}`)
   let scs = all.filter(s => o.set === 'all' || s.set === o.set)
   if (o.scenarios) scs = scs.filter(s => o.scenarios!.includes(s.id))
   // Cheap first, so a partial result is still useful: fewer messages first, the hard set before the baseline.
   scs = [...scs].sort((a, b) => (a.set === b.set ? 0 : a.set === 'hard' ? -1 : 1) || a.messages.length - b.messages.length)
-  const rand = rng(o.seed)
-  type Task = { sc: Scenario; arm: Arm; rep: number; slot: number }
-  const tasks: Task[] = []
-  for (const sc of scs)
-    for (let rep = 1; rep <= o.reps; rep++) shuffle(o.arms, rand).forEach((arm, slot) => tasks.push({ sc, arm, rep, slot }))
+  const tasks = planTasks(scs, o)
 
   let spent = 0
   let reserved = 0
@@ -911,7 +1134,7 @@ async function main() {
       reserved += est
       const cap = Math.max(0.05, Math.min(o.runCap, o.budget - spent - reserved + est))
       console.log(`start ${task.sc.id} ${task.arm} r${task.rep} (est $${est.toFixed(3)}, spent $${spent.toFixed(4)})`)
-      const run = await runOne(task.sc, task.arm, task.rep, task.slot, o, cap)
+      const run = await runOne(task.sc, task.arm, task.rep, task.slot, o, cap, snaps[task.arm] ?? FROZEN_SNAP)
       const row: Row = { sc: task.sc, run, score: score(task.sc, run) }
       let cost = run.costUsd
       if (o.judge) {
@@ -924,11 +1147,11 @@ async function main() {
       rows.push(row)
       const s = row.score
       console.log(`done  ${task.sc.id} ${task.arm} r${task.rep} $${cost.toFixed(4)} ${(run.wallMs / 1000).toFixed(0)}s answered=${s.messages.filter(m => m.addressedFinal).length}/${s.messages.length} attributed=${s.messages.filter(m => m.attributed).length} checks=${s.checksOk}/${s.checksTotal}${run.timedOut ? ' TIMEOUT' : ''}${run.results.some(r => r.isError) ? ' ERROR:' + run.results.filter(r => r.isError).map(r => r.subtype).join(',') : ''}${row.judge?.error ? ' JUDGE:' + row.judge.error.slice(0, 60) : ''} | total $${spent.toFixed(4)}`)
-      save(o, rows, spent, stopped)
+      save(o, rows, spent, stopped, {}, snaps)
     }
   }
   await Promise.all(Array.from({ length: Math.max(1, o.concurrency) }, worker))
-  save(o, rows, spent, stopped)
+  save(o, rows, spent, stopped, {}, snaps)
   console.log(`total $${spent.toFixed(4)}; ${rows.length} runs; results in ${o.out}${stopped ? `; stopped: ${stopped}` : ''}`)
 }
 

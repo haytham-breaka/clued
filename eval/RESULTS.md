@@ -1,5 +1,243 @@
 # Results
 
+## The shorter guide (#107 and #109) against the old one (2026-11-30)
+
+**Question.** #107 cut the guide clued gives Claude by 24%, and #109 put one line back. Does the shorter guide keep the answers as good as the old one, and does it cost less? Compared on Sonnet against the old guide and plain Claude Code, on Opus against plain Claude Code, and on the chain set.
+
+**Short answer.**
+- **The guide: 5,710 chars to 4,441 (−22%), and 1,842 tokens to 1,463 on the first call (−379, −21%).** The size is measured as A − B context at the first call. Without the diagram-design skill, which `/setup` installs, the guide is 4,118 chars (−28%). #109's line costs 73 chars, or 20 tokens.
+- **Cost: down by what the tokens predict, but only at the edge of noise.** The new guide costs $0.0016 less per Sonnet session than the old one (95% interval −$0.0032 to +$0.0001, p = 0.09), and it is cheaper in 8 of 9 scenarios. The 379 fewer tokens predict about $0.0019. clued's premium over plain Claude Code went from +$0.0148 (+20%) to +$0.0133 (+18%). The token and context cuts are certain (p < 0.001).
+- **Quality: the same as the old guide on every judge measure, except in one scenario.** Over 110 Sonnet runs per arm, the blind judge found 99-100% of messages answered fully and correctly in all three arms, and none misattributed. Counting the parts written mid-turn, which the app shows, 99% of messages were answered against 100% with the old guide (p = 0.07).
+- **The one place it is still weaker is `burst`, on "For the third thing I sent you: how many of them are from Germany?"** The new guide answered it in 22 of 30 runs and the old one in 28 of 30 (p = 0.08). Run side by side, it was 17 of 20 against 19 of 20.
+- **#109 closed about 60% of that gap.** With #107's shorter "about" line, the message was answered in 4 of 10 runs (p = 0.001 against the old guide). The miss follows the link Claude picks: tagged `same_as` the earlier question, the new guide leaves it unanswered in 7 of 18 runs, against 1 of 9 for the old guide. Tagged `about`, both answer it (11/11 and 20/21).
+- **Opus:** clued costs +$0.0321 a session over plain (+20%, p < 0.001). Every message was answered in both arms, counting mid-turn parts, and the judge found 100% correct in both. Opus answered the Germany question in `burst` 5 of 5 times, tagged `about`. A new quirk: in 2 of 5 `numbered` runs, Opus put the question numbers (T1.1-T1.4) in its tag as topics. Those are 14 made-up ids, and every answer was still right.
+- **Chain: the chain note helps when the detail is in its first 500 characters, and only then.** For `chain-paste`, it recovered the redis URL 8 of 8 times (clued 3/8, plain 1/8). The new `chain-tail` puts the detail at characters 1,598-1,654 of a 1,703-char paste, and the clip drops all of it. There the chain added nothing: C 0/8, clued 1/8, plain 0/8. The owner chose to keep the 500-char clip, so this only documents the gap.
+
+### Set-up
+
+- **Arms.**
+  - **A** is clued with today's guide (#107 + #109, 4,441 chars).
+  - **Aold** is clued with the 2026-11-29 snapshot (#106, 5,710 chars), run from `eval/frozen-2026-11-29` through the new `--arm-frozen`.
+  - **Ashort** is clued with #107 alone (4,368 chars, the short "about" line). It is kept as a fourth arm to show what #109 changed.
+  - **B** is plain Claude Code.
+  - **C** (chain set only) is A plus the request's chain.
+- **Everything:** Claude Code 2.1.332; `--model sonnet` resolves to `claude-sonnet-5-5` and `--model opus` to `claude-opus-5-5`. Every run is judged blind; `--seed 7`; at most 3 runs at once per invocation.
+- **Sonnet hard set, 9 scenarios at 10 repeats per arm, plus 20 more of `burst` (420 runs).** They come from four invocations and one `--merge`:
+  1. the 2026-11-29 run (#106's eval): Aold and B, r1-5;
+  2. Aold r6-10, Ashort r1-10 and B r6-10, interleaved;
+  3. A r1-10, on its own after #109 merged;
+  4. `burst` only: Aold, A and B, r11-30, interleaved.
+- **Opus hard set:** A and B, 5 repeats, 90 runs. A first attempt was stopped after 9 runs. It ran the guide without #109's line, so it was discarded.
+- **Chain set:** A, B and C. `chain-long`, `chain-paste` and the new `chain-tail` ran at 8 repeats each; `chain-detail` at 5 (87 runs).
+
+**Runner changes (in this PR).** `eval/run.ts` adds:
+- `--rep-start` and `--arm-reps`, so later repeats extend an earlier run;
+- `--arm-frozen`, so an arm can run an older snapshot;
+- `--merge`, which builds one `results.json` from several, renaming arms, and refuses duplicate runs or mixed models;
+- each run records which guide it ran;
+- a run order seeded per (seed, scenario, arm, repeat), so new repeats never reuse an earlier run's place;
+- a bootstrap interval next to each permutation p;
+- the summary now covers every pair: each clued arm against B, A against each other clued arm, and C against A.
+
+A rescore now keeps the saved options; before, it reset them to the defaults. The tests are in `tests/unit/eval-run.test.ts`.
+
+### The guide, before and after
+
+| snapshot | FLAT_GUIDE | REPLY_GUIDE | app lines (with joins) | APP_GUIDE | first call, A − B |
+|---|---|---|---|---|---|
+| #106 (2026-11-29) | 715 | 2,635 | 2,360 | 5,710 | +1,842 tokens |
+| #107 | 715 | 2,026 | 1,627 | 4,368 (−23.5%) | +1,443 |
+| #107 + #109 (today's `main`) | 715 | 2,099 | 1,627 | **4,441 (−22.2%)** | **+1,463 (−379)** |
+| the same, without the diagram-design skill | 715 | 2,099 | 1,304 | 4,118 (−27.9%) | |
+
+FLAT_GUIDE didn't change. The cut came from REPLY_GUIDE (`app/inbox.ts`) and the lines in `app/guide.ts`, where three groups of lines were merged:
+- long waits with notification turns;
+- "write when ready" with mid-turn messages;
+- the pictures lines.
+
+#111-#113 merged during the eval and left these files alone, so `main` ships what was measured.
+
+### Sonnet, hard set: A (new) against Aold (old) and B (plain)
+
+Mean ± sd per run (A, Aold and B 110 runs each: 10 per scenario, 30 for `burst`). Each difference is the mean over the 9 scenarios of the per-scenario difference, with a 95% stratified bootstrap interval and a two-sided permutation p (labels shuffled within each scenario, 5,000 shuffles).
+
+| metric | A new | Aold old | B plain | A − Aold | A − B | Aold − B |
+|---|---|---|---|---|---|---|
+| cost per run | $0.0883 ± 0.0230 | $0.0900 ± 0.0207 | $0.0734 ± 0.0163 | −$0.0016 [−0.0032, +0.0001] p 0.090 | +$0.0133 (+18%) p <0.001 | +$0.0148 (+20%) p <0.001 |
+| input tokens (all) | 234,844 | 238,955 | 218,358 | −4,441 p 0.34 | +12,008 p 0.002 | +16,449 p <0.001 |
+| … cache write | 11,562 | 11,913 | 9,297 | **−346** [−463, −220] p <0.001 | +2,068 | +2,413 |
+| output tokens | 1,952 ± 769 | 1,944 ± 679 | 1,516 ± 437 | +21 p 0.52 | +396 p <0.001 | +375 p <0.001 |
+| API calls | 10.1 | 10.1 | 10.2 | −0.1 p 0.79 | −0.3 p 0.045 | −0.3 p 0.10 |
+| context at the first call | 20,938 | 21,317 | 19,477 | **−379** p <0.001 | +1,463 | +1,842 |
+| context at the last call | 24,959 | 25,310 | 22,685 | −346 p <0.001 | +2,077 | +2,422 |
+| turn time (Σ `duration_ms`) | 19.8 s | 19.0 s | 16.7 s | +1.1 s p 0.006 | +3.0 s | +2.0 s |
+| answered in a final answer (regex) | 95% | 98% | 98% | −1.7 pt p 0.021 | −3.3 pt | −1.7 pt |
+| … or in a reply part, mid-turn included | 99% | 100% | 98% | −0.4 pt p 0.072 | +0.6 pt p 0.22 | +0.9 pt p 0.010 |
+| attributed (plain-text rubric) | 94% | 97% | 98% | −1.9 pt p 0.012 | −3.6 pt | −1.8 pt |
+| mid-turn messages answered in the final answer | 88% | 94% | 95% | −4.8 pt p 0.018 | −9.2 pt | −4.4 pt |
+| … or in a reply part | 97% (318/330) | 100% (326/328) | 95% | −1.2 pt p 0.062 | +1.7 pt p 0.21 | +2.9 pt p 0.010 |
+| project checks passed | 99% | 99% | 99% | +0.2 pt p 1 | −0.3 pt p 1 | −0.5 pt p 0.67 |
+| made-up tag ids | 1 (T9b) | 1 (T11) | | 0 p 1 | | |
+| marks naming unknown ids | 0 | 0 | | | | |
+| asked again per run | 0.41 | 0.48 | | −0.08 p 0.18 | | |
+| judge: answered fully | 99% | 100% | 99% | −0.3 pt p 0.29 | −0.1 pt p 0.68 | +0.2 pt p 0.71 |
+| judge: correct | 99% | 100% | 99% | −0.3 pt p 0.29 | −0.3 pt p 0.49 | +0.1 pt p 0.84 |
+| judge: clear which reply answers it | 99% | 99% | 99% | −0.1 pt p 0.94 | −0.3 pt p 0.52 | −0.2 pt p 0.64 |
+| judge: misattributed messages | 0 | 0 | 0 | | | |
+| judge: corrections followed | 98% | 100% | 100% | −0.8 pt p 1 | | |
+
+**What the regex rows mean.**
+- The regex reads only the final `result`. The new guide writes more answers as parts between tool calls and repeats fewer of them at the end, so its final-answer rows drop (`midturn-flood` 85% against 92%; `midturn-edits` 84% against 86%), while its "shown" rows stay at 100% in both scenarios.
+- The judge reads every text block, and it sees no difference there.
+- The gaps that remain in the "shown" rows are all in `burst` (below).
+
+**Ashort (#107 alone, 90 runs)** costs the same as A (+$0.0005, p = 0.63) and reads the same everywhere except `burst`. It is the arm that answered the Germany question 4 times in 10.
+
+**Per scenario: cost per run (mean), and messages shown answered.**
+
+| scenario | A new | Aold old | B plain | A vs Aold | A vs B | Aold vs B | shown A / Aold / B | output A / Aold / B |
+|---|---|---|---|---|---|---|---|---|
+| burst (30 runs per arm) | 0.0980 | 0.1003 | 0.0759 | −2.3% | +29% | +32% | 96 / 99 / 94% | 2,351 / 2,405 / 1,739 |
+| continuation | 0.0790 | 0.0813 | 0.0681 | −2.8% | +16% | +19% | 100 / 100 / 100% | 1,624 / 1,678 / 1,300 |
+| interleaved | 0.1430 | 0.1373 | 0.1147 | +4.1% | +25% | +20% | 100 / 100 / 100% | 3,633 / 3,262 / 2,324 |
+| late-correction | 0.0852 | 0.0885 | 0.0740 | −3.8% | +15% | +20% | 100 / 100 / 100% | 1,712 / 1,776 / 1,464 |
+| midturn-edits | 0.0685 | 0.0735 | 0.0664 | −6.8% | +3% | +11% | 100 / 100 / 100% | 1,272 / 1,369 / 1,320 |
+| midturn-flood | 0.0741 | 0.0775 | 0.0591 | −4.4% | +25% | +31% | 100 / 100 / 97% | 1,529 / 1,577 / 1,152 |
+| numbered | 0.0527 | 0.0545 | 0.0467 | −3.4% | +13% | +17% | 100 / 100 / 100% | 748 / 752 / 763 |
+| open-question | 0.0915 | 0.0923 | 0.0798 | −0.8% | +15% | +16% | 100 / 100 / 100% | 2,244 / 2,186 / 1,901 |
+| quotes | 0.0834 | 0.0842 | 0.0711 | −1.0% | +17% | +18% | 100 / 100 / 100% | 1,657 / 1,575 / 1,240 |
+
+**`interleaved` is the only scenario where the new guide cost more.** Its output was +371 tokens. A ran there in its own invocation, and Ashort, which ran next to Aold with the same guide but for one line, had 3,340 tokens against Aold's 3,262. The likelier cause is the session, not the guide.
+
+**Shared misses, not the guide's:**
+- "Halve that." asks first instead of editing in about half of the runs in every arm, as on 2026-11-29.
+- In `interleaved`, "List their names." is filed under the next message too, in 9 of 10 runs in both A and Aold.
+
+### What the shortened "about" line did, and how #109 fixed it
+
+In `burst`, ten messages arrive in 6 seconds, before the first reply. The eighth, "For the third thing I sent you: how many of them are from Germany?", needs the count from the third (T3) and a new answer.
+
+**Messages answered, and the link Claude put on T8 in its first tag:**
+
+| arm | runs | answered | tagged `about` T3: answered | tagged `same_as` T3: answered |
+|---|---|---|---|---|
+| Aold, old guide | 30 | **28** | 20 of 21 | 8 of 9 |
+| Ashort, #107's line | 10 | **4** | 0 of 1 | 4 of 8 (1 run with no entry) |
+| A, #109's line | 30 | **22** | 11 of 11 | 11 of 18 (1 run with no entry) |
+| A, run side by side with Aold (r11-30) | 20 | 17 (Aold 19) | 9 of 9 | 8 of 11 |
+| B, plain | 30 | 28 | | |
+| A on Opus | 5 | 5 | 5 of 5 | |
+
+**What #107's short "about" line did.**
+- #107 shortened it to: "add "about":"<its id>" to its tag entry ("same_as" if it continues that subject), so the app links the two."
+- With that wording Claude tagged the message `same_as` 8 times in 10, and answered it 4 times. Against the old guide's 28 of 30, p = 0.001.
+- `same_as` tells the app that the message continues T3's subject, and T3 already has its answer. When Claude writes no new part, no reply is missing from the board's point of view, so asking again never fires for T8.
+
+**What #109 did.**
+- It restored the old wording, word for word: "add "about":"<that message's id>" to its entry in the tag (or "same_as" when it continues the same subject): the app then links the two, as if the user had replied to it."
+- Answers went from 4 in 10 to 22 in 30 (p = 0.12 at these sizes), and `about` came back in 11 of 30 runs.
+- It did not reach the old guide's level: 22 of 30 against 28 of 30, p = 0.08. Run side by side it was 17 of 20 against 19 of 20 (p = 0.6).
+- What's left is in the `same_as` runs: the new guide leaves the message unanswered in 7 of 18 of them, the old one in 1 of 9.
+
+**A likely cause of the rest (not tested).** The old guide had one more clause after "Listing it in your tag is not an answer": "a message with no part of its own shows as unanswered." #107 cut it, and the failing runs do exactly that: T8 marked `done` in the tag with no part of its own. Putting that clause back is the next thing to test, with `burst` at 20 or more repeats side by side.
+
+**A second failure, in 2 of the 40 `burst` runs with the new guide (Ashort r3, A r6) and 0 of 30 with the old one.**
+- Claude's final text had no `<<reply>>` lines, and its last tag listed only T4 and T6. The guide asks for every topic there.
+- The board then filed that answer, a question about T4, under every topic of the turn (T1-T8). So no reply was missing to the ask-again, and 4 or 5 answers never came.
+- 2 of 40 against 0 of 30 is no proof that the guide caused it. But the board can show a message as answered by a reply that doesn't mention it, so this is worth a fix in `settleTurn` or `askForLost()`: trust only the topics the tag lists.
+
+### Opus, hard set (A new against B plain, 45 runs each)
+
+| metric | A clued | B plain | A − B |
+|---|---|---|---|
+| cost per run | $0.1918 ± 0.0663 | $0.1597 ± 0.0487 | +$0.0321 (+20%) [+0.0264, +0.0379] p <0.001 |
+| input tokens (all) | 260,376 | 242,632 | +17,744 p 0.017 |
+| … cache write | 11,793 | 9,536 | +2,257 p <0.001 |
+| output tokens | 2,373 | 1,828 | +545 p <0.001 |
+| API calls | 11.1 | 11.2 | −0.2 p 0.53 |
+| context at the first call | 21,015 | 19,551 | +1,464 (as on Sonnet) |
+| turn time | 41.2 s | 38.5 s | +2.7 s p 0.040 |
+| answered in a final answer (regex) | 97% | 100% | −3.2 pt p <0.001 |
+| … or in a reply part, mid-turn included | **100%** | **100%** | 0 |
+| mid-turn messages, in a reply part | 95/95 | 100% | 0 |
+| attributed (plain-text rubric) | 96% | 100% | −4.1 pt |
+| project checks passed | 100% | 100% | |
+| made-up tag ids | 14, in 2 runs (T1.1-T1.4) | | |
+| judge: answered fully / correct | 100% / 100% | 100% / 100% | −0.4 pt p 1 / 0 |
+| judge: clear which reply answers it | 96% | 98% | −1.7 pt p 0.33 |
+| judge: misattributed / corrections followed | 0 / 100% | 0 / 100% | |
+
+- **Premium.** Opus's premium in dollars is about 2.4 times Sonnet's, and the same share (+20%). That comes from its higher prices on the same extra context plus 545 more output tokens. The largest premiums are in `interleaved` (+35%), `midturn-flood` (+39%) and `burst` (+41%).
+- **Made-up ids.** The 14 come from `numbered`. In r1 and r5, Opus closed each sub-question with its own tag (`{"id":"T1.1",…}`). The note numbers them for the `<<reply T1.1>>` lines, not for the tag. The answers were all right and attributed. That guide line is the same in the old guide, so this is Opus, not the trim; there was no Opus Aold arm to confirm it.
+- **`burst`.** Opus linked the Germany question with `about` in all 5 runs and answered it every time.
+
+### Chain set: the chain after /compact
+
+Each scenario has a detail only in the request's first message; after two other requests and `/compact`, a reply quoting Claude's answer asks for it. Counts are of the reply after `/compact` using the right detail; the judge's counts are the same in every cell.
+
+| scenario (where the detail is) | A clued | B plain | C clued + chain |
+|---|---|---|---|
+| `chain-detail` (characters 60-100 of 173) | 5/5 | 5/5 | 5/5 |
+| `chain-paste` (280-440 of 563, inside the clip) | 3/8 | 1/8 | **8/8** |
+| `chain-long`: mid-paste (755-795 of 1,208) | 5/8 | 0/8 | 4/8 |
+| `chain-long`: near the end (1,103) | 6/8 | 0/8 | 4/8 |
+| `chain-tail` (new): bucket, time and days (1,598-1,654 of 1,703) | 1/8 | 0/8 | 0/8 |
+
+**The clip, checked without a model call.** `chainNote()` keeps the first 500 characters of the first message (`firstMax`). For `chain-tail`, none of `shopkit-stg-snap-4417`, `03:40` or `keep_days = 9` reaches C's note, and the same holds for both `chain-long` details. Both `chain-detail` details do reach it.
+
+**Where each answer came from.** Each run's compaction summary was checked for the values.
+- Outside C in `chain-paste`, every answer follows its summary:
+  - `chain-long`: A 5 summaries with both details and 1 with only the index, B 0, C 4;
+  - `chain-tail`: A 1, B 0, C 0.
+- In `chain-paste`, C's summary kept the redis URL only twice, and the chain supplied it in the other 6.
+- So the chain works exactly when its 500 characters hold the detail. Past them, any arm answers only when the summary happened to keep it.
+- The two fixes described on 2026-11-29 (let the first message use the budget the tail leaves; keep the lines that share words with the new message) would cover both `chain-long` and `chain-tail`. The owner chose to keep the clip as it is.
+
+**Cost per run:**
+
+| scenario | A | B | C |
+|---|---|---|---|
+| `chain-detail` | $0.123 | $0.109 | $0.123 |
+| `chain-paste` | $0.137 | $0.121 | $0.132 |
+| `chain-long` | $0.141 | $0.120 | $0.149 |
+| `chain-tail` | $0.130 | $0.118 | $0.137 |
+
+No run of any arm guessed a value. Every miss says the compaction lost the details and asks for them again. In `chain-tail`, C's misses say what the clip did: "the quoted copy cuts off at `[queu…`, before any backup settings".
+
+### Limits
+
+- **A's 10 runs per scenario ran in their own invocation, after the others.** Every arm used the same Claude Code and model, but A against Aold mixes the guide with the session.
+  - The interleaved `burst` run is the clean test, and in it turn time and cost per run match (A 21.9 s against Aold 22.1 s; $0.0992 against $0.1008).
+  - The set-wide +1.1 s for A is likely the session's: A − Ashort, one line apart, shows the same +1.0 s.
+- **Aold and B r1-5 come from the 2026-11-29 run,** about 2 hours earlier, with the same Claude Code. It used concurrency 3 like the rest (its `results.json` says 1, from the old rescore bug).
+- **Power.** 10 runs per scenario find cost differences of about $0.0016 per session at p ≈ 0.09. Rate differences of 1-2 points need far more runs.
+  - The `burst` gap (28/30 against 22/30) is p = 0.08: likely real but not proven.
+  - The chain counts are counts.
+- **No Opus run of the old guide,** so Opus says what clued costs and how it answers today, not what the trim changed there.
+- **Short sessions (2-12 messages).** The guide's share of the cost falls as a session grows.
+- **The 2026-11-29 cautions still hold:** the harness asks again earlier than the app does; the busy note names only the latest topic; the regex rubric reads only the final `result`.
+
+### Spend: $64.17
+
+All within the stops:
+- Sonnet hard: $31.76 of $60;
+- Opus: $18.91 of $45;
+- chain: $13.49 of $15.
+
+No stop tripped. The 2026-11-29 runs the merge reuses ($8.13) were paid for in #106 and aren't counted again.
+
+| item | runs | sessions | judge | total |
+|---|---|---|---|---|
+| Sonnet hard: Aold r6-10, Ashort r1-10, B r6-10 | 180 | 14.95 | 1.85 | 16.81 |
+| Sonnet hard: A r1-10 (#109) | 90 | 7.73 | 0.92 | 8.65 |
+| Sonnet `burst`: Aold, A, B r11-30 | 60 | 5.51 | 0.79 | 6.31 |
+| Opus: stopped attempt, without #109 (discarded) | 9 | 0.94 | 0.13 | 1.07 |
+| Opus: A and B r1-5 | 90 | 15.82 | 2.03 | 17.85 |
+| chain: `chain-detail`, 5 repeats | 15 | 1.77 | 0.29 | 2.06 |
+| chain: `chain-long`, `chain-paste`, `chain-tail`, 8 repeats | 72 | 9.49 | 1.94 | 11.43 |
+
+Raw data (`results.json`, the streams in `raw/`, the logs) is outside the repo.
+
 ## Usability (2026-11-29)
 
 **Question.** Can someone who knows only the top of the README do everyday things in clued, and where do they stumble? The evals above test Claude's answers; this one tests clued's own screen, keys and clicks.

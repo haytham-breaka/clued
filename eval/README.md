@@ -30,6 +30,8 @@ Take a snapshot with `eval/freeze.sh`, which:
 - refuses if a source changed in the last 60 seconds;
 - writes the time and hashes to `frozen/SOURCES.txt`.
 
+**Older snapshots.** `eval/frozen-2026-11-29/` is the snapshot of #106 (the 5,710-char guide), kept so an arm can run the old guide next to the new one: `--arm-frozen Aold=eval/frozen-2026-11-29`. An arm's snapshot gives its run the guide, the busy note, the note and the board logic (`flatBrief`, `settleTurn`, `splitAnswer`, …); scoring always uses `eval/frozen`. Each app run records its snapshot in `guide` (folder, `guide.ts` sha256, guide length), and `results.json` keeps the other snapshots' guides under `armFrozen`.
+
 Each `results.json` stores `frozen.sha256`, `frozen.sources`, and the full `APP_GUIDE`, `FLAT_GUIDE` and `REPLY_GUIDE` text the runs used. A run process imports the snapshot once at start, so every run of an invocation uses the same version.
 
 ## Running
@@ -40,6 +42,9 @@ node --no-warnings eval/run.ts --set hard --reps 5 --concurrency 3 --judge --see
 node --no-warnings eval/run.ts --set baseline                    # the 5 easy pilot scenarios
 node --no-warnings eval/run.ts --model opus --reps 1             # another model (both arms and the judge)
 node --no-warnings eval/run.ts --rescore eval/results/hard [--judge]   # score saved runs again; no new sessions
+# more repeats of an earlier run, the old guide next to the new one, then one results.json for both:
+node --no-warnings eval/run.ts --set hard --arms Aold,A,B --reps 10 --arm-reps Aold=6-10,B=6-10 --arm-frozen Aold=eval/frozen-2026-11-29 --concurrency 3 --judge --seed 7 --budget 60 --out ~/clued-eval-data/<date>/hard-new
+node --no-warnings eval/run.ts --merge ~/clued-eval-data/<old date>/hard:A=Aold --merge ~/clued-eval-data/<date>/hard-new --out ~/clued-eval-data/<date>/hard [--judge --budget 1]
 node --no-warnings eval/run.ts --scenarios burst --reps 5 --concurrency 2 --seed 7 --judge --budget 1.9 --out eval/results/burst   # one scenario, in its own folder
 ```
 
@@ -47,12 +52,16 @@ node --no-warnings eval/run.ts --scenarios burst --reps 5 --concurrency 2 --seed
 |---|---|---|
 | `--set` | `hard` | `hard` (`scenarios-hard.json` on `fixture-hard/`; 9 scenarios since `burst` joined it), `baseline` (`scenarios.json` on `fixture/`), `chain` (`scenarios-chain.json` on `fixture-hard/`), or `all` |
 | `--reps` | `1` | runs per scenario per arm. The arm order is shuffled per repeat (seeded by `--seed`). |
+| `--rep-start` | `1` | the first repeat's number, for more repeats of an earlier run (`--rep-start 6 --reps 5` runs r6-r10) |
+| `--arm-reps` | | `ARM=first-last,…`: an arm's own repeats (the old guide's r6-r10 next to the new guide's r1-r10) |
+| `--arm-frozen` | | `ARM=folder,…`: an arm that runs another snapshot of the app code (an older guide) |
 | `--concurrency` | `1` | runs at once |
 | `--model` | `sonnet` | `claude --model`, for both arms and the judge |
 | `--budget` | `3` | hard cap in USD for the invocation, summed from `total_cost_usd` (runs and judge). See below. |
 | `--run-cap` | `1` | `--max-budget-usd` for each claude process (lowered near the end of the budget) |
 | `--max-turns` | `12` | `--max-turns` for each claude process (applies per turn) |
-| `--scenarios`, `--arms` | all, `A,B` | subsets; `C` is the chain arm (`--set chain --arms A,B,C`) |
+| `--scenarios`, `--arms` | all, `A,B` | subsets; `C` is the chain arm (`--set chain --arms A,B,C`). A label starting with `B` is a plain arm, one starting with `C` a chain arm, any other (`Aold`) a clued arm |
+| `--merge` | | `folder[:FROM=TO,…]`, repeatable, with `--out`: one results.json from several, arm labels renamed, then re-scored (and judged where unjudged, with `--judge`). Refuses the same scenario, arm and repeat twice, or different models |
 | `--judge` | off | one blind-judge call per run |
 | `--out` | `eval/results/run-<time>` | where `results.json`, `summary.md` and `raw/<scenario>-<arm>-r<rep>.jsonl` go. `results.json` holds Claude's replies and `raw/` the streams: point `--out` outside the repo (only `raw/` and logs are gitignored) |
 | `--keep-tmp`, `--quiet-ms`, `--timeout-min` | off, `6000`, `12` | keep temp dirs; how long the stream must stay quiet after the last `result`; the limit per run |
@@ -62,6 +71,14 @@ node --no-warnings eval/run.ts --scenarios burst --reps 5 --concurrency 2 --seed
 - The hard set runs before the baseline. Within a set, scenarios with fewer messages go first, so a run that stops early still has complete scenarios.
 - Before starting a run, the runner estimates its cost: 1.15 × the costliest run of that scenario so far, or else 1.5 × the dearest cost per message so far × its message count.
 - If spent + in-flight estimates + this estimate would pass `--budget`, the runner waits for in-flight runs. If it would still pass, it stops and records why (`stopped` in `results.json`, and the summary header).
+
+**Repeats and order.**
+
+- Within a scenario the runs go in rounds: round k holds every arm's k-th repeat, and an arm with more repeats spreads them over the rounds.
+- The order is drawn from a key seeded by (`--seed`, scenario, arm, repeat), so a later invocation's new repeats never reuse an earlier run's label or place.
+- `run.ts` refuses an `--out` that already has a `results.json`: give new repeats their own folder and `--merge` them.
+
+**Rescoring** keeps the options saved with the results (model, seed, concurrency, …) and changes only the ones given on its command line. Before 2026-11-30 it overwrote them with the defaults, so the `results.json` of an earlier rescored run shows seed 1 and concurrency 1 (its log has the real ones), and a re-judge used the default model.
 
 **Isolation.** Each run gets a fresh copy of its fixture in `mktemp -d /tmp/tl-eval-XXXXXX`, and claude runs only there. The runner deletes the copy afterwards, along with the two folders Claude Code makes for it even without session files: `~/.claude/projects/-tmp-tl-eval-*` (auto-memory) and `/tmp/claude-<uid>/-tmp-tl-eval-*` (task output).
 
@@ -124,8 +141,9 @@ node --no-warnings eval/run.ts --scenarios burst --reps 5 --concurrency 2 --seed
 **Summary** (`summary.md`), per set:
 
 - Mean ± sd per run for each arm.
-- A − B as the mean over scenarios of (mean A − mean B), with a two-sided stratified permutation p-value: arm labels shuffled within each scenario, 5,000 shuffles.
-- A per-scenario table and A's overhead. `failures` in `results.json` lists every message that missed a fact, an attribution, a check or the judge, with the reply text.
+- Each difference (every clued arm − B, A − each other clued arm, C − A) as the mean over scenarios of (mean x − mean y), with a 95% interval from a stratified bootstrap (each arm's runs resampled within each scenario, 2,000 times) and a two-sided stratified permutation p-value: arm labels shuffled within each scenario, 5,000 shuffles.
+- Besides cost, tokens, context, calls, time, answered and attributed rates, checks and the judge: answered counting reply parts written mid-turn, made-up tag ids, marks naming unknown ids, and asks-again per run.
+- A per-scenario table and each clued arm's overhead. `failures` in `results.json` lists every message that missed a fact, an attribution, a check or the judge, with the reply text.
 
 ## Visibility: can you see what was answered?
 
