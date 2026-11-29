@@ -13,9 +13,9 @@ describe('the guide clued appends to the system prompt', () => {
     assert.match(appGuide(true), /diagram-design skill, skipping its plan pause.*scripts\/export_png\.py.*diagram-design-venv\/bin\/python if present, else python3/)
   })
 
-  test('it stays short: under 4,400 characters with the skill line, under 4,100 without', () => {
-    assert.ok(appGuide(true).length <= 4400, `${appGuide(true).length} chars`)
-    assert.ok(appGuide(false).length <= 4100, `${appGuide(false).length} chars`)
+  test('it stays short: under 4,450 characters with the skill line, under 4,150 without', () => {
+    assert.ok(appGuide(true).length <= 4450, `${appGuide(true).length} chars`)
+    assert.ok(appGuide(false).length <= 4150, `${appGuide(false).length} chars`)
   })
 
   // Every rule the eval measures, so a later trim can't drop one unnoticed.
@@ -27,7 +27,9 @@ describe('the guide clued appends to the system prompt', () => {
     ['ask at the end of the part, as a question', /at the end of\s+the part it belongs to, as a question/],
     ['AskUserQuestion', /AskUserQuestion tool/],
     ['numbered questions', /T90\.1, T90\.2/],
-    ['"about" links', /add "about":"<its id>" to its tag entry/],
+    // Kept word for word: a shorter wording (#107) made Claude pick "same_as" over "about" for "the third thing I sent
+    // you", and the message then went unanswered (eval/RESULTS.md, 2026-11-30).
+    ['"about" links, "same_as" only when it continues the subject', /add "about":"<that message's id>" to its entry in the tag \(or "same_as" when it continues\s+the same subject\): the app then links the two, as if the user had replied to it\./],
     ['write an answer when it is ready, mid-turn', /Write each answer as soon as it is ready, as its own part, even between tool calls/],
     ['the last tag lists every topic', /your last tag still lists every topic/],
     ['a message sent mid-turn gets its own part', /A message sent while you\s+work reaches you at your next step: answer it in its own part/],

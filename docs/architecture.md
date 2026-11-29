@@ -6,7 +6,7 @@ clued starts `claude -p --input-format stream-json --output-format stream-json` 
 
 ## What clued adds to the conversation
 
-- **The guide:** a short instruction, appended to Claude Code's system prompt with `--append-system-prompt`, asks Claude to end each reply with one hidden tag line. The tag says which of your messages the reply is about and what their status is now: on Claude, on you, or done. The guide also covers reply parts, reactions, keeping long waits in the background and how to show an image or a diagram. Today it is about 4,400 characters, or 4,050 without the diagram-design skill, whose line it adds only when `/setup` has installed it.
+- **The guide:** a short instruction, appended to Claude Code's system prompt with `--append-system-prompt`, asks Claude to end each reply with one hidden tag line. The tag says which of your messages the reply is about and what their status is now: on Claude, on you, or done. The guide also covers reply parts, reactions, keeping long waits in the background and how to show an image or a diagram. Today it is about 4,450 characters, or 4,100 without the diagram-design skill, whose line it adds only when `/setup` has installed it.
 - **The note:** each message you send carries a short hidden note with its id (`T12`), the messages still open, and the questions it asks when there are several. A message that goes into Claude's running turn says so, and asks for its own reply part; a reply to an old message brings its request's chain (below).
 - **Splitting:** when a reply answers several messages, Claude marks each part with `<<reply T12>>` lines. The app hides these and draws one bubble per part.
 
