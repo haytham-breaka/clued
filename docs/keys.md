@@ -11,7 +11,7 @@ Back to the [README](../README.md) · [Using clued](usage.md) · [Commands](comm
 | Alt+→ / Alt+← | from a message to its reply, and back |
 | Alt+S | save the message Alt+↑/↓ picked to get back to later, or unsave it |
 | Ctrl+F | search your messages |
-| Ctrl+G | a game while Claude works (or any time): Comet, in the chat's place. Ctrl+G or Esc closes it |
+| Ctrl+G | a game while Claude works (or any time): Comet, in the chat's place. Ctrl+G or Esc closes it. After 15 s of waiting, a line at the bottom of the chat suggests it: a click on it opens the game, its `✕` stops the hint (`/game hints on` brings it back) |
 | Ctrl+Z | take back the message you just sent, while it can still be taken back (back in the box, as ↑ in an empty box) |
 | Ctrl+N | next unread reply |
 | Ctrl+O | show or hide Claude's steps |

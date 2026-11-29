@@ -53,6 +53,8 @@ import { onPath } from './diagrams.ts'
 import { Btw } from './btw.ts'
 import { bestOf, boardSize, GAME_NAME, gameBanner, gameLines, keyDir, newGame, pauseFor, resize, steer, step, TICK_MS, togglePause } from './game.ts'
 import type { Game } from './game.ts'
+import { hintDelay, hintLines, nextHint } from './game-hint.ts'
+import type { HintWait } from './game-hint.ts'
 import { ACTIVE_MS, failureNote, focusUri, linuxCommands, macCommand, NOTIFY_MODES, oscNotification, removeClickHandler, setupClickHandler, shouldNotify, tabId, tabTag, targetOf, toastFailure, toastScript, Waits } from './notify.ts'
 import type { HandlerIo, Notify, Ran, Setup } from './notify.ts'
 import { exec as execRan, faceHasCascadia, inWt, moveAt, NAMES as EXTRA_NAMES, plan as setupPlan, statuses as setupStatuses, systemIo, viewLines, wtFace } from './setup.ts'
@@ -146,7 +148,7 @@ function logSend(what: string, fields: Record<string, unknown>) {
 }
 const prefs = (() => {
   try {
-    return JSON.parse(readFileSync(PREFS, 'utf8')) as { width?: number; folded?: boolean; windows?: Record<string, number>; notify?: Notify; holdMs?: number; queue?: boolean; gameBest?: number; hints?: string[] }
+    return JSON.parse(readFileSync(PREFS, 'utf8')) as { width?: number; folded?: boolean; windows?: Record<string, number>; notify?: Notify; holdMs?: number; queue?: boolean; gameBest?: number; gamePlays?: number; gameHints?: boolean; hints?: string[] }
   } catch {
     return {}
   }
@@ -278,7 +280,7 @@ const S = {
 }
 
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-const OUR_COMMANDS = ['clear', 'resume', 'model', 'reload', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'bug', 'report', 'hold', 'queue', 'demo', 'btw']
+const OUR_COMMANDS = ['clear', 'resume', 'model', 'reload', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'bug', 'report', 'hold', 'queue', 'demo', 'btw', 'game']
 /** /btw side questions: their own Claude Code each, their answers asides in the chat. */
 const btw = new Btw(() => draw())
 /** clued's own /help, /status, /plan, /diff, /copy and /export (headless Claude Code refuses them): cards in the chat. */
@@ -473,10 +475,13 @@ const queueOn = () => queueSet ?? process.env.CLUED_QUEUE !== '0'
 
 /** The game's best score (Ctrl+G), kept in panel.json as gameBest. */
 let gameBest = typeof prefs.gameBest === 'number' && prefs.gameBest > 0 ? prefs.gameBest : 0
+/** Runs of the game played (gamePlays), and whether its hint was turned off (gameHints: false): see game-hint.ts. */
+let gamePlays = typeof prefs.gamePlays === 'number' && prefs.gamePlays > 0 ? prefs.gamePlays : 0
+let gameHintsOff = prefs.gameHints === false
 
 function savePrefs() {
   mkdirSync(`${homedir()}/.clued`, { recursive: true })
-  writeFileSync(PREFS, JSON.stringify({ width: S.panelWidth, folded: S.isFolded, windows: knownWindows, notify: notifyMode, ...(holdSet != null ? { holdMs: holdSet } : {}), ...(queueSet != null ? { queue: queueSet } : {}), ...(gameBest ? { gameBest } : {}), ...(hintsBefore.size + hintsNow.size ? { hints: [...new Set([...hintsBefore, ...hintsNow])] } : {}) }))
+  writeFileSync(PREFS, JSON.stringify({ width: S.panelWidth, folded: S.isFolded, windows: knownWindows, notify: notifyMode, ...(holdSet != null ? { holdMs: holdSet } : {}), ...(queueSet != null ? { queue: queueSet } : {}), ...(gameBest ? { gameBest } : {}), ...(gamePlays ? { gamePlays } : {}), ...(gameHintsOff ? { gameHints: false } : {}), ...(hintsBefore.size + hintsNow.size ? { hints: [...new Set([...hintsBefore, ...hintsNow])] } : {}) }))
 }
 
 /**
@@ -751,6 +756,37 @@ function gameHeadsUp(note: string) {
   if (S.isGameOpen && game) pauseFor(game, `${note}: Esc back to the chat`)
 }
 
+// ---- The game's hint (game-hint.ts): a line at the bottom of the chat while you wait on Claude ----
+
+const HINT_MS = hintDelay(process.env)
+/** This wait on Claude (null while it isn't working), and whether the hint is on screen. */
+let hintWait: HintWait = null
+
+/** The hint stepped to how things are now: true when it came or went. */
+function stepHint(): boolean {
+  const was = hintWait?.phase === 'shown'
+  hintWait = nextHint(hintWait, {
+    now: Date.now(),
+    working: S.isWorking,
+    asking: S.asks.length > 0 || S.permissions.length > 0,
+    viewOpen: !!(S.agentView || S.requestView || S.jobView || S.isGameOpen || S.setupView || S.bugView || S.picker),
+    hasText: S.text !== '',
+    lastKeyAt: lastInputAt,
+    plays: gamePlays,
+    off: gameHintsOff,
+    delayMs: HINT_MS,
+  })
+  return was !== (hintWait?.phase === 'shown')
+}
+
+/** The hint's ✕ and /game hints off|on. On again counts the runs afresh, so it shows for the next few waits. */
+function setGameHints(on: boolean) {
+  gameHintsOff = !on
+  if (on) gamePlays = 0
+  savePrefs()
+  draw()
+}
+
 /**
  * A key while the game is open goes to the game, never to the box. Esc and Ctrl+G close it; Ctrl+C
  * and Ctrl+D do what they always do (false: the app handles them). The game's own keys don't count
@@ -767,10 +803,16 @@ function gameKey(k: string): boolean {
   // Plain text comes as one string when typed fast: each of its keys.
   for (const one of k.startsWith('\x1b') ? [k] : [...k]) {
     if (!game) break
+    // A run starting counts as one played (the hint stops after a few).
+    const was = game.state
     if (one === ' ' || (one === '\r' && (game.state === 'over' || game.state === 'ready'))) game = togglePause(game)
     else {
       const d = keyDir(one)
       if (d) steer(game, d)
+    }
+    if ((was === 'ready' || was === 'over') && game.state === 'playing') {
+      gamePlays++
+      savePrefs()
     }
   }
   draw()
@@ -3595,8 +3637,11 @@ function paint() {
         return { id: h.id, text: h.text, ...(qs.length ? { quote: qs.length > 1 ? `${qs.length} messages` : preview(qs[0]!.text, 60) } : {}), secs: Math.max(1, Math.ceil((h.until - Date.now()) / 1000)), ...(queued ? { queued, sendNow: () => sendHeldNow(h) } : {}), edit: () => editHeld(h), drop: () => dropHeld(h), image: imageClick(h.from.images.map(i => i.path)) }
       }), cw - 2)
     : undefined
+  // The game's hint, last: drawn fresh like held messages, so a spinner frame can show it with no layout.
+  stepHint()
+  const hint = hintWait?.phase === 'shown' ? hintLines(openGame, () => (setGameHints(false), toast('Game hints off. /game hints on brings them back.'))) : undefined
   const anchors = held ? { ...base.anchors, ...Object.fromEntries(Object.entries(held.anchors).map(([k, v]) => [k, v + base.lines.length])) } : base.anchors
-  const chat = held ? [...base.lines, ...held.lines] : base.lines
+  const chat = held || hint ? [...base.lines, ...(held?.lines ?? []), ...(hint ?? [])] : base.lines
   const owners = base.owners.slice()
   held?.owners.forEach((o, i) => (owners[base.lines.length + i] = o))
   S.anchors = anchors
@@ -3999,6 +4044,16 @@ function runCommand(text: string): boolean {
     case 'setup':
       openSetup()
       return true
+    case 'game': {
+      // /game opens Comet, as Ctrl+G does; /game hints on|off: its hint while you wait on Claude.
+      const [what, how] = arg.split(/\s+/)
+      if (what === 'hints' && (how === 'on' || how === 'off')) {
+        setGameHints(how === 'on')
+        toast(how === 'on' ? 'Game hints on: after a while of waiting on Claude, a line says Ctrl+G plays Comet.' : 'Game hints off. /game hints on brings them back.')
+      } else if (arg) toast(`Usage: /game, or /game hints on | off (hints are ${gameHintsOff ? 'off' : 'on'})`)
+      else openGame()
+      return true
+    }
     case 'bug':
     case 'report':
       openBug(arg)
@@ -4658,6 +4713,8 @@ process.on('uncaughtException', err => fail('clued stopped on an error', err, tr
 
 // The spinner, the turn timer and a slow status refresh.
 setInterval(() => {
+  // The game's hint comes after a while of waiting: one full frame as it comes.
+  if (stepHint()) draw()
   if (S.isWorking || S.box.messages.some(m => m.active)) {
     S.spinAt++
     // Only the spinner moved: the chat's layout from the last frame does (see paint). A game being

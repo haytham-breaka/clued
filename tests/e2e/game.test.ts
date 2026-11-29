@@ -4,7 +4,7 @@
 
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { boardSize, newGame } from '../../app/game.ts'
 import { rowOf, withApp } from './harness.ts'
@@ -141,6 +141,70 @@ describe('the game (Ctrl+G)', () => {
       await app.waitFor(() => notified(app, 'Claude asks you · work'))
       app.keys('Escape')
       await app.waitFor('Which database should we use?')
+    }))
+
+  test('the hint: after a while of waiting, a line says Ctrl+G plays Comet; a click opens it; once per wait; typing takes it away', () =>
+    withApp({ env: { CLUED_GAME_HINT_MS: '1500' } }, async app => {
+      const HINT = 'Waiting? Ctrl+G to play Comet while Claude works'
+      await app.send('hold on')
+      let s = await app.waitFor('Slow work')
+      assert.ok(!s.includes(HINT), 'not at once')
+      // After the delay: at the bottom of the chat, just over the box; the box's own hint as it was.
+      s = await app.waitFor(HINT, 8000)
+      const lines = s.split('\n')
+      const at = lines.findIndex(l => l.includes(HINT))
+      assert.match(lines[at + 1]!, /╭─/, 'right over the box')
+      assert.match(rowOf(s, HINT), /✦ Waiting\? Ctrl\+G to play Comet while Claude works {3}✕/)
+      assert.match(s, /Claude is working… you can still send messages \(Esc interrupts · Ctrl\+G to play\)/)
+      // A click on it opens the game; back in the chat, it doesn't come back in this wait.
+      await app.click(HINT)
+      s = await app.waitFor('Arrows or WASD to fly, Space to start')
+      assert.ok(!s.includes(HINT))
+      app.keys('Space')
+      await app.waitFor(() => /"gamePlays":1/.test(app.read('home/.clued/panel.json')))
+      app.keys('Escape')
+      s = await app.waitFor('Starting the slow work.')
+      await new Promise(r => setTimeout(r, 2000))
+      assert.ok(!app.screen().includes(HINT), 'once per wait')
+      app.release('slow')
+      await app.waitIdle('The slow work is done.')
+      rmSync(join(app.home, '..', 'release-slow'))
+      // The next wait: it shows again.
+      await app.send('hold on again')
+      await app.waitFor(HINT, 8000)
+      // Typing takes it away.
+      app.type('x')
+      await app.waitGone(HINT)
+      app.keys('BSpace')
+      await new Promise(r => setTimeout(r, 300))
+      assert.ok(!app.screen().includes(HINT))
+      app.release('slow')
+      await app.waitIdle('The slow work is done.')
+    }))
+
+  test('the hint goes when the turn ends; its ✕ turns hints off for good, /game hints on back on', () =>
+    withApp({ env: { CLUED_GAME_HINT_MS: '800' } }, async app => {
+      const HINT = 'Waiting? Ctrl+G to play Comet while Claude works'
+      await app.send('hold on')
+      await app.waitFor(HINT, 8000)
+      app.release('slow')
+      await app.waitGone(HINT)
+      await app.waitIdle('The slow work is done.')
+      rmSync(join(app.home, '..', 'release-slow'))
+      await app.send('hold on, once more')
+      await app.waitFor(HINT, 8000)
+      // Its ✕, three cells after the words.
+      await app.click(HINT, { dx: HINT.length + 3 })
+      await app.waitFor('Game hints off. /game hints on brings them back.')
+      await app.waitGone(HINT)
+      await app.waitFor(() => /"gameHints":false/.test(app.read('home/.clued/panel.json')))
+      await app.send('/game hints on')
+      await app.waitFor('Game hints on')
+      await app.waitFor(() => !/"gameHints"/.test(app.read('home/.clued/panel.json')))
+      await app.send('/game')
+      await app.waitFor('Space to start')
+      app.keys('Escape')
+      await app.waitGone('Space to start')
     }))
 
   test('follows the window: too small, one line asking for more; bigger again, the game; a new best is kept', () =>

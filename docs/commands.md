@@ -38,6 +38,7 @@ Like `claude`, it works on the folder you start it in, and sessions are Claude C
 | `/bug [what happened]` (or `/report`) | report a bug in clued: a title, a description, images, and diagnostics safe for a public page (shown in full, attached unless you switch them off). A preview shows exactly what will be filled in; `y` opens GitHub's new-issue page with it, for you to check and submit there. clued never posts anything itself ([details](usage.md#reporting-a-bug)). Claude Code's own `/bug` is for Claude Code: use plain `claude` for that |
 | `/notify on\|always\|off\|test\|status\|uninstall` | notifications, with a sound, when Claude waits on you (status: how the last one went; uninstall: remove the Windows click handler) |
 | `/hold <seconds>` | time to take a message back |
+| `/game [hints on\|off]` | open Comet, the game to play while Claude works (as Ctrl+G does); `hints on\|off`: the line that suggests it after a while of waiting ([details](usage.md#a-game-while-you-wait)) |
 | `/queue on\|off` | hold messages while Claude works |
 | `/results` | hide Claude's steps and keep its results |
 | `/work folded\|edits\|all` | how much of Claude's work to show |
