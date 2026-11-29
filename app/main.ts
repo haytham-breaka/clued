@@ -33,6 +33,7 @@ import {
   stripTag,
 } from '../hooks/model.ts'
 import { agentLines, chatLines, heldLines, jobLines, requestLines, revealPart, shellLines, stepLabel } from './chat.ts'
+import type { ChatCtx, TurnCache } from './chat.ts'
 import { answer, answeredInput, askLines, DISMISSED, newAsk, pick } from './ask.ts'
 import type { Ask } from './ask.ts'
 import type { RequestInfo } from './chat.ts'
@@ -3276,8 +3277,9 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
 let drawQueued = false
 /**
  * The frame asked for only moves the spinner. Laying out a long chat on each of its 8 frames a second
- * kept a core busy; such a frame reuses the last layout (for up to a second, for the timers in it)
- * and only turns the spinners in it.
+ * kept a core busy: the main chat copies the messages that can't have changed (see chatEpoch); the
+ * other views reuse their last layout (for up to a second, for the timers in it) and only turn the
+ * spinners in it.
  */
 let spinOnly = false
 let chatCache: { key: string; at: number; out: ReturnType<typeof chatLines> } | undefined
@@ -3285,11 +3287,26 @@ let chatCache: { key: string; at: number; out: ReturnType<typeof chatLines> } | 
 let panelCache: { key: string; at: number; shown: Line[] } | undefined
 /** A spinner: a span that is its glyph, or starts with it and a space. */
 const SPIN_SPAN = new RegExp(`^[${SPIN}](?: |$)`)
+/**
+ * What, besides chatEpoch, a message's lines in the main chat depend on and can change without a
+ * draw: the number of turns (a text delta can start a follow-up), whether Claude works, and the
+ * inbox's states, which follow the time.
+ */
+function chatEpochKey(ctx: ChatCtx, lost: Set<Turn>, replyOf: Map<Turn, string>): string {
+  return [chatEpoch, S.turns.length, S.historyFrom, ctx.isWorking, !!ctx.heldBelow, ctx.media?.key ?? '', [...ctx.unread].join(','), [...ctx.waiting].join(','), [...lost].map(t => t.key).join(','), [...replyOf].map(([t, id]) => `${t.key}=${id}`).join(',')].join('|')
+}
 /** A line of an earlier frame, its spinners turned to `spin`. */
 function turnSpins(line: Line, spin: string): Line {
   return line.some(sp => SPIN_SPAN.test(sp.text)) ? line.map(sp => (SPIN_SPAN.test(sp.text) ? { ...sp, text: spin + sp.text.slice(1) } : sp)) : line
 }
+/**
+ * Bumped by every draw: anything may have changed. The chat keeps each message's lines (see
+ * TurnCache) only across the frames between, which move the spinner, the time and the streamed words.
+ */
+let chatEpoch = 0
+const turnSegs: TurnCache['segs'] = new WeakMap()
 function draw() {
+  chatEpoch++
   spinOnly = false
   if (drawQueued) return
   drawQueued = true
@@ -3305,14 +3322,25 @@ const STREAM_FRAME_MS = 33
 let paintedAt = 0
 let streamTimer: NodeJS.Timeout | undefined
 function drawStreamed() {
-  if (drawQueued) return draw()
+  // Only the words of the turns at work changed: the chat keeps the lines of the others.
+  if (drawQueued) {
+    spinOnly = false
+    return
+  }
   if (streamTimer) return
   const wait = STREAM_FRAME_MS - (performance.now() - paintedAt)
-  if (wait <= 0) return draw()
+  if (wait <= 0) return keepChatFrame()
   streamTimer = setTimeout(() => {
     streamTimer = undefined
-    draw()
+    keepChatFrame()
   }, wait)
+}
+/** A frame for a change the chat's messages don't show (the words streaming, the text you type): no new chatEpoch. */
+function keepChatFrame() {
+  spinOnly = false
+  if (drawQueued) return
+  drawQueued = true
+  setImmediate(paint)
 }
 
 function lineText(line: Line, w: number, row: number, x: number): string {
@@ -3579,7 +3607,10 @@ function paint() {
       },
   }
   const viewKey = `${cw}|${req?.key ?? ''}|${inside?.id ?? ''}|${S.agentView}|${job?.toolId ?? ''}|${shell?.id ?? ''}`
-  const reuse = !S.isGameOpen && !S.setupView && !S.bugView && spinOnly && chatCache?.key === viewKey && Date.now() - chatCache.at < 1000
+  // The main chat is laid out on every frame, each message copied from the last frame when nothing
+  // it shows can have changed (see chatEpoch). The other views reuse their layout on the spinner's frames.
+  const isMainChat = !shell && !job && !(req && reqInfo) && !inside
+  const reuse = !isMainChat && !S.isGameOpen && !S.setupView && !S.bugView && spinOnly && chatCache?.key === viewKey && Date.now() - chatCache.at < 1000
   spinOnly = false
   // The game's frames lay out no chat: only the game, 10 times a second.
   if (!reuse && !S.isGameOpen && !S.setupView && !S.bugView)
@@ -3611,7 +3642,7 @@ function paint() {
           }, { ...ctx, turns: S.turns.filter(t => t.aboutJob === job.toolId) }, cw - 2)
         : req && reqInfo
         ? requestLines(req, reqInfo, { ...ctx, askStatus: () => submit('What is the status of this request?') }, cw - 2)
-        : inside ? agentLines(inside, S.turns.filter(t => t.aboutAgent === inside.id), ctx, cw - 2) : chatLines(S.historyFrom ? { ...ctx, earlier: { bytes: S.historyFrom, more: loadEarlier } } : ctx, cw - 2),
+        : inside ? agentLines(inside, S.turns.filter(t => t.aboutAgent === inside.id), ctx, cw - 2) : chatLines({ ...ctx, ...(S.historyFrom ? { earlier: { bytes: S.historyFrom, more: loadEarlier } } : {}), cache: { epoch: chatEpochKey(ctx, lostTurns, replyByTurn), segs: turnSegs } }, cw - 2),
     }
   // Side answers (/btw) sit in the chat itself, after the message that was last when asked.
   const setupView = S.setupView
@@ -4417,7 +4448,12 @@ function key(k: string) {
       break
     default:
       if (k >= ' ' || k.length > 1) {
-        if (!k.startsWith('\x1b')) insert(k)
+        if (!k.startsWith('\x1b')) {
+          insert(k)
+          // Only the box changed (a search changes the panel, and which message is picked): the chat
+          // keeps its messages laid out, so typing in a long chat echoes at once.
+          if (!S.search) return keepChatFrame()
+        }
       }
   }
   draw()

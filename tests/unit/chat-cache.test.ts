@@ -1,0 +1,102 @@
+// The chat's per-message cache (TurnCache): a message's lines are copied from the last frame only
+// while the app's epoch and the width stay, and never for a message at work or one that reads the
+// time or the spinner. Whatever is copied reads the same as a fresh layout, anchors and owners too.
+
+import { describe, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { emptyBoard, keyOf } from '../../hooks/model.ts'
+import { chatLines } from '../../app/chat.ts'
+import type { ChatCtx, TurnCache } from '../../app/chat.ts'
+import type { Turn } from '../../app/session.ts'
+import type { Line } from '../../app/text.ts'
+
+const NOW = 1_700_000_000_000
+const noop = () => {}
+const turn = (text: string, extra: Partial<Turn> = {}): Turn => ({ key: keyOf(text), text, at: NOW, steps: [], live: '', pending: '', isDone: true, isOpen: false, ...extra })
+const ctxOf = (turns: Turn[], extra: Partial<ChatCtx> = {}): ChatCtx => ({
+  turns, kept: { board: emptyBoard(), reactions: {}, links: {} }, isResultsOnly: false, cwd: '/tmp/w', now: NOW, spin: '⠋',
+  toggle: noop, reply: noop, replying: new Set(), react: noop, jump: noop, copy: noop, hover: '', unread: new Set(), waiting: new Set(),
+  messageOf: () => undefined, replyOf: () => undefined, isLost: () => false, chainOf: () => 0, openChain: noop, askAgain: noop, work: 'folded', poke: noop,
+  isWorking: true, agentName: () => undefined, openAgent: noop, setRead: noop, dismiss: noop,
+  ...extra,
+})
+const text = (lines: Line[]) => lines.map(l => l.map(s => s.text).join('').trimEnd())
+const same = (a: ReturnType<typeof chatLines>, b: ReturnType<typeof chatLines>) => {
+  assert.deepEqual(text(a.lines), text(b.lines))
+  assert.deepEqual(a.anchors, b.anchors)
+  assert.deepEqual([...a.owners], [...b.owners])
+}
+
+function setup() {
+  const one = turn('first question', { answer: 'First answer, with `code`.' })
+  const two = turn('second question', { answer: 'Second answer.' })
+  const live = turn('third question', { isDone: false, live: 'Writing the third' })
+  const after = turn('a later one, done', { answer: 'Its answer.' })
+  return { one, two, live, after, turns: [one, two, live, after] }
+}
+
+describe('the chat keeps each message laid out (TurnCache)', () => {
+  test('a kept frame reads the same as a fresh one; done messages are copied, the one at work laid out again', () => {
+    const { one, live, turns } = setup()
+    const cache: TurnCache = { epoch: '1', segs: new WeakMap() }
+    const first = chatLines(ctxOf(turns, { cache }), 100)
+    same(first, chatLines(ctxOf(turns), 100))
+    assert.ok(cache.segs.has(one))
+    assert.ok(!cache.segs.has(live), 'not done: never kept')
+    // More words stream in: they show, and the messages after the one at work keep their anchors right.
+    live.live += ' answer, now two lines long.\nAnd a third line.'
+    const next = chatLines(ctxOf(turns, { cache }), 100)
+    same(next, chatLines(ctxOf(turns), 100))
+    assert.ok(text(next.lines).some(l => l.includes('And a third line.')))
+    // The first message's lines are the very ones of the frame before.
+    assert.equal(next.lines[first.anchors[`me:${one.key}`]!], first.lines[first.anchors[`me:${one.key}`]!])
+  })
+
+  test('a new epoch or another width lays every message out again', () => {
+    const { one, turns } = setup()
+    const cache: TurnCache = { epoch: '1', segs: new WeakMap() }
+    chatLines(ctxOf(turns, { cache }), 100)
+    // The pointer on the first message: the app draws, so the epoch is new, and its actions show.
+    const hovered = chatLines(ctxOf(turns, { cache: { ...cache, epoch: '2' }, hover: `me:${one.key}` }), 100)
+    same(hovered, chatLines(ctxOf(turns, { hover: `me:${one.key}` }), 100))
+    assert.ok(text(hovered.lines).some(l => l.includes('⧉ copy  ↩ reply')))
+    const narrow = chatLines(ctxOf(turns, { cache: { ...cache, epoch: '2' } }), 60)
+    same(narrow, chatLines(ctxOf(turns), 60))
+  })
+
+  test('a message that reads the time or the spinner is laid out on every frame', () => {
+    const thinking = turn('think about it', { isDone: false })
+    const working = turn('run it', { isDone: false, steps: [{ tool: { id: 't', name: 'Bash', input: { command: 'make', description: 'Build' } }, at: NOW }] })
+    const turns = [turn('before', { answer: 'Before.' }), thinking]
+    const cache: TurnCache = { epoch: '1', segs: new WeakMap() }
+    assert.ok(text(chatLines(ctxOf(turns, { cache, now: NOW + 1000 }), 100).lines).some(l => l.includes('is thinking… 1s')))
+    const later = chatLines(ctxOf(turns, { cache, now: NOW + 5000 }), 100)
+    assert.ok(text(later.lines).some(l => l.includes('is thinking… 5s')))
+    const spun = chatLines(ctxOf([working], { cache, now: NOW + 3000, spin: '⠙' }), 100)
+    assert.ok(text(spun.lines).some(l => l.startsWith('    ⠙ Working 3s')))
+    // A done message that still reads them (work carried on under a later one, still running) isn't kept either.
+    const carried = turn('carried', { continued: true, steps: [{ tool: { id: 'c', name: 'Bash', input: { command: 'sleep 9', description: 'Wait' } }, at: NOW }] })
+    const end = turn('the next one', { isDone: false })
+    chatLines(ctxOf([carried, end], { cache }), 100)
+    assert.ok(!cache.segs.has(carried), 'it read the spinner: not kept')
+  })
+
+  test('a big session opened on its last part: the line to load earlier ones comes first, and kept messages stay in place under it', () => {
+    const { one, turns } = setup()
+    const cache: TurnCache = { epoch: '1', segs: new WeakMap() }
+    const earlier = { bytes: 5_000_000, more: noop }
+    chatLines(ctxOf(turns, { cache }), 100)
+    // Loading earlier messages changes the turns and what comes first: the app's epoch is new.
+    const cut = chatLines(ctxOf(turns, { cache: { ...cache, epoch: '2' }, earlier }), 100)
+    same(cut, chatLines(ctxOf(turns, { earlier }), 100))
+    assert.match(text(cut.lines)[0]!, /earlier messages not loaded/)
+    const again = chatLines(ctxOf(turns, { cache: { ...cache, epoch: '2' }, earlier }), 100)
+    same(again, cut)
+    assert.equal(again.lines[cut.anchors[`me:${one.key}`]!], cut.lines[cut.anchors[`me:${one.key}`]!])
+  })
+
+  test('without a cache, the same layout each time', () => {
+    const { turns } = setup()
+    same(chatLines(ctxOf(turns), 100), chatLines(ctxOf(turns), 100))
+  })
+})

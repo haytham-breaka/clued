@@ -115,6 +115,40 @@ describe('chat', () => {
       await app.waitFor(x => x.includes('The flood is over.') && x.includes('○ idle'))
     }))
 
+  test('while Claude works, its time counts on by itself, and a change to an earlier message shows at once', () =>
+    withApp({ unfocused: true }, async app => {
+      await app.send('my own words')
+      await app.waitIdle('Echo: my own words')
+      await app.send('hold on')
+      await app.waitFor('Slow work')
+      // No event comes while the step runs: the spinner's frames move the time on.
+      const secs = () => Number(app.screen().match(/Working (\d+)s/)?.[1] ?? NaN)
+      await app.waitFor(() => secs() >= 1)
+      const was = secs()
+      await app.waitFor(() => secs() > was, 3000)
+      // The earlier message, kept laid out between those frames: the pointer on it shows its actions,
+      // and off it, they go.
+      await app.hover('my own words', { area: 'chat' })
+      await app.waitFor('⧉ copy  ↩ reply')
+      await app.hover('Starting the slow work.', { area: 'chat' })
+      await app.waitGone('⧉ copy  ↩ reply')
+      // Picked with Alt+↓ (after Alt+↑ on the latest): its bubble says so.
+      const picked = (s: string) => { const rows = s.split('\n'); const at = rows.findIndex(l => l.includes('▸ Alt+→ its reply')); return at < 0 ? '' : rows[at + 1]! }
+      app.keys('M-Up')
+      await app.waitFor(s => picked(s).includes('hold on'))
+      app.keys('M-Down')
+      await app.waitFor(s => picked(s).includes('my own words'))
+      app.keys('Escape')
+      await app.waitGone('▸ Alt+→ its reply')
+      // Typing shows in the box (its frames keep the chat laid out), and the chat still follows the pointer after.
+      app.type('typed meanwhile')
+      await app.waitFor('typed meanwhile')
+      await app.hover('my own words', { area: 'chat' })
+      await app.waitFor('⧉ copy  ↩ reply')
+      app.release('slow')
+      await app.waitFor('The slow work is done.')
+    }))
+
   test('tool steps fold into one line; Ctrl+O and a click open them', () =>
     withApp({}, async app => {
       await app.send('run a tool')

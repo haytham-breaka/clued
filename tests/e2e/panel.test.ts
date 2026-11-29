@@ -23,12 +23,13 @@ describe('panel', () => {
       await app.send('stream it')
       await app.waitFor('Streaming the answer slowly▍')
       const panel = () => app.screen().split('\n').map(l => [...l].slice(0, app.divider()).join(''))
+      // Each frame the app writes, not the screen read now and then (slow on a busy machine): the
+      // glyphs the message's row was drawn with.
+      const from = app.output().length
       const glyphs = new Set<string>()
-      // Each glyph shows 120 ms; a slow machine reads the screen less often, so it looks for longer.
-      for (const t0 = Date.now(); glyphs.size < 4 && Date.now() - t0 < 4000; await new Promise(r => setTimeout(r, 40))) {
-        const m = panel().join('\n').match(new RegExp(`^ +(${SPIN}) stream it`, 'm'))
-        if (m) glyphs.add(m[1]!)
-      }
+      const row = new RegExp(`(${SPIN})(?:\\x1b\\[[0-9;]*m)* (?:\\x1b\\[[0-9;]*m)*stream it`, 'g')
+      for (const t0 = Date.now(); glyphs.size < 4 && Date.now() - t0 < 1500; await new Promise(r => setTimeout(r, 100)))
+        for (const m of app.output().slice(from).matchAll(row)) glyphs.add(m[1]!)
       assert.ok(glyphs.size >= 4, `the spinner turned: ${[...glyphs].join('')}`)
       // Nothing comes from Claude now: the lead's row goes quiet, and its time (at the row's end, the
       // note before it shortened in a narrow panel) counts on.

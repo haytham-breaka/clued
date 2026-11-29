@@ -92,7 +92,44 @@ export type ChatCtx = {
   media?: Media
   /** A big session opened on its last part: how many bytes of its file come before, and loading more of them. */
   earlier?: { bytes: number; more: () => void }
+  /** Each message's lines from an earlier frame, kept while nothing but the time and the words streaming changed (see TurnCache). */
+  cache?: TurnCache
 }
+
+/**
+ * The lines each message laid out to, for frames where nothing changed but the time, the spinner
+ * and the words Claude streams: the app gives a new `epoch` whenever anything else may have changed
+ * (any draw but those), and the width. A message whose lines read the time or the spinner, or that
+ * isn't done, is laid out again on every frame; the others are copied.
+ */
+export type TurnCache = { epoch: string; segs: WeakMap<Turn, Seg> }
+type Seg = { epoch: string; lines: Line[]; anchors: [string, number][]; owners: (string | undefined)[] }
+
+/**
+ * The chat's context, noting when the time or the spinner is read (`moves`). Getters on the class,
+ * not on each object: an object with getters of its own is slow to read, and the layout reads its
+ * context all the time (a stream's frames took a third more CPU).
+ */
+class Watched {
+  moves = false
+  #now: number
+  #spin: string
+  constructor(given: ChatCtx) {
+    const { now, spin, ...rest } = given
+    Object.assign(this, rest)
+    this.#now = now
+    this.#spin = spin
+  }
+  get now() {
+    this.moves = true
+    return this.#now
+  }
+  get spin() {
+    this.moves = true
+    return this.#spin
+  }
+}
+interface Watched extends Omit<ChatCtx, 'now' | 'spin'> {}
 
 /** Elsewhere (a reply still being written, an agent's view) an image is a link that opens it. */
 const links = (ctx: ChatCtx): Media | undefined => (ctx.media?.open ? { key: 'links', open: ctx.media.open } : undefined)
@@ -415,9 +452,16 @@ export function revealPart(turns: Turn[], id: string): boolean {
   return true
 }
 
-export function chatLines(ctx: ChatCtx, width: number): { lines: Line[]; anchors: Record<string, number>; owners: string[] } {
+export function chatLines(given: ChatCtx, width: number): { lines: Line[]; anchors: Record<string, number>; owners: string[] } {
+  const cache = given.cache
+  const epoch = cache ? `${cache.epoch}|${width}` : ''
+  // Whether the message being laid out read the time or the spinner: then it can't be kept.
+  const watched = cache ? new Watched(given) : undefined
+  const ctx: ChatCtx = watched ?? given
   const out: Line[] = []
-  const anchors: Record<string, number> = {}
+  const all: Record<string, number> = {}
+  /** This message's anchors (where its lines start in the chat), gathered into `all` after it. */
+  let anchors: Record<string, number> = {}
   const meMax = Math.max(16, Math.floor(width * 0.75) - 4)
   /** Claude's side sits under its avatar: everything indented this much. */
   const IN = 4
@@ -442,9 +486,28 @@ export function chatLines(ctx: ChatCtx, width: number): { lines: Line[]; anchors
   }
 
   for (const turn of ctx.turns) {
+    const from = out.length
+    const kept = cache?.segs.get(turn)
+    if (kept && kept.epoch === epoch) {
+      out.push(...kept.lines)
+      for (const [k, at] of kept.anchors) all[k] = at + from
+      kept.owners.forEach((o, i) => o != null && (owners[from + i] = o))
+      continue
+    }
+    if (watched) watched.moves = false
+    anchors = {}
+    layTurn(turn)
+    Object.assign(all, anchors)
+    if (cache && turn.isDone && !watched!.moves)
+      cache.segs.set(turn, { epoch, lines: out.slice(from), anchors: Object.entries(anchors).map(([k, at]) => [k, at - from]), owners: Array.from({ length: out.length - from }, (_, i) => owners[from + i]) })
+    else cache?.segs.delete(turn)
+  }
+  return { lines: out, anchors: all, owners }
+
+  function layTurn(turn: Turn) {
     owned = out.length
     const latest = foldedInto.get(turn)
-    if (latest && !latest.showUpdates) continue
+    if (latest && !latest.showUpdates) return
     const before = earlier.get(turn)
     if (before) {
       const flip = () => { turn.showUpdates = !turn.showUpdates; ctx.poke() }
@@ -766,7 +829,6 @@ export function chatLines(ctx: ChatCtx, width: number): { lines: Line[]; anchors
     // Wrapped, not cut: the end says what to do next ("Send a message to start it again").
     if (turn.error) for (const l of wrap([{ text: `✕ ${turn.error}`, style: { fg: C.red } }], width - IN - 1, [pad(2)])) out.push([pad(IN), ...l])
   }
-  return { lines: out, anchors, owners }
 }
 
 function clipped(line: Line, width: number): Line {
