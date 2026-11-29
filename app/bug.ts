@@ -487,7 +487,7 @@ export function toggleChat(v: View, i = v.chatAt): string {
 export type KeyAction = 'pass' | 'done' | 'close' | 'preview' | 'open' | 'edit' | 'up' | 'down' | 'add-path' | 'toggle-chat' | 'drop-last' | 'toggle-diag'
 
 /** Keys that do something else in the chat (pick a message, take one back, the game…): none here. */
-const BLOCKED = new Set(['\x1a', '\x07', '\x0f', '\x0e', '\x06', '\x1bs', '\x1b[1;3A', '\x1b[1;9A', '\x1b[1;5A', '\x1b\x1b[A', '\x1b[1;3B', '\x1b[1;9B', '\x1b[1;5B', '\x1b\x1b[B', '\x1bb', '\x1bf', '\x1b[1;3D', '\x1b[1;3C'])
+const BLOCKED = new Set(['\x1a', '\x07', '\x0f', '\x0e', '\x06', '\x1bs', '\x1br', '\x1bR', '\x1b[1;3A', '\x1b[1;9A', '\x1b[1;5A', '\x1b\x1b[A', '\x1b[1;3B', '\x1b[1;9B', '\x1b[1;5B', '\x1b\x1b[B', '\x1bb', '\x1bf', '\x1b[1;3D', '\x1b[1;3C'])
 
 export function bugKey(v: View, k: string, box: Box): KeyAction {
   if (k === '\x03' || k === '\x04') return 'pass'

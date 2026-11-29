@@ -9,6 +9,7 @@ Back to the [README](../README.md) · [Using clued](usage.md) · [Commands](comm
 | Ctrl+C | clear the input or interrupt; twice to quit |
 | Alt+↑ / Alt+↓ | go through your recent messages; the chat scrolls to each |
 | Alt+→ / Alt+← | from a message to its reply, and back |
+| Alt+R | reply to the reply you are on: the one Alt+→, Ctrl+N or a click in the panel went to, or the reply to the message Alt+↑/↓ picked; else Claude's latest. The chat goes to it, and the reply quotes it, as `↩ reply` under it does |
 | Alt+S | save the message Alt+↑/↓ picked to get back to later, or unsave it |
 | Ctrl+F | search your messages |
 | Ctrl+G | a game while Claude works (or any time): Comet, in the chat's place. Ctrl+G or Esc closes it. After 15 s of waiting, a line at the bottom of the chat suggests it: a click on it opens the game, its `✕` stops the hint (`/game hints on` brings it back) |

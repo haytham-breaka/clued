@@ -57,7 +57,7 @@ When one reply answers several messages, it splits into one bubble per message, 
 
 ## Reply to anything, react to anything
 
-Hover over a message for `↩ reply`, `copy` and 👍 👎 ❓ 👀. A reply quotes the message to Claude. A 👍 on a question is a go-ahead, so Claude proceeds. 👎 asks Claude what to change, and ❓ asks it to explain again, more simply. Other reactions start no turn.
+Under each of Claude's replies (each part, when a reply has several), a dim `↩ reply` always shows; hover over a message for the rest: `☆ save`, 👍 👎 ❓ 👀, `⧉ copy` and `● mark unread`. Alt+R replies from the keyboard, to the reply Alt+→ or Ctrl+N went to, or to Claude's latest. A reply quotes the message to Claude. A 👍 on a question is a go-ahead, so Claude proceeds. 👎 asks Claude what to change, and ❓ asks it to explain again, more simply. Other reactions start no turn.
 
 `☆ save` under any message, yours or one part of Claude's reply, keeps it in the panel's **★ Saved** list to get back to later; the bubble then shows `★ saved`, and a click on it again unsaves it. The list is kept with the session, so it's still there after `--resume` or `/resume`.
 

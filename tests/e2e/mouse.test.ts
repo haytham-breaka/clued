@@ -6,6 +6,16 @@ import { rowOf, withApp } from './harness.ts'
 import type { App } from './harness.ts'
 
 /** Two messages, the second answered in two parts. */
+/**
+ * A click on the ↩ reply under the message with `text`: Claude's replies each show one without a
+ * hover, so the first on screen may be another message's.
+ */
+async function replyUnder(app: App, text: string) {
+  const at = await app.at(text, { area: 'chat' })
+  const nth = app.screen().split('\n').slice(0, at.row - 1).reduce((n, l) => n + l.split('↩ reply').length - 1, 0)
+  await app.click('↩ reply', { area: 'chat', nth })
+}
+
 async function split(app: App) {
   await app.send('first message')
   await app.waitIdle('Echo: first message')
@@ -97,13 +107,13 @@ describe('mouse', () => {
       await app.waitIdle('Echo: fresh one')
       // A recent message: the note is the plain one.
       await app.hover('fresh one', { area: 'chat' })
-      await app.click('↩ reply', { area: 'chat' })
+      await replyUnder(app, 'fresh one')
       await app.send('about the fresh one')
       await app.waitIdle('Echo: about the fresh one')
       assert.ok(!app.sent().at(-1)!.note.includes('Earlier in this request'))
       // From before the compaction: its chain comes along, the app's copy.
       await app.hover('Echo: deploy the api on port 8137', { area: 'chat' })
-      await app.click('↩ reply', { area: 'chat' })
+      await replyUnder(app, 'Echo: deploy the api on port 8137')
       await app.send('same for staging')
       await app.waitIdle('Echo: same for staging')
       const note = app.sent().at(-1)!.note
@@ -120,19 +130,19 @@ describe('mouse', () => {
       await app.click('⧉ copy', { area: 'chat' })
       await app.waitClipboard('my own words')
       await app.hover('my own words', { area: 'chat' })
-      await app.click('↩ reply', { area: 'chat' })
+      await replyUnder(app, 'my own words')
       s = await app.waitFor('↩ Replying to yourself')
       assert.match(rowOf(s, 'Replying to yourself'), /my own words .* ✕/)
       // ✕ and Esc both cancel it.
       await app.click('✕', { area: 'chat', nth: 0 })
       await app.waitGone('Replying to yourself')
       await app.hover('my own words', { area: 'chat' })
-      await app.click('↩ reply', { area: 'chat' })
+      await replyUnder(app, 'my own words')
       await app.waitFor('Replying to yourself')
       app.keys('Escape')
       await app.waitGone('Replying to yourself')
       await app.hover('my own words', { area: 'chat' })
-      await app.click('↩ reply', { area: 'chat' })
+      await replyUnder(app, 'my own words')
       await app.send('a follow-up')
       s = await app.waitIdle('Echo: a follow-up')
       assert.match(s, /↩ you: “my own words”/)
@@ -146,7 +156,7 @@ describe('mouse', () => {
       await app.send('tell me')
       await app.waitIdle('Echo: tell me')
       await app.hover('Echo: tell me', { area: 'chat' })
-      let s = await app.waitFor('☆ save   👍 👎 ❓ 👀  ↩ reply  ⧉ copy  ✓ mark read')
+      let s = await app.waitFor('↩ reply  ☆ save   👍 👎 ❓ 👀  ⧉ copy  ✓ mark read')
       // 👀 on finished work is only heard: it goes with your next message.
       await app.click('👀', { area: 'chat' })
       await app.hover({ row: 3, col: 60 })
@@ -170,7 +180,7 @@ describe('mouse', () => {
       await app.waitGone('👀 you')
       // Reply to the whole answer.
       await app.hover('Echo: tell me', { area: 'chat' })
-      await app.click('↩ reply', { area: 'chat' })
+      await replyUnder(app, 'Echo: tell me')
       s = await app.waitFor('↩ Replying to Claude')
       await app.send('thanks')
       s = await app.waitIdle('Echo: thanks')
@@ -203,12 +213,12 @@ describe('mouse', () => {
     withApp({ unfocused: true, height: 40 }, async app => {
       await split(app)
       await app.hover('part one.', { area: 'chat' })
-      await app.click('↩ reply', { area: 'chat' })
+      await replyUnder(app, 'part one.')
       let s = await app.waitFor('↩ Replying to Claude')
       assert.match(s, /↩ others to add them/)
       assert.match(s, /✓ in your reply/)
       await app.hover('split request.', { area: 'chat' })
-      await app.click('↩ reply', { area: 'chat' })
+      await replyUnder(app, 'split request.')
       s = await app.waitFor("↩ Replying to 2 of Claude's replies")
       // ↩ again on one takes it out.
       await app.hover('split request.', { area: 'chat' })

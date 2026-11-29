@@ -335,6 +335,9 @@ function bubble(body: Line[], inner: number, left: number, border: Style, header
   return out
 }
 
+/** On the message Alt+↑/↓ picked: the keys to its reply, room allowing (else just Alt+→). */
+const PICKED_LONG = '▸ Alt+→ its reply · Alt+R reply to it'
+
 /** `text` padded to the widest of `all`: a label that flips (☆ save, ★ saved) keeps its width, so a click moves nothing after it. */
 const fit = (text: string, ...all: string[]) => text + ' '.repeat(Math.max(0, ...all.map(cells)) - cells(text))
 
@@ -562,7 +565,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       const isPicked = ctx.picked === turn.key
       const tag: Span | undefined = agent
         ? { text: `◇ ${clip(agent, Math.max(8, meMax - 6))}`, style: { fg: C.magenta, bold: true }, action: () => ctx.openAgent(turn.aboutAgent!) }
-        : isPicked ? { text: '▸ Alt+→ its reply', style: { fg: C.yellow, bold: true } } : undefined
+        : isPicked ? { text: meMax - 4 >= cells(PICKED_LONG) ? PICKED_LONG : '▸ Alt+→ its reply', style: { fg: C.yellow, bold: true } } : undefined
       const inner = Math.max(snug(body, meMax), ...heads.map(h => Math.min(meMax, lineCells(h))), tag ? Math.min(meMax, cells(tag.text) + 1) : 0)
       const rows = heads.length > 1 ? [...heads.map(h => clipped(h, inner)), [{ text: '─'.repeat(inner), style: { fg: C.faint } }] as Line, ...body] : body
       const left = Math.max(0, width - inner - 4 - 1)
@@ -764,9 +767,10 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
           // Laid out once: off hover only ★ saved and your reactions stay, each in its hover column.
           const hovered = ctx.hover === key
           row.push(...steady([
+            // ↩ reply always shows (dim off hover): replying shouldn't need a hover to find.
+            { text: fit(isPicked ? '✓ in your reply' : '↩ reply', '✓ in your reply', '↩ reply'), style: { fg: isPicked ? C.cyan : hovered ? C.gray : C.faint }, action: () => ctx.reply('claude', turn, [i]), keep: true }, pad(2),
             saveSpan(ctx, key, 'claude', part.text), pad(2),
             ...reactSlots(given, e => ctx.react(turn, e, i)), pad(1),
-            { text: fit(isPicked ? '✓ in your reply' : '↩ reply', '✓ in your reply', '↩ reply'), style: { fg: isPicked ? C.cyan : C.gray }, action: () => ctx.reply('claude', turn, [i]) }, pad(2),
             { text: '⧉ copy', style: { fg: C.gray }, action: () => ctx.copy(part.text) }, pad(2),
             { text: fit(isUnread ? '✓ mark read' : '● mark unread', '✓ mark read', '● mark unread'), style: { fg: C.faint }, action: () => ctx.setRead([id], isUnread) },
           ], hovered))
@@ -795,13 +799,12 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
         const ids = parts.map((pt, i) => pt.id ?? `${turn.key}:${i}`)
         const anyUnread = ids.some(id => ctx.unread.has(id))
         foot.push(...steady([
+          // A single reply: ↩ reply always shows (dim off hover), first. Several parts: each has its own.
+          ...(parts.length === 1 ? [{ text: '↩ reply', style: { fg: hovered ? C.gray : C.faint }, action: () => ctx.reply('claude', turn), keep: true }, pad(2)] : []),
           // A single reply is saved as its one part (several parts: each has its own ☆ save).
           ...(parts.length === 1 ? [saveSpan(ctx, `part:${ids[0]}`, 'claude', parts[0]!.text), pad(2)] : []),
           ...reactSlots(given, e => ctx.react(turn, e)), pad(1),
-          parts.length > 1
-            ? { text: `↩ reply to all ${parts.length}`, style: { fg: C.gray }, action: () => ctx.reply('claude', turn, all) }
-            : { text: '↩ reply', style: { fg: C.gray }, action: () => ctx.reply('claude', turn) },
-          pad(2),
+          ...(parts.length > 1 ? [{ text: `↩ reply to all ${parts.length}`, style: { fg: C.gray }, action: () => ctx.reply('claude', turn, all) }, pad(2)] : []),
           { text: parts.length > 1 ? '⧉ copy all' : '⧉ copy', style: { fg: C.gray }, action: () => ctx.copy(stripMarks(turn.answer ?? '')) }, pad(2),
           { text: fit(anyUnread ? '✓ mark read' : '● mark unread', '✓ mark read', '● mark unread'), style: { fg: anyUnread ? C.gray : C.faint }, action: () => ctx.setRead(ids, anyUnread) },
         ], hovered))

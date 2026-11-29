@@ -228,6 +228,8 @@ const S = {
   inView: new Set<string>(),
   /** The last reply Ctrl+N went to, so the next press goes on from it. */
   lastJump: '',
+  /** The reply part Alt+R replies to: the one last gone to (Alt+→, Ctrl+N, a click), or the reply to the message Alt+↑/↓ picked. */
+  replyPick: '',
   /** When a view, the game, /setup, /bug or the search last closed, and whether the last Esc closed something. */
   closedAt: 0,
   isEscClosed: false,
@@ -1302,6 +1304,7 @@ function chainSize(turn: Turn): number {
 function openPart(id: string) {
   closeAgent()
   S.lastJump = id
+  S.replyPick = id
   // An update folded under a later one is drawn once its fold is open. A part no turn holds any
   // more can't be gone to: counted read, so it doesn't sit in Unread for good.
   if (!revealPart(S.turns, id)) {
@@ -1424,6 +1427,7 @@ function pickMessage(down: number) {
   const i = at < 0 ? 0 : Math.max(0, Math.min(list.length - 1, at + down))
   if (at >= 0 && i === at) toast(down > 0 ? 'That is the last in the list.' : 'That is the first in the list.')
   S.picked = list[i]!.turn.key
+  S.replyPick = list[i]!.replyId ?? ''
   // Keep its row inside the panel's box.
   const max = S.panelLists.recent?.max ?? RECENT_ROWS
   const top = S.listAt.recent ?? 0
@@ -1438,6 +1442,19 @@ function openPickedReply() {
   if (!m) return
   if (m.replyId) return openPart(m.replyId)
   toast(m.state === 'claude' || m.state === 'progress' ? 'No reply yet: Claude is still on it.' : m.state === 'failed' ? 'That one failed: no reply.' : 'No reply to that one.')
+}
+
+/**
+ * Alt+R: a reply to the reply part you are on (the one Alt+→, Ctrl+N or a click went to, or the reply
+ * to the message Alt+↑/↓ picked), else to Claude's latest. The chat goes to it, as ↩ reply under it does.
+ */
+function replyPicked() {
+  const all = S.turns.filter(t => !t.deleted).flatMap(t => (t.parts ?? []).map((_, i) => ({ t, i, id: partId(t, i) })))
+  const at = all.find(x => x.id === S.replyPick) ?? all.at(-1)
+  if (!at) return toast("No reply of Claude's to reply to yet.")
+  if (S.search) endSearch()
+  openPart(at.id)
+  replyTo('claude', at.t, at.t.parts!.length > 1 ? [at.i] : undefined)
 }
 
 /** The next reply you haven't read, after the one Ctrl+N went to last (round to the oldest). */
@@ -2918,7 +2935,13 @@ function selectedText(): string {
   let lines: string[] = []
   for (let i = p.line; i <= q.line; i++) {
     const [from, to] = selCells(i)!
-    lines.push(cellText(S.chatLines[i] ?? [], from, to))
+    const line = S.chatLines[i] ?? []
+    // Across lines, a row of only buttons (↩ reply under a reply) is not part of the text.
+    if (p.line !== q.line && line.some(sp => sp.action) && line.every(sp => sp.action || !sp.text.trim())) {
+      lines.push('')
+      continue
+    }
+    lines.push(cellText(line, from, to))
   }
   if (lines.length > 1 || /[│┃▎╭╮╰╯]/.test(lines[0] ?? '')) {
     lines = lines
@@ -4482,6 +4505,11 @@ function keyIn(k: string) {
     case '\x1b\x1b[B':
       pickMessage(1)
       break
+    case '\x1br':
+    case '\x1bR':
+      // Alt+R: reply to the reply part you are on, or Claude's latest.
+      replyPicked()
+      break
     case '\x1bs': {
       // On a message (Alt+↑/↓): save it to get back to later, or unsave it.
       const m = S.picked ? S.box.messages.find(x => x.turn.key === S.picked) : undefined
@@ -4815,7 +4843,7 @@ function input(data: string) {
       continue
     }
     // Alt+letter keys the app uses come as ESC and the letter: read them as one key (Alt+V would otherwise be Esc, then v).
-    const seq = s.match(/^\x1b\[[0-9;]*[A-Za-z~]|^\x1bO[A-Za-z]|^\x1b[\r\x7f\bbdfsvV]|^\x1b(?!\[)/)
+    const seq = s.match(/^\x1b\[[0-9;]*[A-Za-z~]|^\x1bO[A-Za-z]|^\x1b[\r\x7f\bbdfrRsvV]|^\x1b(?!\[)/)
     if (seq) {
       key(seq[0] === '\x1bOA' ? '\x1b[A' : seq[0] === '\x1bOB' ? '\x1b[B' : seq[0] === '\x1bOC' ? '\x1b[C' : seq[0] === '\x1bOD' ? '\x1b[D' : seq[0] === '\x1bOH' ? '\x1b[H' : seq[0] === '\x1bOF' ? '\x1b[F' : seq[0])
       s = s.slice(seq[0].length)

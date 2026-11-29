@@ -9,6 +9,7 @@ import { chatLines } from '../../app/chat.ts'
 import type { ChatCtx, TurnCache } from '../../app/chat.ts'
 import type { Turn } from '../../app/session.ts'
 import type { Line } from '../../app/text.ts'
+import { C, cells } from '../../app/text.ts'
 
 const NOW = 1_700_000_000_000
 const noop = () => {}
@@ -81,6 +82,36 @@ describe('the chat keeps each message laid out (TurnCache)', () => {
     assert.match(text(replying.lines).find(l => l.includes('✋'))!, /✓ answering +✕ dismiss$/)
     // Without an answer handler (an agent's view): the line as before.
     assert.match(text(chatLines(ctxOf(turns, { waiting: new Set(['p1']) }), 100).lines).find(l => l.includes('✋'))!, /✋ waiting for your answer {3}✕ dismiss$/)
+  })
+
+  test('↩ reply shows under every reply of Claude\'s, dim off hover, in the same column on hover; never stale', () => {
+    const one = turn('which port?', { answer: 'Port 9412.' })
+    const two = turn('two things', { answer: 'A and B', parts: [{ to: ['T1'], text: 'First: A.', id: 'pa' }, { to: ['T2'], text: 'Second: B.', id: 'pb' }] })
+    const turns = [one, two]
+    const replies: unknown[][] = []
+    const cache: TurnCache = { epoch: '1', segs: new WeakMap() }
+    const off = chatLines(ctxOf(turns, { cache, reply: (...a: unknown[]) => replies.push(a), isWorking: false }), 100)
+    const rows = text(off.lines)
+    const spans = (l: Line) => l.filter(sp => sp.text.trim() === '↩ reply')
+    // Off hover: one ↩ reply under the single reply, one under each part, dim; nothing else of the hover row.
+    const withReply = off.lines.filter(l => spans(l).length)
+    assert.equal(withReply.length, 3)
+    for (const l of withReply) assert.equal(spans(l)[0]!.style?.fg, C.faint)
+    assert.ok(!rows.some(l => l.includes('⧉ copy')))
+    // A click replies: to the whole single reply, to just that part of several.
+    spans(withReply[0]!)[0]!.action!()
+    spans(withReply[2]!)[0]!.action!()
+    assert.deepEqual(replies.map(r => [r[0], (r[1] as Turn).key, r[2]]), [['claude', one.key, undefined], ['claude', two.key, [1]]])
+    // On hover (a draw: a new epoch), the rest shows beside it and ↩ reply stays in its column.
+    const col = (l: Line) => cells(l.slice(0, l.findIndex(sp => sp.text.trim() === '↩ reply')).map(sp => sp.text).join(''))
+    const on = chatLines(ctxOf(turns, { cache: { ...cache, epoch: '2' }, hover: `claude:${one.key}`, isWorking: false }), 100)
+    same(on, chatLines(ctxOf(turns, { hover: `claude:${one.key}`, isWorking: false }), 100))
+    const hoverRow = on.lines.find(l => spans(l).length && l.some(sp => sp.text === '⧉ copy'))!
+    assert.equal(col(hoverRow), col(withReply[0]!))
+    assert.equal(spans(hoverRow)[0]!.style?.fg, C.gray)
+    // And back off hover: the kept frame is not reused across the epoch, so the row is dim again.
+    const back = chatLines(ctxOf(turns, { cache: { ...cache, epoch: '3' }, isWorking: false }), 100)
+    assert.deepEqual(text(back.lines), rows)
   })
 
   test('a message that reads the time or the spinner is laid out on every frame', () => {

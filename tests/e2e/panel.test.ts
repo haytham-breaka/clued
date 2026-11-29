@@ -504,6 +504,35 @@ describe('panel', () => {
       await app.waitFor('›✓ beta')
     }))
 
+  test('Alt+R replies to the reply you are on (Alt+↑/↓ then its reply), else Claude\'s latest; ↩ reply shows without a hover', () =>
+    withApp({ unfocused: true, height: 30 }, async app => {
+      for (const m of ['alpha', 'beta']) {
+        await app.send(m)
+        await app.waitFor(`Echo: ${m}`)
+      }
+      // No hover: ↩ reply is under each of Claude's replies already.
+      assert.match(rowOf(app.screen(), '↩ reply'), /↩ reply/)
+      // Nothing picked: Claude's latest.
+      app.keys('M-r')
+      let s = await app.waitFor('↩ Replying to Claude')
+      assert.match(s, /↩ Replying to Claude Echo: beta/)
+      app.keys('Escape')
+      await app.waitGone('↩ Replying to Claude')
+      // Alt+↑ picks beta, Alt+↓ alpha (its bubble says Alt+R replies to its reply): Alt+R replies to "Echo: alpha".
+      app.keys('M-Up')
+      await app.waitFor('›✓ beta')
+      app.keys('M-Down')
+      s = await app.waitFor('›✓ alpha')
+      assert.match(s, /▸ Alt\+→ its reply · Alt\+R reply to it/)
+      app.keys('M-r')
+      s = await app.waitFor('↩ Replying to Claude')
+      assert.match(s, /↩ Replying to Claude Echo: alpha/)
+      app.type('and gamma?')
+      app.keys('Enter')
+      await app.waitFor('Echo: and gamma?')
+      assert.match(app.sent().at(-1)!.note, /The user is replying to your message:\n> Echo: alpha/)
+    }))
+
   test('Alt+→ on a message with no reply yet says so', () =>
     withApp({ unfocused: true }, async app => {
       app.keys('M-Up')
