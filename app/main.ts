@@ -67,7 +67,7 @@ import { PLUGIN_COMMANDS, Plugins } from './plugin.ts'
 import { cloneDir, fitNotice, isBusy, nextPending, noticeOf, noticeSpans, pollMs, runningWords, settleMs, Updater, viewLines as updateLines, viewText as updateText } from './update.ts'
 import type { ActionId, Running, View as UpdateView } from './update.ts'
 import type { ClaudeEvent, Usage } from './claude.ts'
-import { FOLDED, MIN_FULL, RECENT_ROWS, ago, panelLines, who } from './panel.ts'
+import { FOLDED, MIN_FULL, NARROW_AT, PANEL_NARROW, PANEL_WIDE, RECENT_ROWS, ago, isPickedRow, panelLines, tipOf, who } from './panel.ts'
 import type { PanelList } from './panel.ts'
 import type { Pulse } from './tasks.ts'
 import { agentFor, agentIdOf, agentsFromTurns, canContinue, continueText, endRun, firstTask, handingBack, isQuiet, notifiedFor, nudgeText, pulseOf, QUIET_MS, resume as resumeRun, sendFailed, sendTask, taskArrived, touch, workingFor } from './tasks.ts'
@@ -75,10 +75,10 @@ import { firedKey, followKey, lastCwd, lastUsage, readAgentFile, listSessions, l
 import type { Work } from './session.ts'
 import type { Agent, AgentEntry } from './panel.ts'
 import type { Kept, SessionInfo, Turn } from './session.ts'
-import { C, cellText, cells, charCells, clip, clipLine, lineCells, markCells, pad, sgr, wrap } from './text.ts'
+import { C, cellText, cells, charCells, clip, clipLine, fitHint, lineCells, markCells, pad, sgr, wrap } from './text.ts'
 import { COMMAND, commandEnd, styleHead, styleLaidHead } from './command.ts'
 import { bidiMode, bidiSpan, cursorCell, hasRtl, indexAt, inputRow, modeSequences, paragraphDir } from './bidi.ts'
-import type { Line, Span } from './text.ts'
+import type { Hint, Line, Span } from './text.ts'
 
 // ---- Options ---------------------------------------------------------------------
 
@@ -168,7 +168,10 @@ const S = {
   history: [] as string[],
   historyAt: -1,
   // layout
-  panelWidth: Math.max(MIN_FULL, Math.min(80, prefs.width ?? 34)),
+  panelWidth: Math.max(MIN_FULL, Math.min(80, prefs.width ?? PANEL_WIDE)),
+  /** You dragged the panel to its width (kept in the prefs): else it follows the window (panelW). 34 was the
+   * width every save once wrote, so it isn't taken as chosen. */
+  isWidthSet: prefs.width != null && prefs.width !== PANEL_WIDE,
   isFolded: prefs.folded === true,
   panelScroll: 0,
   /** Each panel section's own scroll (by id), and which panel lines each box filled in the last frame. */
@@ -196,6 +199,8 @@ const S = {
   hover: '' as string,
   /** The pointer is over the panel: its list keeps its order until it leaves. */
   isOnPanel: false,
+  /** The screen row of the panel the pointer is on (0: not on the panel): a cut row there shows whole (panelTip). */
+  panelRow: 0,
   /** Your messages' order as last shown (turn keys). */
   recentOrder: [] as string[],
   chatOrigin: 0,
@@ -465,7 +470,7 @@ let gameHintsOff = prefs.gameHints === false
 
 function savePrefs() {
   mkdirSync(`${homedir()}/.clued`, { recursive: true })
-  writeFileSync(PREFS, JSON.stringify({ width: S.panelWidth, folded: S.isFolded, windows: knownWindows, notify: notifyMode, ...(holdSet != null ? { holdMs: holdSet } : {}), ...(queueSet != null ? { queue: queueSet } : {}), ...(gameBest ? { gameBest } : {}), ...(gamePlays ? { gamePlays } : {}), ...(gameHintsOff ? { gameHints: false } : {}), ...(hintsBefore.size + hintsNow.size ? { hints: [...new Set([...hintsBefore, ...hintsNow])] } : {}) }))
+  writeFileSync(PREFS, JSON.stringify({ ...(S.isWidthSet ? { width: S.panelWidth } : {}), folded: S.isFolded, windows: knownWindows, notify: notifyMode, ...(holdSet != null ? { holdMs: holdSet } : {}), ...(queueSet != null ? { queue: queueSet } : {}), ...(gameBest ? { gameBest } : {}), ...(gamePlays ? { gamePlays } : {}), ...(gameHintsOff ? { gameHints: false } : {}), ...(hintsBefore.size + hintsNow.size ? { hints: [...new Set([...hintsBefore, ...hintsNow])] } : {}) }))
 }
 
 /**
@@ -2764,7 +2769,11 @@ function modeRow(width: number, row = 0, x = 0): string {
       return `${sgr({ fg: m.fg })}${short}${withHint ? sgr({ fg: C.faint }) + hint : ''}${sgr()}${' '.repeat(width - used - nw)}${lineText(fitNotice(notice, nw), nw, row, x + width - nw)}`
     }
   }
-  return `${sgr({ fg: m.fg })}${label}${sgr({ fg: C.faint })}${clip(hint, width - cells(label))}${sgr()}`
+  // Narrow: the mode's description goes before its hint, and the hint goes whole, never cut.
+  const [name, more] = m.label.split(/(?=: )/)
+  const fit = fitHint({ lead: [{ text: ` ${name}`, keep: 9 }, ...(more ? [{ text: more, keep: 2 }] : [])], tips: [{ text: 'shift+tab to cycle', keep: 5 }], gap: ' ' }, width)
+  const at = fit.indexOf(' (shift+tab')
+  return at < 0 ? `${sgr({ fg: m.fg })}${fit}${sgr()}` : `${sgr({ fg: m.fg })}${fit.slice(0, at)}${sgr({ fg: C.faint })}${fit.slice(at)}${sgr()}`
 }
 
 function refreshStatus() {
@@ -2815,7 +2824,11 @@ const out = process.stdout
 const width = () => out.columns || 100
 const height = () => out.rows || 30
 const panelShown = () => width() >= 60
-const panelW = () => (!panelShown() ? 0 : S.isFolded ? FOLDED : Math.min(S.panelWidth, Math.floor(width() / 2)))
+/**
+ * The panel's width: the one you dragged it to, else 34, and 26 below NARROW_AT columns so the chat
+ * keeps room for its hints and actions (a cut row shows whole on hover, see panelTip).
+ */
+const panelW = () => (!panelShown() ? 0 : S.isFolded ? FOLDED : Math.min(S.isWidthSet ? S.panelWidth : width() < NARROW_AT ? PANEL_NARROW : PANEL_WIDE, Math.floor(width() / 2)))
 const chatWidth = () => width() - (panelShown() ? panelW() + 1 : 0)
 
 type Region = { row: number; x0: number; x1: number; action: () => void }
@@ -3285,12 +3298,28 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
   const label = S.bugView ? ` ⚑ bug report · ${S.bugView.step === 'preview' ? 'preview' : S.bugView.field === 'images' ? 'add an image' : S.bugView.field} ` : S.search ? ' ⌕ search your messages ' : req ? ` ▣ in request ${req.topicId ?? ''}: ${clip(preview(req.text, 60), Math.max(6, w - 30))} ` : inside ? ` ◇ to ${who(inside, S.agents.values())}: ${clip(inside.name, Math.max(6, w - 40))} ` : job ? ` ${jobMark(job)} about the scheduled job: ${clip(jobName(job), Math.max(6, w - 40))} ` : shell ? ` $ about the background command: ${clip(shellName(shell), Math.max(6, w - 44))} ` : ''
   L.push(label ? [{ text: '╭─', style: border }, { text: label, style: { fg: S.search || job || S.bugView ? C.yellow : req ? C.blue : shell ? C.cyan : C.magenta, bold: true } }, { text: '─'.repeat(Math.max(0, w - 4 - cells(label))) + '╮', style: border }] : [{ text: '╭' + '─'.repeat(w - 2) + '╮', style: border }])
   const top = L.length
-  const placeholder = S.bugView ? bugPlaceholder(S.bugView) : S.setupView ? 'Setup: ↑↓ choose · Enter install · Esc back to chat' : S.isGameOpen ? `Playing ${GAME_NAME}: your keys go to the game   (Esc back to chat)` : S.search ? 'Type to search your messages   (↑↓ through the matches · Enter go to it · Esc done)' : req ? 'Add to this request, or ask about it   (Esc back to chat)' : inside ? 'Ask Claude about this agent, or have it continue   (Esc back to chat)' : job ? 'Ask Claude about this job, or to change it   (Esc back to chat)' : shell ? 'Ask Claude about this command   (Esc back to chat)' : ask ? 'Pick an answer above, or type your own here   (Enter sends · Esc dismisses the question)' : S.isWorking ? 'Claude is working… you can still send messages (Esc interrupts · Ctrl+G to play)' : 'Message Claude   (/ commands · Alt+Enter new line · Esc cancels a reply)'
+  // In pieces: a narrow box drops the least needed ones whole (Esc's warnings and Ctrl+G stay longest).
+  const h = (lead: string, more: string, ...tips: [string, number][]): Hint => ({ lead: [{ text: lead, keep: 9 }, ...(more ? [{ text: more, keep: 2 }] : [])], tips: tips.map(([text, keep]) => ({ text, keep })) })
+  const back: [string, number] = ['Esc back to chat', 8]
+  const placeholder = fitHint(
+    S.bugView ? bugPlaceholder(S.bugView)
+    : S.setupView ? { lead: [{ text: 'Setup: ↑↓ choose', keep: 9 }, { text: ' · Enter install', keep: 5 }, { text: ' · Esc back to chat', keep: 8 }], tips: [] }
+    : S.isGameOpen ? h(`Playing ${GAME_NAME}:`, ' your keys go to the game', back)
+    : S.search ? h('Type to search your messages', '', ['↑↓ through the matches', 4], ['Enter go to it', 5], ['Esc done', 8])
+    : req ? h('Add to this request', ', or ask about it', back)
+    : inside ? h('Ask Claude about this agent', ', or have it continue', back)
+    : job ? h('Ask Claude about this job', ', or to change it', back)
+    : shell ? h('Ask Claude about this command', '', back)
+    : ask ? { lead: [{ text: 'Pick an answer above', keep: 9 }, { text: ', or type your own here', keep: 6 }], tips: [{ text: 'Enter sends', keep: 3 }, { text: 'Esc dismisses the question', keep: 8 }] }
+    : S.isWorking ? { ...h('Claude is working…', ' you can still send messages', ['Esc interrupts', 8], ['Ctrl+G to play', 7]), gap: ' ' }
+    : h('Message Claude', '', ['/ commands', 5], ['Alt+Enter new line', 3], ['Esc cancels a reply', 4]),
+    inner,
+  )
   const spans = rowSpans(inner)
   // A slash command the app knows, at the start of the text: drawn in its own colour, as Claude Code does.
   const cmd = S.search ? 0 : commandEnd(S.text, isCommand)
   shown.forEach((r, i) => {
-    const text = !S.text && i === 0 ? clip(placeholder, inner) : r
+    const text = !S.text && i === 0 ? placeholder : r
     // The selected part of this row, in cells.
     const span = spans[first + i]
     let body: Line = S.text && span ? styleHead([{ text }], cmd - span.start) : [{ text, style: !S.text ? { fg: C.faint } : {} }]
@@ -3816,6 +3845,8 @@ function paint() {
     frame[r] += `${i === status.length - 1 ? modeRow(cw - 1, r + 1, cx) : s}${sgr()}\x1b[K`
   })
 
+  panelTip(W)
+
   // Only the rows that changed since the last frame are written (with what is drawn over them): a
   // frame of a long chat is 13 KB, and most frames change a few rows. All of them after anything else
   // drew on the screen (a resize, the session picker), when images are drawn or taken off, and once
@@ -3841,6 +3872,26 @@ function paint() {
 }
 
 const overlays: { row: number; col: number; text: string }[] = []
+
+/**
+ * A panel row cut to fit, whole, drawn over the chat from the panel's edge like a tooltip: the row the
+ * pointer is on, else the message Alt+↑/↓ (or the search's ↑↓) picked while the box is empty or
+ * searching. A click on it does what a click on the row does; the cells it covers take no other click.
+ */
+function panelTip(W: number) {
+  const cache = panelCache
+  if (!cache?.shown.length || S.dragging) return
+  const r = S.panelRow ? S.panelRow - 1 : !S.isOnPanel && S.picked && (!S.text || S.search) ? cache.shown.findIndex(isPickedRow) : -1
+  const tip = r >= 0 ? cache.shown[r] && tipOf(cache.shown[r]!) : undefined
+  if (!tip) return
+  const line = turnSpins(tip, SPIN[S.spinAt % SPIN.length]!).map(sp => ({ ...sp, style: { ...sp.style, bg: sp.style?.bg ?? C.codeBg } }))
+  const w = Math.min(W, lineCells(line) + 1)
+  const before = regions.length
+  const text = lineText([...line, { text: ' ', style: { bg: C.codeBg } }], w, r + 1, 0)
+  // Its words' clicks first, then its cells take any other: the chat's under it would be hidden.
+  regions.unshift(...regions.splice(before), { row: r + 1, x0: 1, x1: w, action: () => {} })
+  overlays.push({ row: r + 1, col: 1, text })
+}
 /** The rows the last frame wrote (see paint), and when it last wrote them all; none: write them all. */
 let written: string[] | undefined
 let writtenAt = 0
@@ -4538,9 +4589,14 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
   // Pointer moves (no button held): which message is under it.
   if (b === 35) {
     const onPanel = panelShown() && x <= pw
-    if (onPanel !== S.isOnPanel) {
+    const panelRow = onPanel ? y : 0
+    if (onPanel !== S.isOnPanel || panelRow !== S.panelRow) {
+      // A row change redraws only when a cut row (with its tooltip) is left or reached.
+      const tipAt = (r: number) => r > 0 && !!panelCache?.shown[r - 1] && !!tipOf(panelCache.shown[r - 1]!)
+      const isRedrawn = onPanel !== S.isOnPanel || tipAt(S.panelRow) || tipAt(panelRow)
       S.isOnPanel = onPanel
-      draw()
+      S.panelRow = panelRow
+      if (isRedrawn) draw()
     }
     // Off the panel, its rows go back to their start: a sideways scroll is for reading one long row.
     if (!onPanel && S.hscroll) {
@@ -4562,6 +4618,7 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
   if (S.dragging) {
     if (b === 32 || (b === 0 && isPress)) {
       S.panelWidth = Math.max(MIN_FULL, Math.min(Math.floor(width() / 2), x - 1))
+      S.isWidthSet = true
     } else {
       S.dragging = false
       savePrefs()

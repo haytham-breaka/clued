@@ -15,6 +15,10 @@ import { C, cells, clip } from './text.ts'
 import type { Line, Span } from './text.ts'
 
 export const MIN_FULL = 24
+/** The panel's width until you drag it: PANEL_WIDE, and PANEL_NARROW in a window narrower than NARROW_AT. */
+export const PANEL_WIDE = 34
+export const PANEL_NARROW = 26
+export const NARROW_AT = 120
 /** A message row keeps at least this many cells for the message's own words. */
 const MIN_TEXT = 12
 
@@ -260,24 +264,42 @@ function legendLines(width: number, close: () => void): Line[] {
   ]
 }
 
+/** A row's whole text, when `row` had to cut it: shown over the chat while the pointer is on it (see tipOf). */
+const tips = new WeakMap<Line, Line>()
+
+/**
+ * The whole of a panel row that was cut to fit (a message's words, an agent's name and task), or
+ * undefined when it shows whole. The panel's own scrollbar column, when it has one, leads it.
+ */
+export const tipOf = (line: Line): Line | undefined => tips.get(line)
+/** The row of the message Alt+↑/↓ picked. */
+const picks = new WeakSet<Line>()
+export const isPickedRow = (line: Line) => picks.has(line)
+
 /** One row: `left` fitted to the room `right` leaves, `right` flush with the edge. */
 function row(width: number, left: Span[], right: Span[] = []): Line {
   const rightW = right.reduce((n, sp) => n + cells(sp.text), 0)
   let room = Math.max(1, width - rightW - (rightW ? 1 : 0))
   const out: Span[] = []
+  let isCut = false
   for (const sp of left) {
-    if (room <= 0) break
+    if (room <= 0) {
+      isCut ||= !!sp.text.trim()
+      break
+    }
     const w = cells(sp.text)
     if (w <= room) {
       out.push(sp)
       room -= w
     } else {
       out.push({ ...sp, text: clip(sp.text, room) })
+      isCut = true
       room = 0
     }
   }
   if (room > 0) out.push({ text: ' '.repeat(room) })
   if (rightW) out.push({ text: ' ' }, ...right)
+  if (isCut) tips.set(out, [...left, ...(rightW ? [{ text: '  ' }, ...right] : [])])
   return out
 }
 
@@ -349,6 +371,8 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
   }
 
   const L: Line[] = []
+  // A narrow panel (PANEL_NARROW) keeps the words: times beside them go first, whole.
+  const isNarrow = width < 30
   L.push(row(width, [{ text: '≡ Overview', style: { bold: true, fg: C.cyan }, action: () => p.fold(true) }], [
     p.isWorking ? { text: '● working', style: { fg: C.cyan } } : { text: '○ idle', style: { fg: C.faint } },
   ]))
@@ -364,7 +388,8 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
   ]))
   // Claude's work: one folded line, file changes as diffs, or every step with its output.
   const choice = (w: Work, label: string): Span => ({ text: ` ${label} `, style: p.work === w ? { bold: true, inverse: true } : { fg: C.gray }, action: () => p.setWork(w) })
-  L.push(row(width, [{ text: 'work ', style: { fg: C.gray } }, choice('folded', 'folded'), { text: ' ' }, choice('edits', 'edits'), { text: ' ' }, choice('all', 'all')]))
+  const gap: Span[] = isNarrow ? [] : [{ text: ' ' }]
+  L.push(row(width, [{ text: 'work ', style: { fg: C.gray } }, choice('folded', 'folded'), ...gap, choice('edits', 'edits'), ...gap, choice('all', 'all')]))
   L.push(rule(width))
   const head = L.length
 
@@ -490,7 +515,8 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       // Else the short one, else (a tool) just how long; quiet always says so.
       const fits = (t: string) => named + 1 + cells(t) <= iw
       const notes = pulse ? [pulseText(pulse, now), pulseText(pulse, now, undefined, true), ago(now - pulse.since)] : []
-      const right = !pulse ? `${a.state} ${ago(now - (a.endedAt ?? now))} ago` : pulse.kind === 'quiet' ? notes[0]! : notes.find(fits) ?? notes[2]!
+      // Narrow: its mark says how it ended, the note only when.
+      const right = !pulse ? `${isNarrow ? '' : `${a.state} `}${ago(now - (a.endedAt ?? now))} ago` : pulse.kind === 'quiet' ? notes[0]! : notes.find(fits) ?? notes[2]!
       rows.push(row(iw, [
         { text: isOn ? '▸' : ' ', style: { fg: C.magenta }, action: open },
         { text: `${icon.t} `, style: { fg: icon.fg }, action: open },
@@ -534,7 +560,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       const isOn = p.jobView === s.id
       const isRunning = s.state === 'running'
       const icon = isRunning ? { t: '◐', fg: C.cyan } : s.state === 'done' ? { t: '✓', fg: C.green } : s.state === 'failed' ? { t: '✕', fg: C.red } : { t: '■', fg: C.gray }
-      const right = isRunning ? `running ${ago(now - s.startedAt)}` : `${shellState(s)} ${ago(now - (s.endedAt ?? now))} ago`
+      const right = isRunning ? `${isNarrow ? '' : 'running '}${ago(now - s.startedAt)}` : `${isNarrow ? '' : `${shellState(s)} `}${ago(now - (s.endedAt ?? now))} ago`
       rows.push(row(iw, [
         { text: isOn ? '▸' : ' ', style: { fg: C.cyan }, action: open },
         { text: `${icon.t} `, style: { fg: icon.fg }, action: open },
@@ -577,8 +603,8 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
         ], [
           // Claude idle: ▶ start begins it now. Claude busy: + queue sends it to wait its turn (Claude reads
           // it at its next step).
-          ...(p.startRequest ? [p.isWorking ? { text: '+ queue', style: { fg: C.gray }, action: () => p.startRequest!(m) } : { text: '▶ start', style: { fg: C.cyan }, action: () => p.startRequest!(m) }, { text: ' ' }] : []),
-          { text: waited(now - m.updatedAt), style: { fg: C.faint }, action: open },
+          ...(p.startRequest ? [p.isWorking ? { text: '+ queue', style: { fg: C.gray }, action: () => p.startRequest!(m) } : { text: '▶ start', style: { fg: C.cyan }, action: () => p.startRequest!(m) }, ...(isNarrow ? [] : [{ text: ' ' }])] : []),
+          ...(isNarrow ? [] : [{ text: waited(now - m.updatedAt), style: { fg: C.faint }, action: open }]),
         ])
       }),
     })
@@ -615,7 +641,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       cap: RECENT_ROWS,
       header: [p.query != null
         ? row(width, [{ text: '⌕ ', style: { fg: C.yellow, bold: true } }, { text: p.query ? `“${p.query}”` : 'type to search', style: { fg: C.yellow } }], [{ text: `${found.length} of ${messages.length}`, style: { fg: C.yellow } }])
-        : row(width, [{ text: 'Your recent messages', style: { bold: true } }], [
+        : row(width, [{ text: isNarrow ? 'Your messages' : 'Your recent messages', style: { bold: true } }], [
             { text: '?', style: p.isLegend ? { fg: C.cyan, bold: true, inverse: true } : { fg: C.cyan, bold: true }, action: p.legend },
             { text: '  ⌕', style: { fg: C.cyan, bold: true }, action: p.search },
             { text: `  ${messages.length}`, style: { fg: C.faint } },
@@ -638,12 +664,14 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
           const fits = (t: string) => 3 + MIN_TEXT + 1 + cells(t) <= iw
           busyNote = on.length ? [`${on[0]}${more}`, `${on[0]!.split(' · ')[0]}${more}`, on[0]!.split(' · ')[0]!].find(fits) ?? '' : fits(busyNote) ? busyNote : ''
         }
-        return row(iw, [
+        const line = row(iw, [
           { text: isOn ? '▸' : isPicked ? '›' : ' ', style: { fg: isPicked ? C.yellow : C.blue, bold: true }, action: open },
           { text: m.active ? (p.spin ?? mark[m.state]) : mark[m.state], style: { fg: markFg[m.state] }, action: chain },
           { text: ' ', action: open },
           ...imageSpans(slide(preview(m.turn.text, 200), p.hscroll), imagesOf(m.turn), { dim: m.state === 'done' && !isOn && !isPicked, bold: isOn || isPicked, fg: isOn ? C.blue : isPicked ? C.yellow : undefined }, open),
-        ], [{ text: m.state === 'lost' ? 'reply lost' : m.active ? busyNote : m.queued ? 'in queue' : m.stale ? 'waiting' : `${m.event === 'replied' ? '↩ ' : m.event === 'status' ? '↻ ' : ''}${stamp(m.updatedAt, now)}`, style: { fg: m.state === 'lost' ? C.red : m.active || m.queued ? C.cyan : C.faint }, action: open }])
+        ], [{ text: m.state === 'lost' ? 'reply lost' : m.active ? busyNote : m.queued ? 'in queue' : m.stale ? 'waiting' : isNarrow ? (m.event === 'replied' ? '↩' : m.event === 'status' ? '↻' : '') : `${m.event === 'replied' ? '↩ ' : m.event === 'status' ? '↻ ' : ''}${stamp(m.updatedAt, now)}`, style: { fg: m.state === 'lost' ? C.red : m.active || m.queued ? C.cyan : C.faint }, action: open }])
+        if (isPicked) picks.add(line)
+        return line
       }),
       // Under the newest answered messages, the answer's gist (→ 8137); a click opens the reply.
       extra: lazyList(found, m => {
@@ -698,7 +726,13 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     for (let i = 0; i < n; i++) {
       // A thin bar on the left edge says where the box is in the whole list.
       const isBar = total > n && i >= Math.floor((at / total) * n) && i <= Math.floor(((at + n - 1) / total) * n)
-      L.push([{ text: total > n ? (isBar ? '▐' : '│') : ' ', style: { fg: isBar ? C.gray : C.faint } }, ...sec.rows[at + i]!])
+      const bar: Span = { text: total > n ? (isBar ? '▐' : '│') : ' ', style: { fg: isBar ? C.gray : C.faint } }
+      const r = sec.rows[at + i]!
+      const line = [bar, ...r]
+      const tip = tips.get(r)
+      if (tip) tips.set(line, [bar, ...tip])
+      if (picks.has(r)) picks.add(line)
+      L.push(line)
     }
     L.push(...(sec.footer ?? []))
   })

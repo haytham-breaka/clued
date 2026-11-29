@@ -19,7 +19,7 @@ import type { Job } from './scheduled.ts'
 import { canRerun, shellName, shellState } from './shells.ts'
 import type { Output, Shell } from './shells.ts'
 import type { Part } from './inbox.ts'
-import { C, cells, clip, lineCells, pad, wrap } from './text.ts'
+import { C, cells, clip, keepWithin, lineCells, pad, wrap } from './text.ts'
 import { isRtl } from './bidi.ts'
 import { sizeText } from './jsonl.ts'
 import type { Line, Span, Style } from './text.ts'
@@ -394,15 +394,20 @@ export function heldLines(list: readonly HeldView[], width: number): { lines: Li
     const left = Math.max(0, width - inner - 4 - 1)
     anchors[`me:held-${h.id}`] = out.length
     out.push(...bubble(body, inner, left, { fg: C.gray }, head ? clipped(head, inner) : undefined))
-    const foot: Span[] = [
-      ...(h.queued
-        ? [{ text: '⏳ in queue: goes when Claude finishes', style: { fg: C.cyan, italic: true } }, { text: ' · ', style: { fg: C.faint } }, { text: '➤ send now', style: { fg: C.cyan }, ...(h.sendNow ? { action: h.sendNow } : {}) }]
-        : [{ text: `◌ sending in ${h.secs}s`, style: { fg: C.faint, italic: true } }]),
-      { text: ' · ', style: { fg: C.faint } },
-      { text: '✎ edit', style: { fg: C.cyan, bold: true }, action: h.edit },
-      { text: ' · ', style: { fg: C.faint } },
-      { text: '✕ delete', style: { fg: C.red, bold: true }, action: h.drop },
-    ]
+    // Narrow: the words about the queue go first, then ➤ send now; ✎ edit and ✕ delete stay longest.
+    const items: { spans: Span[]; keep: number }[] = h.queued
+      ? [
+          { spans: [{ text: '⏳ in queue', style: { fg: C.cyan, italic: true } }], keep: Infinity },
+          { spans: [{ text: ': goes when Claude finishes', style: { fg: C.cyan, italic: true } }], keep: 1 },
+          { spans: [{ text: ' · ', style: { fg: C.faint } }, { text: '➤ send now', style: { fg: C.cyan }, ...(h.sendNow ? { action: h.sendNow } : {}) }], keep: 6 },
+        ]
+      : [{ spans: [{ text: `◌ sending in ${h.secs}s`, style: { fg: C.faint, italic: true } }], keep: Infinity }]
+    items.push(
+      { spans: [{ text: ' · ', style: { fg: C.faint } }, { text: '✎ edit', style: { fg: C.cyan, bold: true }, action: h.edit }], keep: 7 },
+      { spans: [{ text: ' · ', style: { fg: C.faint } }, { text: '✕ delete', style: { fg: C.red, bold: true }, action: h.drop }], keep: 8 },
+    )
+    const on = keepWithin(items.map(it => ({ width: lineCells(it.spans), keep: it.keep })), width - 1)
+    const foot: Span[] = items.flatMap((it, i) => (on[i] ? it.spans : []))
     out.push([pad(Math.max(0, width - lineCells(foot) - 1)), ...foot])
     for (let i = from; i < out.length; i++) owners[i] = `held:${h.id}`
   }

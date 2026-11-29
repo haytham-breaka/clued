@@ -54,13 +54,14 @@ describe('inline images', () => {
       assert.deepEqual([...img.data.slice(0, 3)], [255, 0, 0])
       assert.deepEqual([...img.data.slice(199 * 4, 199 * 4 + 3)], [0, 0, 255])
       // Later frames step over its cells and draw it no more.
-      await app.hover('Here is the chart.')
-      await app.hover('[image: sales by month]')
+      // (In the chat: the panel's row with the same words would show its tooltip.)
+      await app.hover('Here is the chart.', { area: 'chat' })
+      await app.hover('[image: sales by month]', { area: 'chat' })
       await app.settle()
       assert.equal([...app.output().matchAll(/\x1bP0;1;0q/g)].length, 1)
       assert.match(app.output(), /\x1b\[20C/)
       // The caption opens the file in the system's viewer.
-      await app.click('[image: sales by month]')
+      await app.click('[image: sales by month]', { area: 'chat' })
       await app.waitFor('Opening the image…')
       const opened = () => app.read('open.log') + app.read('notify.log')
       const until = Date.now() + WAIT_MS

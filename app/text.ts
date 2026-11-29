@@ -95,6 +95,67 @@ export function clip(text: string, width: number): string {
   return s + '…'
 }
 
+/** `text` cut to `width` cells at a space, never inside a word, with … when cut ('' when no word fits). */
+export function clipWords(text: string, width: number): string {
+  if (cells(text) <= width) return text
+  const words = text.split(' ')
+  for (let n = words.length - 1; n > 0; n--) {
+    const s = words.slice(0, n).join(' ').replace(/[\s·:,(]+$/, '')
+    if (s && cells(s) + 1 <= width) return `${s}…`
+  }
+  return ''
+}
+
+/**
+ * Which items of a line to keep in `width` cells: whole items only, the least kept going first (`keep`:
+ * higher stays longer; of equal ones the later goes first). `sep`: the cells between two kept items.
+ * Items with keep Infinity always stay, fitting or not.
+ */
+export function keepWithin(items: readonly { width: number; keep: number }[], width: number, sep = 0): boolean[] {
+  const on = items.map(() => true)
+  const used = () => items.reduce((n, it, i) => n + (on[i] ? it.width : 0), 0) + sep * Math.max(0, on.filter(Boolean).length - 1)
+  while (used() > width) {
+    let k = -1
+    items.forEach((it, i) => {
+      if (on[i] && it.keep !== Infinity && (k < 0 || it.keep <= items[k]!.keep)) k = i
+    })
+    if (k < 0) break
+    on[k] = false
+  }
+  return on
+}
+
+/** One piece of a hint: its words and how long it stays as the room runs out (see keepWithin). */
+export type HintItem = { text: string; keep: number }
+/** A hint line in pieces (see fitHint). */
+export type Hint = { lead: HintItem[]; tips: HintItem[]; gap?: string }
+
+/**
+ * A hint line (an input box's placeholder, the mode line) fitted to `width` by dropping its least
+ * important pieces whole, never by cutting one: the lead's pieces run on as written (each carries its
+ * own leading space or comma; the first always stays), then the tips in brackets, joined by " · ",
+ * after the gap. When even the first piece alone is too long it is cut at a word.
+ */
+export function fitHint({ lead, tips, gap = '   ' }: Hint, width: number): string {
+  const all = [...lead.map((l, i) => ({ ...l, keep: i ? l.keep : Infinity, isTip: false })), ...tips.map(t => ({ ...t, isTip: true }))]
+  const text = (on: boolean[]) => {
+    const head = all.filter((x, i) => on[i] && !x.isTip).map(x => x.text).join('')
+    const tail = all.filter((x, i) => on[i] && x.isTip).map(x => x.text)
+    return tail.length ? `${head}${gap}(${tail.join(' · ')})` : head
+  }
+  const on = all.map(() => true)
+  while (cells(text(on)) > width) {
+    let k = -1
+    all.forEach((it, i) => {
+      if (on[i] && it.keep !== Infinity && (k < 0 || it.keep <= all[k]!.keep)) k = i
+    })
+    if (k < 0) break
+    on[k] = false
+  }
+  const s = text(on)
+  return cells(s) <= width ? s : clipWords(s, width)
+}
+
 /** A line cut to `width` cells. */
 export function clipLine(line: Line, width: number): Line {
   const out: Line = []

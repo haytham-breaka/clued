@@ -21,7 +21,7 @@ import { basename, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Ran } from './notify.ts'
 import { C, clip, wrap } from './text.ts'
-import type { Line, Span, Style } from './text.ts'
+import type { Hint, Line, Span, Style } from './text.ts'
 
 export const REPO = 'haytham-breaka/clued'
 export const NEW_ISSUE = `https://github.com/${REPO}/issues/new`
@@ -530,13 +530,14 @@ export function stepField(v: View, box: Box, by: -1 | 1) {
   if (at >= 0 && at < FIELDS.length) focus(v, box, FIELDS[at]!)
 }
 
-/** The input box's hint for the field. */
-export function placeholder(v: View): string {
-  if (v.step === 'preview') return 'y or Enter opens it on GitHub for you to submit · n or Esc back to editing'
-  if (v.field === 'title') return 'Bug report: its title   (Enter next · Tab fields · Esc back to chat)'
-  if (v.field === 'description') return 'What happened, and what you expected   (Alt+Enter new line · Enter preview)'
-  if (v.field === 'images') return v.chat.length ? 'An image\'s path, then Enter; Ctrl+V pastes one; ↑↓ and Space pick one from the chat' : 'An image\'s path, then Enter; Ctrl+V or Alt+V pastes one   (Enter preview)'
-  return 'Space switches the diagnostics on or off   (Enter preview · Esc back to chat)'
+/** The input box's hint for the field, in pieces that go whole when the box is narrow (fitHint). */
+export function placeholder(v: View): Hint {
+  const h = (lead: string, more: string, ...tips: [string, number][]): Hint => ({ lead: [{ text: lead, keep: 9 }, ...(more ? [{ text: more, keep: 2 }] : [])], tips: tips.map(([text, keep]) => ({ text, keep })) })
+  if (v.step === 'preview') return { lead: [{ text: 'y or Enter opens it on GitHub for you to submit', keep: 9 }, { text: ' · n or Esc back to editing', keep: 8 }], tips: [] }
+  if (v.field === 'title') return h('Bug report: its title', '', ['Enter next', 5], ['Tab fields', 4], ['Esc back to chat', 8])
+  if (v.field === 'description') return h('What happened', ', and what you expected', ['Alt+Enter new line', 4], ['Enter preview', 6])
+  if (v.field === 'images') return v.chat.length ? { lead: [{ text: 'An image\'s path, then Enter', keep: 9 }, { text: '; Ctrl+V pastes one', keep: 3 }, { text: '; ↑↓ and Space pick one from the chat', keep: 5 }], tips: [] } : h('An image\'s path, then Enter', '; Ctrl+V or Alt+V pastes one', ['Enter preview', 6])
+  return h('Space switches the diagnostics on or off', '', ['Enter preview', 6], ['Esc back to chat', 8])
 }
 
 export const size = (b: number) => (b >= 1 << 20 ? `${(b / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`)

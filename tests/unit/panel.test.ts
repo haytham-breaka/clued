@@ -2,7 +2,7 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { keyOf } from '../../hooks/model.ts'
 import type { MessageRef } from '../../app/inbox.ts'
-import { lazyList, panelLines, workersOf } from '../../app/panel.ts'
+import { isPickedRow, lazyList, panelLines, PANEL_NARROW, tipOf, workersOf } from '../../app/panel.ts'
 import type { Agent, PanelCtx } from '../../app/panel.ts'
 import type { Turn } from '../../app/session.ts'
 import { C } from '../../app/text.ts'
@@ -234,5 +234,51 @@ describe('rows built only where they show', () => {
     const few = text(ctx(refs.slice(0, 3), { height: 60 }))
     assert.deepEqual(few.filter(l => l.includes('message number') || l.includes('→')).map(l => l.trim().replace(/ +/g, ' ').replace(/ ↩ .*/, '')),
       ['✓ message number 0', '→ The answer to 0 is 0.', '✓ message number 1', '→ The answer to 1 is 2.', '✓ message number 2', '→ The answer to 2 is 4.'])
+  })
+})
+
+describe('a narrow panel', () => {
+  const ref = (text: string, extra: Partial<MessageRef> = {}): MessageRef => ({ turn: turn(text), state: 'done', updatedAt: NOW, event: 'replied', ...extra })
+  const flat = (l: { text: string }[]) => l.map(s => s.text).join('')
+
+  test('a row cut to fit keeps its whole text for the tooltip; one that fits has none', () => {
+    const long = ref('Start a background agent to migrate the invoices table', { state: 'progress', active: true })
+    const short = ref('hi')
+    const { lines } = panelLines(ctx([long, short], { spin: '⠙' }), PANEL_NARROW)
+    const cut = lines.find(l => flat(l).includes('Start a back'))!
+    assert.match(flat(cut), /…/)
+    assert.match(flat(tipOf(cut)!), /⠙ Start a background agent to migrate the invoices table$/)
+    // The tooltip's spans keep their clicks.
+    assert.ok(tipOf(cut)!.some(s => s.text.includes('invoices') && s.action))
+    assert.equal(tipOf(lines.find(l => flat(l).includes(' hi '))!), undefined)
+    // Wide enough, nothing is cut.
+    assert.equal(panelLines(ctx([long]), 90).lines.some(l => tipOf(l)), false)
+  })
+
+  test('the times beside a row go before its words: no clock, no "ago", no "done"', () => {
+    const p = ctx([ref('How long do we keep staging logs?')], {
+      agents: [{ id: 'a', name: 'Review the payments module', type: 'reviewer', isBackground: false, for: [], startedAt: NOW - 60_000, endedAt: Date.now() - 20_000, state: 'done', steps: 3, last: '', prompt: '', log: [], tasks: [], person: 'James' }],
+    })
+    const wide = text(p, 40).join('\n')
+    const narrow = text(p, PANEL_NARROW).join('\n')
+    assert.match(wide, /Your recent messages/)
+    assert.match(wide, /How long do we keep.* ↩ 1\d Nov/)
+    assert.match(wide, /done 2\ds ago/)
+    assert.match(narrow, /Your messages/)
+    assert.match(narrow, /How long do we keep… ↩$/m)
+    assert.doesNotMatch(narrow, /done \d|Nov/)
+    // The work row's choices all show.
+    assert.match(narrow, /work  folded  edits  all/)
+    for (const l of text(p, PANEL_NARROW)) assert.ok(l.length <= PANEL_NARROW, l)
+  })
+
+  test('the picked message\'s row is known, with its scrollbar column', () => {
+    const a = ref('first message, long enough to be cut in a narrow panel')
+    const b = ref('second')
+    const { lines } = panelLines(ctx([a, b], { picked: a.turn.key }), PANEL_NARROW)
+    const picked = lines.filter(isPickedRow)
+    assert.equal(picked.length, 1)
+    assert.match(flat(picked[0]!), /›✓ first message/)
+    assert.match(flat(tipOf(picked[0]!)!), /^ ›✓ first message, long enough to be cut in a narrow panel +↩$/)
   })
 })

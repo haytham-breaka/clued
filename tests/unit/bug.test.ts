@@ -19,6 +19,7 @@ import { main } from '../../app/bug-cli.ts'
 import type { CliIo } from '../../app/bug-cli.ts'
 import { cleanBugDirs, DAY_MS } from '../../app/retention.ts'
 import type { Ran } from '../../app/notify.ts'
+import { fitHint } from '../../app/text.ts'
 import type { Line } from '../../app/text.ts'
 
 // Made at run time, so the repo's privacy hook (which reads this file) finds no email or home path in it.
@@ -408,7 +409,7 @@ describe('the /bug view', () => {
     for (const k of ['n', 'N', '\x1b']) assert.equal(bugKey(v, k, b), 'edit')
     assert.equal(bugKey(v, 'q', b), 'done')
     assert.equal(bugKey(v, '\x04', b), 'pass')
-    assert.match(placeholder(v), /^y or Enter opens it on GitHub/)
+    assert.match(fitHint(placeholder(v), 200), /^y or Enter opens it on GitHub/)
     setStep(v, b, 'preview')
     setStep(v, b, 'edit')
     assert.equal(b.text, '/tmp/x.png')
@@ -441,8 +442,8 @@ describe('the /bug view', () => {
     assert.equal(v.field, 'diagnostics')
     stepField(v, b, 1)
     assert.equal(v.field, 'diagnostics', 'nothing below')
-    for (const f of ['title', 'description', 'images'] as const) assert.ok(placeholder({ ...v, field: f }).length > 10)
-    assert.ok(placeholder({ ...v, chat: [], field: 'images' }).includes('Ctrl+V'))
+    for (const f of ['title', 'description', 'images'] as const) assert.ok(fitHint(placeholder({ ...v, field: f }), 200).length > 10)
+    assert.ok(fitHint(placeholder({ ...v, chat: [], field: 'images' }), 200).includes('Ctrl+V'))
   })
 
   test('picking the chat\'s images', () => {
