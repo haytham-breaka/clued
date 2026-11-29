@@ -1,0 +1,57 @@
+import { describe, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { FLAT_GUIDE } from '../../hooks/model.ts'
+import { REPLY_GUIDE } from '../../app/inbox.ts'
+import { APP_LINES, appGuide, busyNote, DIAGRAM_LINE } from '../../app/guide.ts'
+import { skillInstalled } from '../../app/diagram-skill.ts'
+
+describe('the guide clued appends to the system prompt', () => {
+  test('the tag, the reply parts and the app lines, in that order; the diagram line only with the skill', () => {
+    assert.equal(appGuide(false), `${FLAT_GUIDE} ${REPLY_GUIDE} ${APP_LINES}`)
+    assert.equal(appGuide(true), `${FLAT_GUIDE} ${REPLY_GUIDE} ${APP_LINES} ${DIAGRAM_LINE}`)
+    assert.doesNotMatch(appGuide(false), /diagram-design/)
+    assert.match(appGuide(true), /diagram-design skill, skipping its plan pause.*scripts\/export_png\.py.*diagram-design-venv\/bin\/python if present, else python3/)
+  })
+
+  test('it stays short: under 4,400 characters with the skill line, under 4,100 without', () => {
+    assert.ok(appGuide(true).length <= 4400, `${appGuide(true).length} chars`)
+    assert.ok(appGuide(false).length <= 4100, `${appGuide(false).length} chars`)
+  })
+
+  // Every rule the eval measures, so a later trim can't drop one unnoticed.
+  const rules: [string, RegExp][] = [
+    ['the tag line, last', /End every reply with exactly one line, last/],
+    ['statuses', /"claude" when you still owe work on it, "me" when it waits on the user/],
+    ['a 👍 as a go-ahead', /answer with a 👍 reaction/],
+    ['reply parts', /<<reply T43>> or <<reply T43,T44>>/],
+    ['ask at the end of the part, as a question', /at the end of\s+the part it belongs to, as a question/],
+    ['AskUserQuestion', /AskUserQuestion tool/],
+    ['numbered questions', /T90\.1, T90\.2/],
+    ['"about" links', /add "about":"<its id>" to its tag entry/],
+    ['write an answer when it is ready, mid-turn', /Write each answer as soon as it is ready, as its own part, even between tool calls/],
+    ['the last tag lists every topic', /your last tag still lists every topic/],
+    ['a message sent mid-turn gets its own part', /A message sent while you\s+work reaches you at your next step: answer it in its own part/],
+    ['a tag is not an answer', /Listing it in a tag is not an answer/],
+    ['topics still on Claude', /The note lists topics still "on Claude"/],
+    ['done only when finished, with a closing reply', /A request is "claude" while you still owe work on it.*reply to its id \("Done: \.\.\." in a line\) and mark it "done"/],
+    ['long waits in the background', /Run anything that takes over about a minute .* in the background \(Bash\s+run_in_background, or an agent\)/],
+    ['a background turn names its message', /When background work\s+ends, start each part about it with <<reply Tn>>.*if it brings nothing new, write nothing/],
+    ['reactions', /"✅" a small request done.*"👍" noted.*"👀" seen, on it.*"🎉" good news.*none for praise alone/],
+    ['images', /write a PNG \(solid background, strong contrast.*!\[what it is\]\(\/absolute\/path\.png\) on its own line/],
+    ['mermaid', /```mermaid block is drawn as a diagram/],
+    ['pictures unasked', /Use one unasked when\s+a picture explains better than text/],
+    ['diffs', /```diff block with a unified diff/],
+  ]
+  for (const [name, re] of rules) test(`keeps: ${name}`, () => assert.match(appGuide(false), re))
+
+  test('the note line on a message sent while Claude works', () => {
+    assert.equal(busyNote(['T1', 'T3'], { topicId: 'T4' }), 'Sent while you were working on T1, T3: answer it in its own part (<<reply T4>>) as soon as you have the answer, then go on with that work.')
+  })
+
+  test('the skill counts as installed when /setup\'s copy is in ~/.claude/skills', () => {
+    const seen: string[] = []
+    assert.equal(skillInstalled(p => (seen.push(p), true), '/tmp/h'), true)
+    assert.deepEqual(seen, ['/tmp/h/.claude/skills/diagram-design'])
+    assert.equal(skillInstalled(() => false, '/tmp/h'), false)
+  })
+})

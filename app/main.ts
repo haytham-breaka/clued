@@ -20,7 +20,6 @@ import {
   chainNote,
   emptyBoard,
   flatBrief,
-  FLAT_GUIDE,
   firstLine,
   keyOf,
   parseTag,
@@ -40,7 +39,7 @@ import type { RequestInfo } from './chat.ts'
 import { cancelText, jobMark, jobName, jobsFromTurns, newJobs, onCall, onExit, onFire, onResult, shownJobs, stateLabel, tick } from './scheduled.ts'
 import { canRerun, newShells, onShellCall, onShellLevel, onShellResult, onShellsExit, onShellTask, readOutput, rerunText, shellName, shellsFromTurns, shellState, shownShells, stopText } from './shells.ts'
 import type { Job } from './scheduled.ts'
-import { assignParts, deletedPrompt, hasMarks, inbox, lostRepliesPrompt, matches, partId, partPrints, questionsOf, readByTime, REPLY_GUIDE, stripMarks } from './inbox.ts'
+import { assignParts, deletedPrompt, hasMarks, inbox, lostRepliesPrompt, matches, partId, partPrints, questionsOf, readByTime, stripMarks } from './inbox.ts'
 import type { Inbox, PartRef } from './inbox.ts'
 import { Claude } from './claude.ts'
 import { choice, currentAt, effortLabel, move, newPicker, parseModels, pickerLines, shiftEffort } from './models.ts'
@@ -51,6 +50,8 @@ import { cleanBugDirs, cleanImages, limits, trimLogFile } from './retention.ts'
 import { attachable, blocker, BUG_DIR, bugKey, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, focus as bugFocus, gitEmail, IMAGES_WARN, loadPatterns, newView as newBugView, openIssue, osName, placeholder as bugPlaceholder, reportOf, runCmd, setStep as setBugStep, setupSaid, stepField, toggleChat, viewLines as bugLines } from './bug.ts'
 import type { Patterns, View as BugView } from './bug.ts'
 import { onPath } from './diagrams.ts'
+import { skillInstalled } from './diagram-skill.ts'
+import { appGuide, busyNote } from './guide.ts'
 import { Btw } from './btw.ts'
 import { bestOf, boardSize, GAME_NAME, gameBanner, gameLines, keyDir, newGame, pauseFor, resize, steer, step, TICK_MS, togglePause } from './game.ts'
 import type { Game } from './game.ts'
@@ -102,33 +103,6 @@ for (let i = 0; i < argv.length; i++) {
     } else wantPicker = true
   } else passArgs.push(a)
 }
-
-const APP_GUIDE = [
-  FLAT_GUIDE,
-  REPLY_GUIDE,
-  'The user reads your replies in the clued app as chat bubbles; your tool calls are folded into one line, so',
-  'keep narration between tool calls short and put what matters in the final reply.',
-  'Never wait on anything long in the foreground (CI runs, merges, polling loops, long test suites, anything over about',
-  'a minute): run it in the background (Bash with run_in_background, or an agent) and reply to the user meanwhile, as',
-  'their messages can only be answered between tool calls, so a 10-minute foreground wait leaves them unanswered for 10 minutes.',
-  'In a turn a background notification started (an agent or command ended), start every part with <<reply Tn>> for the',
-  'message that work was for; if it brings nothing new for the user, write no text at all.',
-  'To react to the user\'s latest message, add "react" to your tag. The user likes reactions: use one whenever it fits.',
-  '"✅" a small request you finished with nothing more to say: the reaction is the whole reply, no "Done" text;',
-  '"👍" noted: an FYI, a decision, or a go-ahead you act on; "👀" seen, on it: a message sent while you were busy;',
-  '"🎉" good news. A reaction may also come with a reply when the reply adds something. None on praise alone.',
-  'To show an image, chart or diagram, write a PNG and put ![what it is](/absolute/path.png) on its own line: the app',
-  'draws it (render charts to PNG, e.g. with matplotlib if available); a ```mermaid block is drawn as a diagram.',
-  'When the diagram-design skill is available, use it for explanatory and architecture diagrams (this is a standing',
-  'instruction: draw without its plan pause, and do export): write the HTML in a temp folder, export a PNG with its',
-  'scripts/export_png.py (run its scripts with ~/.local/share/diagram-design-venv/bin/python when that exists, else',
-  'python3), and show the PNG with ![…](/absolute/path.png). Mermaid blocks stay fine for quick flows.',
-  'Use them on your own, unasked, when a picture explains better than text: a flow, an architecture, a comparison, a',
-  'chart of numbers; keep plain text for the rest. Give a picture you make a solid background and strong contrast (dark',
-  'text and lines on light, or light on dark; never light lines on a clear background): it is also opened in image viewers.',
-  'To show a code change in a reply, write a ```diff block with a unified diff, including the --- a/path and +++ b/path',
-  'headers, so the app can draw it.',
-].join(' ')
 
 // ---- State -----------------------------------------------------------------------
 
@@ -1576,7 +1550,7 @@ function start(resume?: string) {
   // The model and effort /model chose for this session: Claude Code starts with them again (a /reload).
   if (resume && S.kept.model) setFlag('--model', S.kept.model)
   if (resume && S.kept.effort) setFlag('--effort', S.kept.effort)
-  const claude: Claude = new Claude({ args: [...(resume ? ['--resume', resume] : []), ...passArgs, ...local.dirArgs(resume, S.kept)], cwd, appendSystemPrompt: APP_GUIDE }, e => {
+  const claude: Claude = new Claude({ args: [...(resume ? ['--resume', resume] : []), ...passArgs, ...local.dirArgs(resume, S.kept)], cwd, appendSystemPrompt: appGuide(skillInstalled(existsSync, homedir())) }, e => {
     if (S.claude === claude) onEvent(e)
   })
   S.claude = claude
@@ -2215,7 +2189,7 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
     // take in as part of the work and leave unanswered.
     const busyOn = S.turns.filter(x => !x.isDone && !x.reaction && x.topicId).map(x => x.topicId!)
     if (busyOn.length)
-      hidden = `${hidden}\nSent while you were working on ${busyOn.join(', ')}: answer it in its own part (<<reply ${raised.topicId}>>) as soon as you have the answer, then go on with that work.`
+      hidden = `${hidden}\n${busyNote(busyOn, raised)}`
     // A reply to a message Claude no longer holds word for word: its request's chain comes along.
     const chain = reply?.quotes.length === 1 ? chainFor(reply.quotes[0]!) : ''
     if (chain) hidden = `${hidden}\n${chain}`

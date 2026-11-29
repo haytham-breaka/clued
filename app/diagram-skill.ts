@@ -52,6 +52,9 @@ export function paths(home: string): SkillPaths {
   return { home, dest: join(home, '.claude', 'skills', 'diagram-design'), profiles: join(home, '.diagram-design', 'profiles'), venv, venvPython: join(venv, 'bin', 'python') }
 }
 
+/** Whether /setup's copy of the skill is there: the guide then tells Claude to use it (app/guide.ts). */
+export const skillInstalled = (exists: (p: string) => boolean, home: string) => exists(paths(home).dest)
+
 /** A path with the home folder as ~, for the short status lines. */
 const tilde = (p: string, home: string) => (p === home || p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p)
 
@@ -112,7 +115,7 @@ export async function skillStatus(io: SetupIo): Promise<Status> {
   const home = io.env.HOME
   if (!home) return { ...base, state: 'error', text: 'HOME is not set' }
   const p = paths(home)
-  if (!io.exists(p.dest)) return { ...base, state: 'missing', text: 'Explanatory and architecture diagrams, drawn by Claude with the diagram-design skill: not installed, so Mermaid only' }
+  if (!skillInstalled(f => io.exists(f), home)) return { ...base, state: 'missing', text: 'Explanatory and architecture diagrams, drawn by Claude with the diagram-design skill: not installed, so Mermaid only' }
   if (!io.exists(join(p.dest, 'SKILL.md'))) return { ...base, state: 'error', text: `${tilde(p.dest, home)} is there but has no SKILL.md: move it away, then install` }
   const ex = await exporter(io, p)
   if ('why' in ex) return { ...base, state: 'missing', text: `diagram-design is in ~/.claude/skills, but its PNG export can't run: ${ex.why}` }

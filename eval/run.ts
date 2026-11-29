@@ -16,14 +16,16 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-// Frozen copies of hooks/model.ts and app/inbox.ts, and APP_GUIDE from app/main.ts (see frozen/SOURCES.txt).
+// Frozen copies of hooks/model.ts, app/inbox.ts and app/guide.ts (see frozen/SOURCES.txt).
 import { chainNote, emptyBoard, flatBrief, FLAT_GUIDE, keyOf, parseTag, raiseTopic, settleTurn, stripTag } from './frozen/model.ts'
 import { hasMarks, lostRepliesPrompt, preview, questionsOf, REPLY_GUIDE, splitAnswer, stripMarks } from './frozen/inbox.ts'
-import { APP_GUIDE, busyNote } from './frozen/guide.ts'
+import { appGuide, busyNote } from './frozen/guide.ts'
 import type { Board } from '../types/index.d.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
+/** The guide as the app sends it with the diagram-design skill installed (the larger guide, and the owner's set-up). */
+const APP_GUIDE = appGuide(true)
 const FROZEN = Object.fromEntries(['model.ts', 'inbox.ts', 'guide.ts'].map(f => [f, sha(readFileSync(join(HERE, 'frozen', f), 'utf8'))]))
 
 // ---- Options -----------------------------------------------------------------------

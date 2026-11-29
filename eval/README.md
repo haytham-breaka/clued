@@ -19,15 +19,14 @@ Runs the same conversations through Claude Code two ways and compares cost, cont
 
 - `model.ts` is a copy of `hooks/model.ts`.
 - `inbox.ts` is a copy of `app/inbox.ts`.
-- `guide.ts` holds `APP_GUIDE` (`FLAT_GUIDE`, `REPLY_GUIDE` and every other line of `app/main.ts`'s `APP_GUIDE` block), and `busyNote()`, the note line for a message sent while Claude works. `freeze.sh` writes it; don't edit it by hand.
+- `guide.ts` is a copy of `app/guide.ts`: `appGuide()`, the guide `main.ts` appends (`FLAT_GUIDE`, `REPLY_GUIDE`, the app's own lines, and the diagram-design line when that skill is installed), and `busyNote()`, the note line for a message sent while Claude works. Arm A sends `appGuide(true)`, the guide with the skill line: the larger one, and what the owner's set-up gets.
 
-`main.ts` itself can't be imported, because importing it starts the TUI.
+`main.ts` itself can't be imported, because importing it starts the TUI; that is why the guide lives in `guide.ts`.
 
 Take a snapshot with `eval/freeze.sh`, which:
 
-- copies the two files and fixes their import paths;
-- copies `main.ts`'s whole `const APP_GUIDE = [` … `].join(' ')` block to `main-app-guide.txt` and writes `guide.ts` from it, however many lines it has. It refuses when the block holds anything but `FLAT_GUIDE`, `REPLY_GUIDE` and plain string lines, or when the busy note line is missing, since `guide.ts` couldn't rebuild those;
-- checks that `guide.ts` then holds exactly `main.ts`'s block and note line;
+- checks that `main.ts` still passes `appGuide()` as the system prompt and adds `busyNote()` to a message sent mid-turn, and that `guide.ts` imports only the two guides;
+- copies the three files and fixes their import paths;
 - refuses if a source changed in the last 60 seconds;
 - writes the time and hashes to `frozen/SOURCES.txt`.
 

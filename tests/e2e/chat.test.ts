@@ -26,7 +26,10 @@ describe('chat', () => {
       assert.deepEqual(start.args.slice(0, 5), ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json'])
       assert.ok(start.args.includes('--append-system-prompt'))
       // The guide tells Claude to keep long waits off the turn, so the user's messages get answered meanwhile.
-      assert.match(start.args[start.args.indexOf('--append-system-prompt') + 1]!, /Never wait on anything long in the foreground \(CI runs, merges, polling loops.*run it in the background \(Bash with run_in_background, or an agent\)/)
+      const guide = start.args[start.args.indexOf('--append-system-prompt') + 1]!
+      assert.match(guide, /Run anything that takes over about a minute \(CI, merges, polling, long tests\) in the background \(Bash run_in_background, or an agent\) and keep answering/)
+      // The test HOME has no diagram-design skill, so the guide leaves its line out.
+      assert.doesNotMatch(guide, /diagram-design/)
       // The app keeps its state for the session, and logs what it sent.
       await app.waitFor(() => app.read('home/.clued/sessions/s1.json').includes('"T1"'))
       assert.match(app.read('home/.clued/sent.log'), /sent \{"session":"s1","topic":"T1","text":"hello there"/)
@@ -378,7 +381,7 @@ describe('chat', () => {
       assert.match(notes[1]!, /Sent while you were working on T1: answer it in its own part \(<<reply T2>>\)/)
       // And the system prompt says why.
       const start = app.claudeLog()[0].args as string[]
-      assert.match(start[start.indexOf('--append-system-prompt') + 1]!, /A message the user sends while you work reaches you at your next step/)
+      assert.match(start[start.indexOf('--append-system-prompt') + 1]!, /A message sent while you work reaches you at your next step: answer it in its own part/)
       // Both messages are answered.
       assert.match(s, /✓ and another thing/)
       assert.match(s, /✓ hold on/)
