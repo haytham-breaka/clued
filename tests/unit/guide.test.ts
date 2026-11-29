@@ -13,9 +13,9 @@ describe('the guide clued appends to the system prompt', () => {
     assert.match(appGuide(true), /diagram-design skill, skipping its plan pause.*scripts\/export_png\.py.*diagram-design-venv\/bin\/python if present, else python3/)
   })
 
-  test('it stays short: under 4,450 characters with the skill line, under 4,150 without', () => {
-    assert.ok(appGuide(true).length <= 4450, `${appGuide(true).length} chars`)
-    assert.ok(appGuide(false).length <= 4150, `${appGuide(false).length} chars`)
+  test('it stays short: under 4,500 characters with the skill line, under 4,200 without', () => {
+    assert.ok(appGuide(true).length <= 4500, `${appGuide(true).length} chars`)
+    assert.ok(appGuide(false).length <= 4200, `${appGuide(false).length} chars`)
   })
 
   // Every rule the eval measures, so a later trim can't drop one unnoticed.
@@ -33,7 +33,9 @@ describe('the guide clued appends to the system prompt', () => {
     ['write an answer when it is ready, mid-turn', /Write each answer as soon as it is ready, as its own part, even between tool calls/],
     ['the last tag lists every topic', /your last tag still lists every topic/],
     ['a message sent mid-turn gets its own part', /A message sent while you\s+work reaches you at your next step: answer it in its own part/],
-    ['a tag is not an answer', /Listing it in a tag is not an answer/],
+    // Kept word for word too: #107 cut the clause after the colon, and Claude then tagged "the third thing I sent you"
+    // same_as the earlier question with no part of its own more often (eval/RESULTS.md, 2026-11-30).
+    ['a tag is not an answer: a message with no part of its own shows as unanswered', /Listing it in a tag is not an answer: a\s+message with no part of its own shows as unanswered\./],
     ['topics still on Claude', /The note lists topics still "on Claude"/],
     ['done only when finished, with a closing reply', /A request is "claude" while you still owe work on it.*reply to its id \("Done: \.\.\." in a line\) and mark it "done"/],
     ['long waits in the background', /Run anything that takes over about a minute .* in the background \(Bash\s+run_in_background, or an agent\)/],

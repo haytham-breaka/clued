@@ -1,6 +1,6 @@
-Frozen 2026-11-30T00:16:13+04:00. sha256 and mtime of the originals at that moment:
-8852edcfcdc7da12a8165c0e27845ee46475158dc26651c2f8f83a2b295390ac  00:10:18  hooks/model.ts
-7f6c292c0e1bb760eded5dd7ec6cf6e0f2cb3de2bd50f3df7d2dd769146398cb  00:15:03  app/inbox.ts
-7e11b9f025eea1e7b6844c97fc794ca4732abd8ca2376ea9a05d6a61edc7a8a2  00:10:18  app/guide.ts
-647694b4798ff9e91d0fa28bd7dda64e467ef217d88a3a2eefc851250807b46f  00:15:03  app/main.ts
+Frozen 2026-11-30T01:47:00+04:00. sha256 and mtime of the originals at that moment:
+8852edcfcdc7da12a8165c0e27845ee46475158dc26651c2f8f83a2b295390ac  01:45:35  hooks/model.ts
+50199685869f446bfb0f1d63bcc713aa0c3785dd9ad6daaea867bf04da31f4ff  01:45:50  app/inbox.ts
+7e11b9f025eea1e7b6844c97fc794ca4732abd8ca2376ea9a05d6a61edc7a8a2  01:45:35  app/guide.ts
+0701b67269fafbdfc69184239f89e010d0255efe81f27e4a3a5905694539f2e5  01:45:35  app/main.ts
 model.ts, inbox.ts and guide.ts here are those files with import paths changed.
