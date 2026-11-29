@@ -20,8 +20,8 @@ const WEEK = 7 * DAY_MS
 
 describe('limits', () => {
   test('7 days and 5 MB of sent.log, images for 30 days, unless the environment says otherwise', () => {
-    assert.deepEqual(limits({}), { logMs: WEEK, logBytes: 5 * 1024 * 1024, imageMs: 30 * DAY_MS })
-    assert.deepEqual(limits({ CLUED_LOG_DAYS: '2', CLUED_LOG_MB: '0.5', CLUED_IMAGE_DAYS: '90' }), { logMs: 2 * DAY_MS, logBytes: 512 * 1024, imageMs: 90 * DAY_MS })
+    assert.deepEqual(limits({}), { logMs: WEEK, logBytes: 5 * 1024 * 1024, imageMs: 30 * DAY_MS, bugMs: WEEK })
+    assert.deepEqual(limits({ CLUED_LOG_DAYS: '2', CLUED_LOG_MB: '0.5', CLUED_IMAGE_DAYS: '90' }), { logMs: 2 * DAY_MS, logBytes: 512 * 1024, imageMs: 90 * DAY_MS, bugMs: WEEK })
   })
 
   test('0 turns a limit off; a value that is no number from 0 up keeps the default', () => {

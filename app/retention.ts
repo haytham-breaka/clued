@@ -1,17 +1,18 @@
 // What clued keeps in ~/.clued only for a while. sent.log, a log for debugging that nothing in the app
 // reads back, keeps its last 7 days and at most 5 MB. A pasted image goes once it is 30 days old and
 // no session's kept state names it any more: an image a message was sent with stays, so a click on
-// its [image N] still opens it.
+// its [image N] still opens it. The folders /bug copies a report's images to (~/.clued/bug/<time>/,
+// to drag into the issue on GitHub) go after 7 days.
 //
 // CLUED_LOG_DAYS, CLUED_LOG_MB and CLUED_IMAGE_DAYS change these limits; 0 turns a limit off.
 
-import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename } from 'node:path'
 
 export const DAY_MS = 86_400_000
 const MB = 1024 * 1024
 
-export type Limits = { logMs: number; logBytes: number; imageMs: number }
+export type Limits = { logMs: number; logBytes: number; imageMs: number; bugMs: number }
 
 /** A limit from the environment: a number from 0 up (0 is no limit: Infinity), else `fallback`. */
 export function envLimit(value: string | undefined, fallback: number): number {
@@ -21,11 +22,12 @@ export function envLimit(value: string | undefined, fallback: number): number {
   return n === 0 ? Infinity : n
 }
 
-/** The limits: 7 days and 5 MB of sent.log, unsent pasted images for 30 days. */
+/** The limits: 7 days and 5 MB of sent.log, unsent pasted images for 30 days, /bug's image folders for 7 days. */
 export const limits = (env: Record<string, string | undefined> = process.env): Limits => ({
   logMs: envLimit(env.CLUED_LOG_DAYS, 7) * DAY_MS,
   logBytes: envLimit(env.CLUED_LOG_MB, 5) * MB,
   imageMs: envLimit(env.CLUED_IMAGE_DAYS, 30) * DAY_MS,
+  bugMs: 7 * DAY_MS,
 })
 
 /**
@@ -157,6 +159,30 @@ export function cleanImages(dir: string, sessions: string, maxMs: number, now = 
     if (named.has(n)) continue
     try {
       unlinkSync(`${dir}/${n}`)
+      gone.push(n)
+    } catch {}
+  }
+  return gone
+}
+
+/** A folder /bug made: its name is the time it was made (2026-11-29T10-20-30). */
+const BUG_FOLDER = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d$/
+
+/** Deletes /bug's image folders in `dir` older than `maxMs`, with what is in them. Returns their names. */
+export function cleanBugDirs(dir: string, maxMs: number, now = Date.now()): string[] {
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return []
+  }
+  const gone: string[] = []
+  for (const n of names) {
+    if (!BUG_FOLDER.test(n)) continue
+    try {
+      const st = statSync(`${dir}/${n}`)
+      if (!st.isDirectory() || now - st.mtimeMs <= maxMs) continue
+      rmSync(`${dir}/${n}`, { recursive: true, force: true })
       gone.push(n)
     } catch {}
   }

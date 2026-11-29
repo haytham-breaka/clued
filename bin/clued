@@ -3,6 +3,7 @@
 #   clued                 new session          clued -c           continue the last one
 #   clued --resume [id]   pick or open one     any other flag     passed to claude
 #   clued setup           install the optional extras (y/N for each)   clued setup --check  only their status
+#   clued bug [text]      report a bug: a preview, then GitHub's new-issue page opens for you to submit
 # /reload inside the app restarts it on the same session (the app exits 75; this loop starts it again).
 # The older tmux layout (Claude Code's own screen with a threads panel beside it): clued-classic
 # Runs on macOS's own bash 3.2 too: there an empty array expanded under set -u is an "unbound
@@ -18,6 +19,10 @@ here="$(cd "$(dirname "$self")/.." && pwd)"
 if [ "${1:-}" = setup ]; then
   shift
   exec node --no-warnings "$here/app/setup-cli.ts" "$@"
+fi
+if [ "${1:-}" = bug ]; then
+  shift
+  exec node --no-warnings "$here/app/bug-cli.ts" "$@"
 fi
 args=("$@")
 while true; do

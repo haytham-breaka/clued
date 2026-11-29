@@ -37,6 +37,8 @@ export const ABOUT: Record<string, { args?: string; about: string }> = {
   btw: { args: '<question>', about: 'a quick side question: it sees the conversation but stays out of it' },
   notify: { args: 'on|always|off|test|status|uninstall', about: 'a notification with a sound each time Claude waits on you' },
   setup: { about: 'the optional extras: the diagram tool, the font for Arabic in Windows Terminal, the notification click; each installed after a yes' },
+  bug: { args: '[what happened]', about: 'report a bug in clued: a preview, then GitHub\'s new-issue page opens filled in, for you to check and submit' },
+  report: { args: '[what happened]', about: 'the same as /bug' },
   hold: { args: '<seconds>', about: 'time to edit or delete a message before it goes' },
   queue: { args: 'on|off', about: 'hold messages sent while Claude works until its turn ends' },
   results: { about: 'hide Claude\'s steps and keep its results' },

@@ -28,6 +28,8 @@ On a question card, a number picks an option and Enter sends it. Esc dismisses t
 
 In `/setup`, ↑↓ (or a number) picks an extra, Enter shows what installing it does, `y` installs it and `n` or Esc doesn't; Esc or `← back` goes back to the chat.
 
+In `/bug`, the input box edits the field picked in the view: Tab and Shift+Tab (or ↑↓ past a field's text) go between Title, Description, Images and Diagnostics. Enter goes from the title to the description, and from the description opens the preview; Alt+Enter is a new line in the description. Ctrl+V or Alt+V (or a dropped file) attaches an image, as `[image N]` where you type. In Images, Enter adds the image whose path you typed, ↑↓ and Space pick one pasted in the chat, Backspace drops the last one. In Diagnostics, Space switches them on or off. In the preview, `y` or Enter opens the issue on GitHub and `n` or Esc goes back to editing; Esc or `← back` from the form goes back to the chat, the draft kept for the next `/bug`.
+
 In the game (Ctrl+G), the arrows or WASD steer, Space pauses and plays on (or starts a new run after one ends), and Enter starts a new run too. Every other key goes to the game and does nothing, so nothing reaches the input box; Esc, Ctrl+G or `← back` goes back to the chat. Ctrl+C still interrupts Claude.
 
 On the `/model` card, ↑/↓ (or a number) picks a model, ←/→ changes the effort, and Enter or a click switches. Esc cancels.

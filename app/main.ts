@@ -13,7 +13,7 @@ import './migrate.ts'
 import { randomUUID } from 'node:crypto'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, release, userInfo } from 'node:os'
 import { dirname } from 'node:path'
 import {
   CHAIN_FAR,
@@ -46,13 +46,16 @@ import { choice, currentAt, effortLabel, move, newPicker, parseModels, pickerLin
 import type { Model, Picker } from './models.ts'
 import { imageSpans, openerFor } from './images.ts'
 import { InlineImages } from './inline-images.ts'
-import { cleanImages, limits, trimLogFile } from './retention.ts'
+import { cleanBugDirs, cleanImages, limits, trimLogFile } from './retention.ts'
+import { attachable, blocker, BUG_DIR, bugKey, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, focus as bugFocus, gitEmail, IMAGES_WARN, loadPatterns, newView as newBugView, openIssue, osName, placeholder as bugPlaceholder, reportOf, runCmd, setStep as setBugStep, setupSaid, stepField, toggleChat, viewLines as bugLines } from './bug.ts'
+import type { Patterns, View as BugView } from './bug.ts'
+import { onPath } from './diagrams.ts'
 import { Btw } from './btw.ts'
 import { bestOf, boardSize, GAME_NAME, gameBanner, gameLines, keyDir, newGame, pauseFor, resize, steer, step, TICK_MS, togglePause } from './game.ts'
 import type { Game } from './game.ts'
 import { ACTIVE_MS, failureNote, focusUri, linuxCommands, macCommand, NOTIFY_MODES, oscNotification, removeClickHandler, setupClickHandler, shouldNotify, tabId, tabTag, targetOf, toastFailure, toastScript, Waits } from './notify.ts'
 import type { HandlerIo, Notify, Ran, Setup } from './notify.ts'
-import { faceHasCascadia, inWt, moveAt, NAMES as EXTRA_NAMES, plan as setupPlan, statuses as setupStatuses, systemIo, viewLines, wtFace } from './setup.ts'
+import { exec as execRan, faceHasCascadia, inWt, moveAt, NAMES as EXTRA_NAMES, plan as setupPlan, statuses as setupStatuses, systemIo, viewLines, wtFace } from './setup.ts'
 import type { NotifyHooks, SetupIo, View as SetupView } from './setup.ts'
 import { cluedVersion, Local, LOCAL_COMMANDS } from './local.ts'
 import type { Card, Ctx as LocalCtx } from './local.ts'
@@ -263,10 +266,12 @@ const S = {
   isGameOpen: false,
   /** /setup's view, open in the chat's place. */
   setupView: null as SetupView | null,
+  /** /bug's view, open in the chat's place. */
+  bugView: null as BugView | null,
 }
 
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-const OUR_COMMANDS = ['clear', 'resume', 'model', 'reload', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'hold', 'queue', 'demo', 'btw']
+const OUR_COMMANDS = ['clear', 'resume', 'model', 'reload', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'bug', 'report', 'hold', 'queue', 'demo', 'btw']
 /** /btw side questions: their own Claude Code each, their answers asides in the chat. */
 const btw = new Btw(() => draw())
 /** clued's own /help, /status, /plan, /diff, /copy and /export (headless Claude Code refuses them): cards in the chat. */
@@ -685,9 +690,9 @@ function openFor(): string[] {
 /** The agent an event of an agent's own belongs to: by its Agent call, or the SendMessage that continued it. */
 const agentOf = (parent: string) => S.agents.get(parent) ?? [...S.agents.values()].find(a => a.tasks.some(t => t.toolId === parent))
 
-/** Back to the main chat from an agent's, a request's, the game's or /setup's view. */
+/** Back to the main chat from an agent's, a request's, the game's, /setup's or /bug's view. */
 function closeAgent() {
-  if (!S.agentView && !S.requestView && !S.jobView && !S.isGameOpen && !S.setupView) return
+  if (!S.agentView && !S.requestView && !S.jobView && !S.isGameOpen && !S.setupView && !S.bugView) return
   leaveGame()
   S.agentView = ''
   S.requestView = ''
@@ -703,8 +708,9 @@ let game: Game | null = null
 
 /** Opens the game in the chat's place, as a view: ← back or Esc closes it. */
 function openGame() {
-  if (!S.agentView && !S.requestView && !S.jobView && !S.setupView) S.mainScroll = S.chatScroll
+  if (!S.agentView && !S.requestView && !S.jobView && !S.setupView && !S.bugView) S.mainScroll = S.chatScroll
   S.setupView = null
+  closeBug()
   S.agentView = ''
   S.requestView = ''
   S.jobView = ''
@@ -712,10 +718,11 @@ function openGame() {
   draw()
 }
 
-/** The game's view closes (and /setup's, which no other view stays open with): a run being played pauses, to play on when it opens again. */
+/** The game's view closes (and /setup's and /bug's, which no other view stays open with): a run being played pauses, to play on when it opens again. */
 function leaveGame() {
-  if (S.setupView) S.chatScroll = S.mainScroll
+  if (S.setupView || S.bugView) S.chatScroll = S.mainScroll
   S.setupView = null
+  closeBug()
   if (!S.isGameOpen) return
   S.isGameOpen = false
   if (game) pauseFor(game, '')
@@ -870,6 +877,153 @@ function setupKey(k: string): boolean {
   else if (k === '\x1b[B') moveAt(v, 1)
   else if (/^[1-9]$/.test(k)) void pickExtra(v, Math.min(Number(k), v.rows?.length ?? 1) - 1)
   else if (k === '\r') void pickExtra(v, v.at)
+  draw()
+  return true
+}
+
+// ---- /bug: a bug report, opened on GitHub for you to submit (bug.ts) ------------------------
+
+/** A report closed with Esc, kept to go on with at the next /bug. */
+let bugDraft: BugView | null = null
+/** The input box as it was before /bug took it over: it comes back when the view closes. */
+let bugStash: { text: string; cursor: number; images: typeof S.images; replyTo: typeof S.replyTo } | null = null
+let bugPats: Patterns | undefined
+/** Flagged wherever they show: your git email and your home folder. */
+let bugLiterals: string[] = [homedir()]
+const bugFlags = (text: string) => findPrivate(text, (bugPats ??= loadPatterns()), bugLiterals)
+
+/** The images pasted in this chat, to attach (each message's, oldest first). */
+function chatImages(): BugView['chat'] {
+  const seen = new Set<string>()
+  const out: BugView['chat'] = []
+  for (const t of S.turns)
+    (S.kept.images?.[t.key] ?? []).forEach((path, i) => {
+      if (seen.has(path) || !existsSync(path)) return
+      seen.add(path)
+      out.push({ path, about: `image ${i + 1} of “${preview(t.text.replace(/\[image \d+\]\s*/g, ''), 40)}”` })
+    })
+  return out
+}
+
+/** The diagnostics: what the app knows, the rest asked of the system; /setup's statuses if they come within 5 s. */
+async function bugDiagnostics() {
+  const io = { env: process.env, platform: process.platform, release: release(), isWsl: IS_WSL, exec: execRan, read: (p: string) => { try { return readFileSync(p, 'utf8') } catch { return undefined } } }
+  const late = new Promise<undefined>(r => setTimeout(r, 5000))
+  const [commit, os, claude, setup] = await Promise.all([commitOf(io), osName(io), local.facts.version || claudeVersion(io), Promise.race([setupStatuses(systemIo(process.env, IS_WSL), setupOpts()).catch(() => undefined), late])])
+  return diagnostics({ version: cluedVersion(), commit, os, isWsl: IS_WSL, env: process.env, images: inlineImages.protocol, node: process.version, claude, model: S.model, cols: width(), rows: height(), ...(setup ? { setup: setupSaid(setup) } : {}) }, { home: homedir(), user: userInfo().username }, (bugPats ??= loadPatterns()))
+}
+
+/** Opens /bug in the chat's place: its fields are edited in the input box; ← back or Esc closes it, the draft kept. */
+function openBug(arg: string) {
+  leaveGame()
+  if (!S.agentView && !S.requestView && !S.jobView) S.mainScroll = S.chatScroll
+  S.agentView = ''
+  S.requestView = ''
+  S.jobView = ''
+  S.chatScroll = 0
+  const v = !arg && bugDraft ? bugDraft : newBugView(arg)
+  bugDraft = null
+  v.chat = chatImages()
+  v.chatAt = Math.min(v.chatAt, Math.max(0, v.chat.length - 1))
+  bugStash = { text: S.text, cursor: S.cursor, images: S.images, replyTo: S.replyTo }
+  S.images = []
+  S.replyTo = null
+  S.text = v.field === 'diagnostics' ? '' : v.text[v.field]
+  S.cursor = S.text.length
+  S.bugView = v
+  if (!v.diag) void bugDiagnostics().then(d => ((v.diag = d), draw()))
+  void gitEmail({ exec: execRan }).then(e => (bugLiterals = [homedir(), ...(e ? [e] : [])]))
+  draw()
+}
+
+/** /bug's view closes: what was typed stays in the draft (unless it was sent), and the input box is as it was. */
+function closeBug(keep = true) {
+  const v = S.bugView
+  if (!v) return
+  bugFocus(v, S, v.field)
+  bugDraft = keep ? v : null
+  S.bugView = null
+  const b = bugStash
+  bugStash = null
+  S.text = b?.text ?? ''
+  S.cursor = b?.cursor ?? 0
+  S.images = b?.images ?? []
+  S.replyTo = b?.replyTo ?? null
+}
+
+/** y on the preview: GitHub's new-issue page opens, filled in (nothing is posted from here); the images in a folder to drag from. */
+async function sendBug() {
+  const v = S.bugView!
+  const why = blocker(v, S, bugFlags)
+  if (why) return toast(why)
+  const r = reportOf(v, S)
+  const images = v.images.slice()
+  closeAgent()
+  bugDraft = null
+  toast('Opening GitHub…')
+  logSend('bug', { images: images.length })
+  const o = await openIssue(r, images, {
+    platform: process.platform,
+    isWsl: IS_WSL,
+    env: process.env,
+    home: homedir(),
+    run: runCmd,
+    has: c => !!onPath([c], process.env.PATH ?? ''),
+    winPath: p => spawnSync('wslpath', ['-w', p], { encoding: 'utf8', timeout: 5000 }).stdout?.trim() || undefined,
+    now: () => new Date(),
+  })
+  const reopen = () => void runCmd({ cmd: o.opener, args: [o.url] })
+  const say: { t: string; fg: number }[] = [
+    o.opened
+      ? { t: 'GitHub\'s new-issue page is open in your browser, filled in. Check it there, and press Submit to post it: nothing was posted from here. The issue will be public.', fg: C.gray }
+      : { t: `Couldn't open a browser (${o.opener} isn't there): click the link to open it, or copy it.`, fg: C.yellow },
+  ]
+  if (o.cut) say.push({ t: 'The description was cut to fit in the link: paste the rest in on GitHub.', fg: C.yellow })
+  if (o.folder) {
+    say.push({ t: `Your ${images.length === 1 ? 'image is' : `${images.length} images are`} in ${o.folder.replace(homedir(), '~')}${o.revealed ? ', opened for you' : ''}. ${DRAG_NOTE}${o.clipboard ? ' The first one is on your clipboard too.' : ''}`, fg: C.cyan })
+    say.push({ t: IMAGES_WARN, fg: C.yellow })
+  }
+  local.cards.add({
+    title: 'bug',
+    about: o.opened ? 'opened on GitHub, for you to submit' : 'the link to open it on GitHub',
+    after: S.turns.at(-1)?.key ?? '',
+    body: w => [
+      ...say.flatMap(x => wrap([{ text: x.t, style: { fg: x.fg } }], w)),
+      [{ text: clip(o.url, w), style: { fg: C.blue, underline: true }, action: reopen }],
+    ],
+    actions: [{ label: 'open again', run: reopen }, { label: 'copy link', run: () => copyText(o.url, 'Copied the link.') }],
+  })
+  toast(o.opened ? 'Opened on GitHub: check it, then Submit there.' : 'Couldn\'t open a browser: the link is in the chat.')
+}
+
+/** Keys while /bug is open: typing goes to the input box (the field being edited); false gives the key to the app. */
+function bugKeyMain(k: string): boolean {
+  const v = S.bugView!
+  const a = bugKey(v, k, S)
+  if (a === 'pass') return false
+  lastInputAt = Date.now()
+  S.quitArmed = false
+  if (a === 'close') return closeAgent(), true
+  if (a === 'preview') {
+    setBugStep(v, S, 'preview')
+    S.chatScroll = 0
+  } else if (a === 'edit') setBugStep(v, S, 'edit')
+  else if (a === 'open') void sendBug()
+  else if (a === 'up' || a === 'down') {
+    if (v.field === 'diagnostics' || !moveRow(a === 'up' ? -1 : 1)) stepField(v, S, a === 'up' ? -1 : 1)
+  } else if (a === 'toggle-diag') v.attach = !v.attach
+  else if (a === 'toggle-chat') toast(toggleChat(v))
+  else if (a === 'drop-last') v.images.pop()
+  else if (a === 'add-path') {
+    const p = imagePath(S.text)
+    const got = p ? attachable(p, 'file') : 'No image file there: PNG, JPEG, GIF or WebP.'
+    if (typeof got === 'string') toast(got)
+    else {
+      v.images.push(got)
+      S.text = ''
+      S.cursor = 0
+    }
+  }
   draw()
   return true
 }
@@ -2829,6 +2983,15 @@ const IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg
 
 /** Adds an image to the next message, as `[image N]` at the cursor. */
 function attachImage(path: string) {
+  const v = S.bugView
+  if (v) {
+    // In /bug: to the report, as [image N] where you are typing.
+    const a = attachable(path, 'pasted')
+    if (typeof a === 'string') return toast(a)
+    v.images.push(a)
+    if (v.field === 'title' || v.field === 'description') insert(`[image ${v.images.length}] `)
+    return toast('Image attached: you drag it into the issue on GitHub once it opens.')
+  }
   const ext = path.split('.').pop()!.toLowerCase()
   S.images.push({ path, media: IMAGE_TYPES[ext] ?? 'image/png' })
   insert(`[image ${S.images.length}] `)
@@ -2867,7 +3030,7 @@ function imagePath(text: string): string | undefined {
 }
 
 function menuItems(): string[] {
-  if (S.search) return []
+  if (S.search || S.bugView) return []
   // /model's argument: the models Claude Code listed, once you start typing one.
   const arg = S.text.match(/^\/model (\S+)$/)
   if (arg) return S.models.map(x => `model ${x.value}`).filter(c => c.startsWith(`model ${arg[1]}`)).slice(0, 8)
@@ -2967,11 +3130,11 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
   const req = S.requestView ? S.turns.findLast(t => t.key === S.requestView) : undefined
   const job = S.jobView ? S.jobs.list.find(j => j.toolId === S.jobView) : undefined
   const shell = shellView()
-  const border = { fg: S.search ? C.yellow : req ? C.blue : inside ? C.magenta : job ? C.yellow : shell ? C.cyan : S.isWorking ? C.faint : C.cyan }
-  const label = S.search ? ' ⌕ search your messages ' : req ? ` ▣ in request ${req.topicId ?? ''}: ${clip(preview(req.text, 60), Math.max(6, w - 30))} ` : inside ? ` ◇ to ${who(inside, S.agents.values())}: ${clip(inside.name, Math.max(6, w - 40))} ` : job ? ` ${jobMark(job)} about the scheduled job: ${clip(jobName(job), Math.max(6, w - 40))} ` : shell ? ` $ about the background command: ${clip(shellName(shell), Math.max(6, w - 44))} ` : ''
-  L.push(label ? [{ text: '╭─', style: border }, { text: label, style: { fg: S.search || job ? C.yellow : req ? C.blue : shell ? C.cyan : C.magenta, bold: true } }, { text: '─'.repeat(Math.max(0, w - 4 - cells(label))) + '╮', style: border }] : [{ text: '╭' + '─'.repeat(w - 2) + '╮', style: border }])
+  const border = { fg: S.search || S.bugView ? C.yellow : req ? C.blue : inside ? C.magenta : job ? C.yellow : shell ? C.cyan : S.isWorking ? C.faint : C.cyan }
+  const label = S.bugView ? ` ⚑ bug report · ${S.bugView.step === 'preview' ? 'preview' : S.bugView.field === 'images' ? 'add an image' : S.bugView.field} ` : S.search ? ' ⌕ search your messages ' : req ? ` ▣ in request ${req.topicId ?? ''}: ${clip(preview(req.text, 60), Math.max(6, w - 30))} ` : inside ? ` ◇ to ${who(inside, S.agents.values())}: ${clip(inside.name, Math.max(6, w - 40))} ` : job ? ` ${jobMark(job)} about the scheduled job: ${clip(jobName(job), Math.max(6, w - 40))} ` : shell ? ` $ about the background command: ${clip(shellName(shell), Math.max(6, w - 44))} ` : ''
+  L.push(label ? [{ text: '╭─', style: border }, { text: label, style: { fg: S.search || job || S.bugView ? C.yellow : req ? C.blue : shell ? C.cyan : C.magenta, bold: true } }, { text: '─'.repeat(Math.max(0, w - 4 - cells(label))) + '╮', style: border }] : [{ text: '╭' + '─'.repeat(w - 2) + '╮', style: border }])
   const top = L.length
-  const placeholder = S.setupView ? 'Setup: ↑↓ choose · Enter install · Esc back to chat' : S.isGameOpen ? `Playing ${GAME_NAME}: your keys go to the game   (Esc back to chat)` : S.search ? 'Type to search your messages   (↑↓ through the matches · Enter go to it · Esc done)' : req ? 'Add to this request, or ask about it   (Esc back to chat)' : inside ? 'Ask Claude about this agent, or have it continue   (Esc back to chat)' : job ? 'Ask Claude about this job, or to change it   (Esc back to chat)' : shell ? 'Ask Claude about this command   (Esc back to chat)' : ask ? 'Pick an answer above, or type your own here   (Enter sends · Esc dismisses the question)' : S.isWorking ? 'Claude is working… you can still send messages (Esc interrupts · Ctrl+G to play)' : 'Message Claude   (/ commands · Alt+Enter new line · Esc cancels a reply)'
+  const placeholder = S.bugView ? bugPlaceholder(S.bugView) : S.setupView ? 'Setup: ↑↓ choose · Enter install · Esc back to chat' : S.isGameOpen ? `Playing ${GAME_NAME}: your keys go to the game   (Esc back to chat)` : S.search ? 'Type to search your messages   (↑↓ through the matches · Enter go to it · Esc done)' : req ? 'Add to this request, or ask about it   (Esc back to chat)' : inside ? 'Ask Claude about this agent, or have it continue   (Esc back to chat)' : job ? 'Ask Claude about this job, or to change it   (Esc back to chat)' : shell ? 'Ask Claude about this command   (Esc back to chat)' : ask ? 'Pick an answer above, or type your own here   (Enter sends · Esc dismisses the question)' : S.isWorking ? 'Claude is working… you can still send messages (Esc interrupts · Ctrl+G to play)' : 'Message Claude   (/ commands · Alt+Enter new line · Esc cancels a reply)'
   const spans = rowSpans(inner)
   // A slash command the app knows, at the start of the text: drawn in its own colour, as Claude Code does.
   const cmd = S.search ? 0 : commandEnd(S.text, isCommand)
@@ -3169,7 +3332,13 @@ function paint() {
     else if (size) resize(game!, size.w, size.h)
     else if (game?.state === 'playing') game.state = 'paused'
   }
-  const banner: Line | undefined = S.setupView
+  const banner: Line | undefined = S.bugView
+    ? [
+        { text: '← back', style: { fg: C.cyan, bold: true }, action: closeAgent },
+        { text: ' ', style: {} },
+        { text: ` ⚑ Bug report · ${S.bugView.step === 'preview' ? 'preview' : 'opens on GitHub for you to submit'} `, style: { bg: C.yellow, fg: 16, bold: true } },
+      ]
+    : S.setupView
     ? [
         { text: '← back', style: { fg: C.cyan, bold: true }, action: closeAgent },
         { text: ' ', style: {} },
@@ -3268,10 +3437,10 @@ function paint() {
       },
   }
   const viewKey = `${cw}|${req?.key ?? ''}|${inside?.id ?? ''}|${S.agentView}|${job?.toolId ?? ''}|${shell?.id ?? ''}`
-  const reuse = !S.isGameOpen && !S.setupView && spinOnly && chatCache?.key === viewKey && Date.now() - chatCache.at < 1000
+  const reuse = !S.isGameOpen && !S.setupView && !S.bugView && spinOnly && chatCache?.key === viewKey && Date.now() - chatCache.at < 1000
   spinOnly = false
   // The game's frames lay out no chat: only the game, 10 times a second.
-  if (!reuse && !S.isGameOpen && !S.setupView)
+  if (!reuse && !S.isGameOpen && !S.setupView && !S.bugView)
     chatCache = {
       key: viewKey,
       at: Date.now(),
@@ -3304,11 +3473,27 @@ function paint() {
     }
   // Side answers (/btw) sit in the chat itself, after the message that was last when asked.
   const setupView = S.setupView
-  const base = setupView
+  const bugView = S.bugView
+  const base = bugView
+    ? {
+        lines: bugLines(bugView, S, cw - 2, {
+          focus: f => (bugFocus(bugView, S, f), draw()),
+          toggleDiag: () => ((bugView.attach = !bugView.attach), draw()),
+          toggleChat: i => ((bugView.chatAt = i), toast(toggleChat(bugView, i))),
+          drop: i => (bugView.images.splice(i, 1), draw()),
+          preview: () => (setBugStep(bugView, S, 'preview'), (S.chatScroll = 0), draw()),
+          open: () => void sendBug(),
+          edit: () => (setBugStep(bugView, S, 'edit'), draw()),
+          thumb: (name, path, w) => inlineImages.media().image?.(name, path, w),
+        }, bugFlags),
+        anchors: {},
+        owners: [],
+      }
+    : setupView
     ? { lines: viewLines(setupView, cw - 2, { pick: i => void pickExtra(setupView, i), yes: () => installExtra(setupView), no: () => { delete setupView.confirm; draw() } }), anchors: {}, owners: [] }
     : S.isGameOpen ? { lines: gameLines(game, cw - 2, chatRows), anchors: {}, owners: [] } : job || shell || req || inside ? chatCache!.out : local.cards.into(btw.into(chatCache!.out, S.turns.map(t => t.key), cw - 2, { copy: text => copyText(text), spin: ctx.spin }), S.turns.map(t => t.key), cw - 2)
   // Held messages last, in every view: they are the newest, and drawn fresh for their countdown.
-  const held = S.held.length && !S.isGameOpen && !S.setupView
+  const held = S.held.length && !S.isGameOpen && !S.setupView && !S.bugView
     ? heldLines(S.held.map(h => {
         const qs = h.from.replyTo?.quotes ?? []
         const queued = waitsForClaude(h)
@@ -3364,7 +3549,7 @@ function paint() {
   // Images in view, drawn after the text (not under the ↓ tag); one already there isn't wiped.
   let picsOut = ''
   let picsBefore = ''
-  if (!S.turns.length && !btw.asides.length && !local.cards.list.length && !S.held.length && !S.isGameOpen && !S.setupView) {
+  if (!S.turns.length && !btw.asides.length && !local.cards.list.length && !S.held.length && !S.isGameOpen && !S.setupView && !S.bugView) {
     const hello = [
       [{ text: 'clued', style: { bold: true, fg: C.cyan } }, { text: `  on Claude Code · ${cwd.replace(homedir(), '~')}`, style: { fg: C.gray } }],
       [{ text: 'Your messages sit on the right, Claude\'s answers on the left, its work folded into one line.', style: { fg: C.gray } }],
@@ -3402,7 +3587,7 @@ function paint() {
   for (const o of overlays) buf += `\x1b[${o.row};${o.col}H${o.text}`
   overlays.length = 0
   buf += picsOut
-  if (bottom.cursor && !S.permissions.length && !S.isGameOpen && !S.setupView) {
+  if (bottom.cursor && !S.permissions.length && !S.isGameOpen && !S.setupView && S.bugView?.step !== 'preview') {
     const cr = top + chatRows + bottom.cursor.row + 1
     const cc = cx + 1 + bottom.cursor.col + 1
     buf += `\x1b[${cr};${cc}H\x1b[?25h`
@@ -3719,6 +3904,10 @@ function runCommand(text: string): boolean {
     case 'setup':
       openSetup()
       return true
+    case 'bug':
+    case 'report':
+      openBug(arg)
+      return true
     case 'btw': {
       if (!arg) return toast('Usage: /btw <question>: a quick side question. It sees the conversation, but stays out of it.'), true
       const m = passArgs.lastIndexOf('--model')
@@ -3801,6 +3990,7 @@ function key(k: string) {
   }
   if (S.isGameOpen && !S.picker && gameKey(k)) return
   if (S.setupView && !S.picker && setupKey(k)) return
+  if (S.bugView && !S.picker && !S.modelPicker && bugKeyMain(k)) return
   lastInputAt = Date.now()
   S.quitArmed = k === '\x03' ? S.quitArmed : false
   // With text selected: Ctrl+C copies it, Esc drops it, typing or Backspace replaces it in the input box.
@@ -4340,6 +4530,7 @@ function tidy() {
   trimLogFile(SEND_LOG, lim)
   const inUse = [...S.images, ...S.held.flatMap(h => h.from.images)].map(i => i.path)
   cleanImages(`${homedir()}/.clued/images`, `${homedir()}/.clued/sessions`, lim.imageMs, Date.now(), inUse)
+  cleanBugDirs(`${homedir()}/${BUG_DIR}`, lim.bugMs)
 }
 tidy()
 setInterval(tidy, 3_600_000)

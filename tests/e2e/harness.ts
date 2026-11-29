@@ -69,7 +69,8 @@ export async function launch(opts: LaunchOpts = {}) {
   script('wl-paste', `[ -f ${q(join(dir, 'clip.png'))} ] && cat ${q(join(dir, 'clip.png'))} || exit 1`)
   script('xclip', `exit 1`)
   // Opening a file in the system's viewer (macOS, Linux): logged, never real.
-  for (const name of ['open', 'xdg-open']) script(name, `printf '%s\\n' "$0 $*" >> ${q(join(dir, 'open.log'))}`)
+  // And links and folders in the browser or Explorer (WSL), images on the clipboard (Wayland): the same.
+  for (const name of ['open', 'xdg-open', 'explorer.exe', 'wl-copy']) script(name, `printf '%s\\n' "$(basename "$0") $*" >> ${q(join(dir, 'open.log'))}`)
   opts.setup?.({ dir, home, work })
 
   const W = opts.width ?? 120
