@@ -39,6 +39,7 @@ describe('/setup', () => {
       assert.match(rowOf(s, '← back'), /← back {2}⚙ Setup · optional extras/)
       assert.match(s, /The optional extras clued uses\. ↑↓ choose · Enter install · Esc back/)
       assert.match(rowOf(s, 'Diagrams  '), /▸ — Diagrams {12}Diagrams in replies need mmdc: Mermaid blocks show as code/)
+      assert.match(rowOf(s, 'Diagram skill'), /— Diagram skill {7}Explanatory and architecture diagrams, drawn by Claude/)
       assert.match(rowOf(s, 'Arabic font'), /· Arabic font {9}Only for Windows Terminal, from WSL/)
       assert.match(rowOf(s, 'Inline images'), /ℹ Inline images {7}This terminal gets Sixel \(CLUED_IMAGES\)/)
       assert.match(s, /Setup: ↑↓ choose · Enter install · Esc back to chat/)
@@ -106,8 +107,8 @@ describe('/setup', () => {
       assert.match(rowOf(s, 'Font face'), /— Font face {11}“Consolas” has no Arabic: the face should be Cascadia/)
       // Inside the tests' tmux: no images.
       assert.match(rowOf(s, 'Inline images'), /ℹ Inline images {7}None, so images and diagrams are links/)
-      // 3: the font face. It says what it replaces, and where.
-      app.type('3')
+      // 4: the font face. It says what it replaces, and where.
+      app.type('4')
       s = await app.waitFor('Replace your font face “Consolas”?')
       // Its steps wrap in the view: what it changes, read as one text.
       const flat = s.split('\n').map(l => l.slice(l.indexOf('│') + 1).trim()).join(' ')

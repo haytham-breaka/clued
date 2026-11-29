@@ -2,6 +2,8 @@
 // one does, said in full before anything happens. Nothing is ever installed without a yes.
 //
 //   diagrams  mmdc, from npm i -g @mermaid-js/mermaid-cli (it brings a headless Chromium, ~150 MB)
+//   skill     the diagram-design skill for Claude, a pinned copy, in clued's look, and Python Playwright
+//             for its PNG export when no python3 has it (diagram-skill.ts)
 //   font      Cascadia Mono NF, for Arabic in Windows Terminal: two TTFs out of a pinned Cascadia
 //             Code release, checked against their SHA-256, copied to the user's own fonts folder and
 //             registered with plain reg.exe (no PowerShell, nothing encoded: antivirus kills those)
@@ -12,8 +14,11 @@
 
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { accessSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, relative } from 'node:path'
+import { SKILL_NAME, skillPlan, skillStatus } from './diagram-skill.ts'
+import type { SkillPin } from './diagram-skill.ts'
 import { onPath } from './diagrams.ts'
 import { detectProtocol } from './inline-images.ts'
 import type { Protocol } from './inline-images.ts'
@@ -26,8 +31,8 @@ import type { Line, Span } from './text.ts'
 import { entries, extract } from './zip.ts'
 import type { GetRange } from './zip.ts'
 
-export type ExtraId = 'diagrams' | 'font' | 'face' | 'notify' | 'images'
-export const EXTRAS: ExtraId[] = ['diagrams', 'font', 'face', 'notify', 'images']
+export type ExtraId = 'diagrams' | 'skill' | 'font' | 'face' | 'notify' | 'images'
+export const EXTRAS: ExtraId[] = ['diagrams', 'skill', 'font', 'face', 'notify', 'images']
 
 /** ok: there; missing: can be installed; na: not for this terminal; info: nothing to install; error: couldn't tell. */
 export type State = 'ok' | 'missing' | 'na' | 'info' | 'error'
@@ -35,6 +40,7 @@ export type Status = { id: ExtraId; name: string; state: State; text: string }
 
 export const NAMES: Record<ExtraId, string> = {
   diagrams: 'Diagrams',
+  skill: SKILL_NAME,
   font: 'Arabic font',
   face: 'Font face',
   notify: 'Notification click',
@@ -54,6 +60,16 @@ export type SetupIo = HandlerIo & {
   writable: (dir: string) => boolean
   /** A part of a file on the web: bytes `from` to `to`. */
   range: (url: string, from: number, to: number) => Promise<Uint8Array>
+  /** A whole file on the web. */
+  fetch: (url: string) => Promise<Uint8Array>
+  /** A new empty folder of its own, under the system's temp folder. */
+  tempDir: () => string
+  /** A folder's files, relative to it and sorted; `other`: what is neither a file nor a folder (links). */
+  files: (dir: string) => { files: string[]; other: string[] }
+  /** Copies a folder, the folder it goes in made first. */
+  copyDir: (from: string, to: string) => void
+  /** Removes a folder and all in it. */
+  removeDir: (dir: string) => void
   now: () => Date
 }
 
@@ -418,19 +434,20 @@ export type Plan =
   | { id: ExtraId; title: string; steps: string[]; warn?: string; replaces?: string; run: (say: (line: string) => void) => Promise<{ ok: boolean; text: string }> }
   | { error: string }
 
-export type Opts = { protocol?: Protocol; notify?: NotifyHooks; release?: Release }
+export type Opts = { protocol?: Protocol; notify?: NotifyHooks; release?: Release; skill?: SkillPin }
 
 /** Every extra's status. */
 export async function statuses(io: SetupIo, opts: Opts = {}): Promise<Status[]> {
   const fonts = inWt(io) ? installedFonts(io) : undefined
   const [font, face] = await Promise.all([fontStatus(io, fonts), faceStatus(io)])
   // After the others: its own cmd.exe would start alongside theirs.
-  return [diagramsStatus(io), font, face, await notifyStatus(io, opts.notify), imagesStatus(io.env, opts.protocol)]
+  return [diagramsStatus(io), await skillStatus(io), font, face, await notifyStatus(io, opts.notify), imagesStatus(io.env, opts.protocol)]
 }
 
 /** What installing `id` would do. */
 export async function plan(io: SetupIo, id: ExtraId, opts: Opts = {}): Promise<Plan> {
   if (id === 'diagrams') return diagramsPlan(io)
+  if (id === 'skill') return skillPlan(io, opts.skill)
   if (id === 'font') return fontPlan(io, opts.release)
   if (id === 'face') return facePlan(io)
   if (id === 'notify') return notifyPlan(io, opts.notify)
@@ -553,6 +570,16 @@ export async function httpRange(url: string, from: number, to: number): Promise<
   return new Uint8Array(await r.arrayBuffer())
 }
 
+/** A whole file on the web, following redirects; anything but 200 is an error. */
+export async function httpGet(url: string): Promise<Uint8Array> {
+  const r = await fetch(url, { signal: AbortSignal.timeout(300_000) })
+  if (r.status !== 200) {
+    await r.body?.cancel()
+    throw new Error(`the server answered ${r.status}`)
+  }
+  return new Uint8Array(await r.arrayBuffer())
+}
+
 /** The real system. */
 export function systemIo(env: NodeJS.ProcessEnv = process.env, isWsl = detectWsl(env)): SetupIo {
   return {
@@ -592,6 +619,27 @@ export function systemIo(env: NodeJS.ProcessEnv = process.env, isWsl = detectWsl
       }
     },
     range: httpRange,
+    fetch: httpGet,
+    tempDir: () => mkdtempSync(join(tmpdir(), 'clued-')),
+    files: dir => {
+      const files: string[] = []
+      const other: string[] = []
+      const walk = (d: string) => {
+        for (const name of readdirSync(d)) {
+          const p = join(d, name)
+          const st = lstatSync(p)
+          if (st.isDirectory()) walk(p)
+          else (st.isFile() ? files : other).push(relative(dir, p))
+        }
+      }
+      walk(dir)
+      return { files: files.sort(), other }
+    },
+    copyDir: (from, to) => {
+      mkdirSync(dirname(to), { recursive: true })
+      cpSync(from, to, { recursive: true, errorOnExist: true, force: false })
+    },
+    removeDir: dir => rmSync(dir, { recursive: true, force: true }),
     now: () => new Date(),
     isWsl,
     env,

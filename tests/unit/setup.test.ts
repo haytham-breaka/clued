@@ -12,10 +12,11 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { createHash } from 'node:crypto'
 import { Renders } from '../../app/diagrams.ts'
+import { PROBE } from '../../app/diagram-skill.ts'
 import { FOCUS_PS, FOCUS_VERSION, HANDLER_KEY } from '../../app/notify.ts'
 import type { Ran } from '../../app/notify.ts'
 import {
-  backupName, CASCADIA, detectWsl, dirs, exec, faceAt, FACE_ARABIC, FACE_COURIER, faceHasCascadia, faceIsGood, fontNames, httpRange, imagesStatus, installedFonts,
+  backupName, CASCADIA, detectWsl, dirs, exec, faceAt, FACE_ARABIC, FACE_COURIER, faceHasCascadia, faceIsGood, fontNames, httpGet, httpRange, imagesStatus, installedFonts,
   MACHINE_FONTS_KEY, moveAt, NPM_ARGS, plan, runLines, statuses, systemIo, USER_FONTS_KEY, viewLines, wtFace,
 } from '../../app/setup.ts'
 import type { Plan, Release, SetupIo, View } from '../../app/setup.ts'
@@ -69,6 +70,8 @@ type FakeOpts = {
   npmInstall?: (bin: string) => Ran
   writable?: boolean
   handler?: boolean
+  /** The diagram skill installed, and a python3 that exports with it. */
+  skill?: boolean
 }
 
 function fake(o: FakeOpts = {}) {
@@ -77,6 +80,12 @@ function fake(o: FakeOpts = {}) {
   mkdirSync(bin)
   const calls: string[][] = []
   const files = new Map<string, string | Uint8Array>(Object.entries(o.files ?? {}))
+  if (o.skill) {
+    const dest = join(dir, 'home', '.claude', 'skills', 'diagram-design')
+    files.set(dest, '').set(join(dest, 'SKILL.md'), '# Diagram Design\n')
+    writeFileSync(join(bin, 'python3'), '#!/bin/sh\n')
+    chmodSync(join(bin, 'python3'), 0o755)
+  }
   const cmds = [...(o.cmd ?? [])]
   const said: string[] = []
   const io: SetupIo = {
@@ -85,6 +94,7 @@ function fake(o: FakeOpts = {}) {
       if (cmd === 'cmd.exe') return cmds.shift() ?? ok(`${LOCAL};C:\\WINDOWS\r\n`)
       if (cmd === 'wslpath') return ok(`${HERE}\n`)
       if (cmd === 'npm') return o.npmPrefix ?? ok('/tmp/fake-npm\n')
+      if (cmd === 'python3' && args[1] === PROBE) return ok('149.0.7827.55\n')
       if (cmd === 'reg.exe' && args[0] === 'query') {
         if (args[1] === USER_FONTS_KEY) return o.userFonts === null ? fail('ERROR: The system was unable to find the specified registry key or value.') : ok(regList(USER_FONTS_KEY, o.userFonts ?? []))
         if (args[1] === MACHINE_FONTS_KEY) return o.machineFails ? fail('reg.exe: Invalid argument', 'EINVAL') : ok(regList(MACHINE_FONTS_KEY, o.machineFonts ?? ['Courier New (TrueType)', 'Simplified Arabic Fixed (TrueType)']))
@@ -119,9 +129,17 @@ function fake(o: FakeOpts = {}) {
       if (!o.zip) throw new Error('the server answered 200, not the part of the file asked for')
       return new Uint8Array(o.zip.subarray(from, to + 1))
     },
+    fetch: async url => {
+      calls.push(['fetch', url])
+      throw new Error('no network in the tests')
+    },
+    tempDir: () => mkdtempSync(join(dir, 'tmp-')),
+    files: () => ({ files: [], other: [] }),
+    copyDir: () => {},
+    removeDir: () => {},
     now: () => new Date(2026, 10, 26, 9, 30),
     isWsl: true,
-    env: { PATH: bin, ...(o.wt === false ? {} : { WT_SESSION: 'abc' }), ...o.env },
+    env: { PATH: bin, HOME: join(dir, 'home'), ...(o.wt === false ? {} : { WT_SESSION: 'abc' }), ...o.env },
   }
   return { io, calls, files, bin, said, done: () => rmSync(dir, { recursive: true, force: true }) }
 }
@@ -164,14 +182,15 @@ describe('setup: statuses', () => {
     const f = fake({ wt: false })
     try {
       let s = await statuses(f.io)
-      assert.deepEqual(s.map(x => [x.id, x.state]), [['diagrams', 'missing'], ['font', 'na'], ['face', 'na'], ['notify', 'na'], ['images', 'info']])
+      assert.deepEqual(s.map(x => [x.id, x.state]), [['diagrams', 'missing'], ['skill', 'missing'], ['font', 'na'], ['face', 'na'], ['notify', 'na'], ['images', 'info']])
       assert.equal(s[0]!.text, 'Diagrams in replies need mmdc: Mermaid blocks show as code')
-      assert.equal(s[1]!.text, 'Only for Windows Terminal, from WSL')
+      assert.equal(s[1]!.text, 'Explanatory and architecture diagrams, drawn by Claude with the diagram-design skill: not installed, so Mermaid only')
+      assert.equal(s[2]!.text, 'Only for Windows Terminal, from WSL')
       mmdcIn(f.bin)
       s = await statuses(f.io, { protocol: 'kitty' })
       assert.equal(s[0]!.state, 'ok')
       assert.equal(s[0]!.text, `mmdc is on PATH (${join(f.bin, 'mmdc')})`)
-      assert.equal(s[4]!.text, 'This terminal gets the kitty graphics protocol')
+      assert.equal(s[5]!.text, 'This terminal gets the kitty graphics protocol')
       // Not a single Windows program asked.
       assert.deepEqual(f.calls, [])
       assert.equal(await wtFace(f.io), undefined)
@@ -184,7 +203,7 @@ describe('setup: statuses', () => {
     const f = fake({ files: { [STABLE]: WT_JSON }, env: { WT_PROFILE_ID: '{B}' } })
     try {
       let s = await statuses(f.io)
-      assert.deepEqual(s.map(x => [x.id, x.state, x.text]).slice(1, 4), [
+      assert.deepEqual(s.map(x => [x.id, x.state, x.text]).slice(2, 5), [
         ['font', 'missing', 'Arabic in Windows Terminal needs Cascadia Mono NF: Windows\' own Cascadia has no Arabic'],
         ['face', 'missing', '“Fira Code” has no Arabic: the face should be Cascadia Mono NF'],
         ['notify', 'missing', 'A click on a notification opens its tab once the click handler is set up'],
@@ -198,7 +217,7 @@ describe('setup: statuses', () => {
     const g = fake({ userFonts: ['Cascadia Mono NF (TrueType)'], handler: true, files: { [PREVIEW]: WT_JSON.replace('"Consolas"', `"${FACE_ARABIC}"`), [`${HERE}/clued/focus.ps1`]: FOCUS_PS } })
     try {
       const s = await statuses(g.io)
-      assert.deepEqual(s.map(x => [x.id, x.state, x.text]).slice(1, 4), [
+      assert.deepEqual(s.map(x => [x.id, x.state, x.text]).slice(2, 5), [
         ['font', 'ok', 'Cascadia Mono NF is installed'],
         ['face', 'ok', `Windows Terminal draws with “${FACE_ARABIC}”`],
         ['notify', 'ok', `A click on a notification opens its tab (${LOCAL}\\clued\\focus.ps1)`],
@@ -220,7 +239,7 @@ describe('setup: statuses', () => {
     for (const [json, state, text] of cases) {
       const f = fake({ files: { [STABLE]: json } })
       try {
-        const s = (await statuses(f.io))[2]!
+        const s = (await statuses(f.io))[3]!
         assert.deepEqual([s.state, s.text], [state, text], json)
       } finally {
         f.done()
@@ -228,20 +247,20 @@ describe('setup: statuses', () => {
     }
     // No settings.json at all; the unpackaged one is found; cmd.exe failing twice; reg.exe blocked.
     let f = fake()
-    assert.equal((await statuses(f.io))[2]!.text, `no Windows Terminal settings.json under ${LOCAL}`)
+    assert.equal((await statuses(f.io))[3]!.text, `no Windows Terminal settings.json under ${LOCAL}`)
     f = fake({ files: { [`${HERE}/Microsoft/Windows Terminal/settings.json`]: '{}' } })
-    assert.equal((await statuses(f.io))[2]!.state, 'missing')
+    assert.equal((await statuses(f.io))[3]!.state, 'missing')
     f = fake({ cmd: [fail('<3>WSL ERROR: UtilAcceptVsock: accept4 failed 110'), fail('<3>WSL ERROR: UtilAcceptVsock: accept4 failed 110')] })
-    assert.equal((await statuses(f.io))[2]!.text, 'could not find %LOCALAPPDATA% through cmd.exe (<3>WSL ERROR: UtilAcceptVsock: accept4 failed 110)')
+    assert.equal((await statuses(f.io))[3]!.text, 'could not find %LOCALAPPDATA% through cmd.exe (<3>WSL ERROR: UtilAcceptVsock: accept4 failed 110)')
     // Once only: the second try works.
     f = fake({ cmd: [fail('<3>WSL ERROR: UtilAcceptVsock: accept4 failed 110')], files: { [STABLE]: '{}' } })
-    assert.equal((await statuses(f.io))[2]!.state, 'missing')
+    assert.equal((await statuses(f.io))[3]!.state, 'missing')
     assert.equal(dirs(f.io), dirs(f.io))
     f = fake({ machineFails: true })
-    assert.deepEqual((await statuses(f.io))[1], { id: 'font', name: 'Arabic font', state: 'error', text: 'reg.exe could not read the fonts (reg.exe: Invalid argument)' })
+    assert.deepEqual((await statuses(f.io))[2], { id: 'font', name: 'Arabic font', state: 'error', text: 'reg.exe could not read the fonts (reg.exe: Invalid argument)' })
     // No per-user fonts key at all: no per-user fonts.
     f = fake({ userFonts: null, machineFonts: ['Cascadia Mono NF Regular (TrueType)'] })
-    assert.equal((await statuses(f.io))[1]!.state, 'ok')
+    assert.equal((await statuses(f.io))[2]!.state, 'ok')
     assert.deepEqual(await installedFonts(f.io), ['Cascadia Mono NF Regular (TrueType)'])
   })
 
@@ -456,7 +475,7 @@ describe('setup: Windows Terminal\'s font face', () => {
     // A file that can't be read at all.
     const h = fake({ files: { [STABLE]: '{}' } })
     h.io.read = () => undefined
-    assert.equal((await statuses(h.io))[2]!.text, `could not read ${LOCAL}\\Packages\\Microsoft.WindowsTerminal_8wekyb3d8bbwe\\LocalState\\settings.json`)
+    assert.equal((await statuses(h.io))[3]!.text, `could not read ${LOCAL}\\Packages\\Microsoft.WindowsTerminal_8wekyb3d8bbwe\\LocalState\\settings.json`)
   })
 })
 
@@ -473,9 +492,9 @@ describe('setup: the notification click handler', () => {
     assert.deepEqual(await p.run(() => {}), { ok: false, text: 'Could not set up the click handler: reg.exe add failed (ERROR: Access is denied.)' })
     // The app's own word on it, and its own way of setting it up.
     const hooks = { status: () => ({ id: 'notify' as const, name: 'Notification click', state: 'ok' as const, text: 'from the app' }), install: async () => ({ ok: true, text: 'the app did it' }) }
-    assert.equal((await statuses(g.io, { notify: hooks }))[3]!.text, 'from the app')
+    assert.equal((await statuses(g.io, { notify: hooks }))[4]!.text, 'from the app')
     assert.deepEqual(await runnable(await plan(g.io, 'notify', { notify: hooks })).run(() => {}), { ok: true, text: 'the app did it' })
-    assert.equal((await statuses(fake({ cmd: [fail('x'), fail('x'), fail('x'), fail('x')] }).io))[3]!.text, 'could not find %LOCALAPPDATA% through cmd.exe (x)')
+    assert.equal((await statuses(fake({ cmd: [fail('x'), fail('x'), fail('x'), fail('x')] }).io))[4]!.text, 'could not find %LOCALAPPDATA% through cmd.exe (x)')
     assert.deepEqual(await plan(fake({ wt: false }).io, 'notify'), { error: 'Only in Windows Terminal' })
   })
 })
@@ -487,7 +506,7 @@ describe('setup: the view', () => {
   test('the rows with their marks, the confirmation, the progress and the result; ↑↓ stay in the list', async () => {
     const f = fake({ files: { [STABLE]: WT_JSON } })
     const rows = await statuses(f.io, { protocol: 'sixel' })
-    const v: View = { at: 1, rows: undefined }
+    const v: View = { at: 2, rows: undefined }
     assert.match(text(viewLines(v, 100, act)), /◌ checking…/)
     v.rows = rows
     let s = text(viewLines(v, 100, act))
@@ -500,7 +519,7 @@ describe('setup: the view', () => {
     moveAt(v, -5)
     assert.equal(v.at, 0)
     moveAt(v, 9)
-    assert.equal(v.at, 4)
+    assert.equal(v.at, 5)
     v.planning = 'face'
     assert.match(text(viewLines(v, 100, act)), /◌ working out what Font face takes…/)
     delete v.planning
@@ -528,7 +547,7 @@ describe('setup: the view', () => {
     // A click on a row picks it.
     let picked = -1
     viewLines(v, 100, { ...act, pick: i => (picked = i) }).flat().find(x => x.text.includes('Font face'))!.action!()
-    assert.equal(picked, 2)
+    assert.equal(picked, 3)
   })
 })
 
@@ -549,7 +568,7 @@ describe('setup: clued setup', () => {
     const f = fake({ wt: false })
     const o = output()
     assert.equal(await main(['--check'], f.io, answers(), o.s), 0)
-    assert.equal(o.text(), 'clued: the optional extras\n\n— Diagrams: Diagrams in replies need mmdc: Mermaid blocks show as code\n· Arabic font: Only for Windows Terminal, from WSL\n· Font face: Only for Windows Terminal, from WSL\n· Notification click: Only in Windows Terminal: elsewhere a click on a notification needs nothing set up\nℹ Inline images: clued asks the terminal whether it draws Sixel as it starts: see /setup inside clued\n')
+    assert.equal(o.text(), 'clued: the optional extras\n\n— Diagrams: Diagrams in replies need mmdc: Mermaid blocks show as code\n— Diagram skill: Explanatory and architecture diagrams, drawn by Claude with the diagram-design skill: not installed, so Mermaid only\n· Arabic font: Only for Windows Terminal, from WSL\n· Font face: Only for Windows Terminal, from WSL\n· Notification click: Only in Windows Terminal: elsewhere a click on a notification needs nothing set up\nℹ Inline images: clued asks the terminal whether it draws Sixel as it starts: see /setup inside clued\n')
     assert.ok(!f.calls.some(c => c[0] === 'npm'))
     const u = output()
     assert.equal(await main(['--force'], f.io, answers(), u.s), 2)
@@ -560,11 +579,13 @@ describe('setup: clued setup', () => {
     const { zip } = release()
     const f = fake({ zip, files: { [STABLE]: WT_JSON }, npmInstall: bin => (mmdcIn(bin), ok()) })
     const o = output()
-    // y to the diagram tool, Enter (no) to the font, y to the face, and stdin ends before the click handler.
-    assert.equal(await main([], f.io, answers('y', '', 'yes'), o.s), 0)
+    // y to the diagram tool, n to the diagram skill, Enter (no) to the font, y to the face, and stdin ends before the click handler.
+    assert.equal(await main([], f.io, answers('y', 'n', '', 'yes'), o.s), 0)
     const s = o.text()
     assert.match(s, /\nInstall the diagram tool \(mmdc\)\?\n {2}• Runs: npm i -g @mermaid-js\/mermaid-cli\n/)
     assert.match(s, /Install\? \[y\/N\] {3}npm i -g @mermaid-js\/mermaid-cli\n {2}added 300 packages in 40s\n✓ Diagrams: mmdc is installed/)
+    assert.match(s, /Install the diagram-design skill for Claude\?[\s\S]*⚠ Its PNG export can't run \(there is no python3\)[\s\S]*Install\? \[y\/N\] {3}Skipped\./)
+    assert.ok(!f.calls.some(c => c[0] === 'fetch'), 'nothing downloaded for the skill')
     assert.match(s, /Install Cascadia Mono NF, for your Windows user\?[\s\S]*Install\? \[y\/N\] {3}Skipped\./)
     assert.match(s, /Replace your font face “Consolas”\?[\s\S]* {2}⚠ Cascadia Mono NF isn't installed yet[\s\S]*Replace “Consolas”\? \[y\/N\] {3}Copied settings\.json/)
     assert.match(s, /Set up the notification click handler\?[\s\S]*Install\? \[y\/N\] \n {2}Skipped\.\n$/)
@@ -574,16 +595,16 @@ describe('setup: clued setup', () => {
   })
 
   test('nothing missing: nothing asked; a failed install exits 1; a plan that can\'t be made is said', async () => {
-    const f = fake({ wt: false })
+    const f = fake({ wt: false, skill: true })
     mmdcIn(f.bin)
     const o = output()
     assert.equal(await main([], f.io, answers(), o.s), 0)
     assert.match(o.text(), /\nNothing to install\.\n$/)
-    const g = fake({ wt: false, npmInstall: () => fail('npm ERR! boom') })
+    const g = fake({ wt: false, skill: true, npmInstall: () => fail('npm ERR! boom') })
     const p = output()
     assert.equal(await main([], g.io, answers('y'), p.s), 1)
     assert.match(p.text(), /✗ npm failed: npm ERR! boom\n$/)
-    const h = fake({ wt: false, npmPrefix: fail('no npm') })
+    const h = fake({ wt: false, skill: true, npmPrefix: fail('no npm') })
     const q = output()
     assert.equal(await main([], h.io, answers(), q.s), 0)
     assert.match(q.text(), /\nDiagrams: npm isn't working here \(no npm\): it comes with Node\.\n$/)
@@ -616,6 +637,7 @@ describe('setup: the real system\'s pieces', () => {
     const dir = mkdtempSync(join(tmpdir(), 'clued-setup-io-'))
     const server = createServer((req, res) => {
       const m = /bytes=(\d+)-(\d+)/.exec(req.headers.range ?? '')
+      if (req.url === '/missing') return void res.writeHead(404).end()
       if (req.url === '/whole' || !m) return void res.end('everything')
       res.writeHead(206, { 'content-range': `bytes ${m[1]}-${m[2]}/10` })
       res.end('0123456789'.slice(Number(m[1]), Number(m[2]) + 1))
@@ -646,6 +668,8 @@ describe('setup: the real system\'s pieces', () => {
       const port = (server.address() as any).port
       assert.equal(Buffer.from(await httpRange(`http://127.0.0.1:${port}/f`, 2, 4)).toString(), '234')
       await assert.rejects(httpRange(`http://127.0.0.1:${port}/whole`, 2, 4), /the server answered 200, not the part of the file asked for/)
+      assert.equal(Buffer.from(await httpGet(`http://127.0.0.1:${port}/whole`)).toString(), 'everything')
+      await assert.rejects(httpGet(`http://127.0.0.1:${port}/missing`), /the server answered 404/)
       assert.equal(detectWsl({ WSL_DISTRO_NAME: 'Ubuntu' }), true)
       assert.equal(typeof detectWsl({}), 'boolean')
       assert.equal(readFileSync(join(import.meta.dirname, '..', '..', 'bin', 'clued'), 'utf8').includes('app/setup-cli.ts'), true)
