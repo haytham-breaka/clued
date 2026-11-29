@@ -1,15 +1,18 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { keyOf } from '../../hooks/model.ts'
+import { emptyBoard, keyOf } from '../../hooks/model.ts'
 import { agentLines, tasksBlock, todoLines } from '../../app/chat.ts'
 import type { ChatCtx } from '../../app/chat.ts'
+import { assignParts, inbox } from '../../app/inbox.ts'
 import { notStarted, panelLines, waited } from '../../app/panel.ts'
 import type { Agent, PanelCtx } from '../../app/panel.ts'
 import type { Step, Turn } from '../../app/session.ts'
 import {
-  agentFor, agentIdOf, agentsFromTurns, canContinue, continueText, currentTask, cutLabel, endRun, firstTask, isQuiet, messageText, notifiedFor, nudgeText, pulseOf, QUIET_MS, resume, sendFailed, sendTask, taskArrived, taskTitle, todosOf, touch, workedFor, workingFor,
+  agentFor, agentIdOf, agentsFromTurns, busyFor, canContinue, continueText, currentTask, cutLabel, endRun, firstTask, isQuiet, messageText, notifiedFor, nudgeText, pulseOf, QUIET_MS, resume, sendFailed, sendTask, taskArrived, taskTitle, todosOf, touch, workedFor, workingFor,
 } from '../../app/tasks.ts'
 import { newShells, onShellCall } from '../../app/shells.ts'
+import type { Shell } from '../../app/shells.ts'
+import { HANDBACK_MS } from '../../app/tasks.ts'
 import { C } from '../../app/text.ts'
 import type { Line } from '../../app/text.ts'
 import type { Pulse } from '../../app/tasks.ts'
@@ -417,6 +420,80 @@ describe('not started', () => {
     // A running agent for it: not listed either.
     const a = agent({ for: [owed.turn.key, plainOne.turn.key] })
     assert.ok(!panelLines({ ...p, agents: [a] }, 44).lines.map(plain).some(l => l.startsWith('Not started')))
+  })
+})
+
+describe('a request with background work on it', () => {
+  // The usability eval's start screen (2026-11-29): Claude idle; "Run the full test suite in the
+  // background" answered ("running in the background, I'll tell you when it ends"), its topic still
+  // on Claude, with the command running for it; the invoices migration with Jake (an agent) on it; the
+  // cache question waiting on you; the port question done. The panel said the test run was running,
+  // not started (▶ start) and waiting, all at once.
+  const T0 = NOW
+  const tests = turn('Run the full test suite in the background', { topicId: 'T7', answer: 'The full test suite is running in the background.', at: T0 })
+  const invoices = turn('Start a background agent to migrate the invoices table', { topicId: 'T8', answer: 'The migration agent is running in the background.', at: T0 + 1 })
+  const cache = turn('Set up caching for the product list', { topicId: 'T6', answer: 'Before I start: should the cache be per user or global?', at: T0 - 2 })
+  const port = turn('Which port does staging use?', { topicId: 'T2', answer: 'Staging listens on port 9412.', at: T0 - 5 })
+  const turns = [port, cache, tests, invoices]
+  const topic = (id: string, key: string, status: 'claude' | 'me' | 'done') => ({ id, title: id, threadId: 0, status, messageKeys: [key], updatedAt: T0 })
+  const board = { ...emptyBoard(), topics: [topic('T2', port.key, 'done'), topic('T6', cache.key, 'me'), topic('T7', tests.key, 'claude'), topic('T8', invoices.key, 'claude')] }
+  assignParts(turns, board)
+  const shell = (extra: Partial<Shell> = {}): Shell => ({ id: 'tu-bg', taskId: 'b1', command: 'npm test -- --all', description: 'Run the full test suite', state: 'running', startedAt: T0, for: [tests.key], ...extra })
+  const jake = () => agent({ id: 'a-jake', name: 'Migrate the invoices table', person: 'Jake', type: 'implementer', for: [invoices.key], tasks: [firstTask({ description: 'Migrate the invoices table', prompt: 'Migrate it.' }, T0, [invoices.key], 'a-jake')] })
+  const ctx = (box: ReturnType<typeof inbox>, agents: Agent[], shells: Shell[]) => ({
+    isResultsOnly: false, isWorking: false, isFolded: false, hscroll: 0, results: noop, fold: noop, side: noop,
+    openPart: noop, dismiss: noop, openMessage: noop, openWork: noop, picked: '', query: null, search: noop, isLegend: false, legend: noop,
+    next: noop, readParts: noop, unreadParts: noop, readList: [], isReadTab: false, readTab: noop, work: 'folded', setWork: noop, agents, turnOf: () => undefined,
+    openAgent: noop, agentView: '', jumpTo: noop, openRequest: noop, requestView: '', jobs: [], openJob: noop, jobView: '', scroll: {}, height: 80,
+    topicTitle: () => undefined, startRequest: noop, box, shells: shells.map(s => ({ shell: s })),
+  }) as unknown as PanelCtx
+  const at = (later: number, agents: Agent[], shells: Shell[], settledFrom = 0) => {
+    const now = T0 + later
+    const box = inbox(turns, board, new Set(), { isWorking: false, busy: busyFor(agents, shells, now, settledFrom), now })
+    return { box, msg: (t: Turn) => box.messages.find(m => m.turn === t)!, text: panelLines(ctx(box, agents, shells), 34).lines.map(plain) }
+  }
+
+  test('the command running for it: in progress, owned by bg; never under Not started, never "waiting"', () => {
+    // 9 s in (the first screen), and 2 minutes in (past the minute after which owed work reads "waiting").
+    for (const later of [9_000, 2 * 60_000]) {
+      const { box, msg, text } = at(later, [jake()], [shell()])
+      assert.equal(msg(tests).state, 'progress')
+      assert.equal(msg(tests).active, true)
+      assert.equal(msg(tests).stale, undefined)
+      assert.equal(msg(invoices).active, true)
+      assert.equal(msg(cache).state, 'me')
+      assert.equal(msg(port).state, 'done')
+      assert.deepEqual(notStarted(box.messages, new Set()), [])
+      assert.ok(!text.some(l => l.startsWith('Not started')), text.join('\n'))
+      assert.ok(!text.some(l => /▶ start|\+ queue/.test(l)))
+      const row = text.find(l => l.includes('Run the full test') && !l.includes('running'))!
+      assert.match(row, / bg$/)
+      assert.ok(!text.some(l => /waiting$/.test(l)))
+      assert.match(text.find(l => l.includes('Start a background agent'))!, / Jake$/)
+    }
+  })
+
+  test('busyFor: running agents and commands, and ones just ended until Claude has followed up', () => {
+    const ended = shell({ state: 'done', endedAt: T0 + 60_000 })
+    // Just ended: Claude follows up on it next, so the request is still worked on.
+    assert.ok(busyFor([], [ended], T0 + 65_000, T0).has(tests.key))
+    // Claude's turn after it ended has settled it; or the hand-back time passed; or it was stopped, or cut.
+    assert.ok(!busyFor([], [ended], T0 + 65_000, T0 + 61_000).has(tests.key))
+    assert.ok(!busyFor([], [ended], T0 + 60_000 + HANDBACK_MS, T0).has(tests.key))
+    assert.ok(!busyFor([], [shell({ state: 'stopped', endedAt: T0 + 60_000 })], T0 + 65_000, T0).has(tests.key))
+    assert.ok(!busyFor([], [shell({ state: 'done', endedAt: T0 + 60_000, isCut: true })], T0 + 65_000, T0).has(tests.key))
+    // Agents as before: a running one's current task, and one handing back.
+    assert.deepEqual([...busyFor([jake()], [], T0, 0)], [invoices.key])
+    assert.deepEqual([...busyFor([jake()].map(a => ({ ...a, state: 'done' as const, endedAt: T0 + 10 })), [], T0 + 20, 0)], [invoices.key])
+  })
+
+  test('without the command, the same request is owed with nothing on it: Not started, ▶ start (what the eval saw)', () => {
+    const { msg, text } = at(9_000, [jake()], [])
+    assert.equal(msg(tests).active, undefined)
+    assert.match(text[text.findIndex(l => l.startsWith('Not started')) + 1]!, /▷ Run the full te.*▶ start/)
+    // An agent's own command is the agent's work: listed by the agent, not as bg.
+    const byJake = at(9_000, [jake()], [shell({ by: 'a-jake', for: [invoices.key] })]).text
+    assert.ok(!byJake.some(l => / bg$/.test(l)))
   })
 })
 

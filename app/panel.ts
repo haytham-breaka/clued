@@ -89,9 +89,10 @@ export function who(a: Agent, all: Iterable<Agent>): string {
 /**
  * Who is on a message now: Claude (its turn is for it), then each running agent working for it, or for
  * a message of the same request (one merged into it), as "Maya", or "Maya · task 2" when it has several
- * tasks and this message is in that one.
+ * tasks and this message is in that one; then "bg" for a background command Claude itself runs for it
+ * (one an agent runs is that agent's work).
  */
-export function workersOf(m: MessageRef, main: { for: string[] } | undefined, agents: Agent[], messages: MessageRef[]): string[] {
+export function workersOf(m: MessageRef, main: { for: string[] } | undefined, agents: Agent[], messages: MessageRef[], shells: readonly Shell[] = []): string[] {
   const home = m.homeId
   const group = new Set(home ? messages.filter(x => x.homeId === home).map(x => x.turn.key) : [])
   group.add(m.turn.key)
@@ -103,6 +104,7 @@ export function workersOf(m: MessageRef, main: { for: string[] } | undefined, ag
     const n = a.tasks.length > 1 ? a.tasks.findIndex(t => t.state === 'running' && t.for.some(k => group.has(k))) : -1
     out.push(n >= 0 ? `${a.person} · task ${n + 1}` : a.person!)
   }
+  if (shells.some(s => s.state === 'running' && !s.by && s.for.some(k => group.has(k)))) out.push('bg')
   return out
 }
 
@@ -252,7 +254,7 @@ function legendLines(width: number, close: () => void): Line[] {
     item(mark.claude, markFg.claude, 'Claude is on it, no reply yet'),
     item(mark.progress, markFg.progress, 'replied, still owes work'),
     item('⠋', C.cyan, 'in progress: being worked on'),
-    row(width, [{ text: '    Maya · task 2', style: { fg: C.cyan }, action: close }, { text: '  who is on it (Claude or an agent)', style: { fg: C.gray }, action: close }]),
+    row(width, [{ text: '    Maya · task 2', style: { fg: C.cyan }, action: close }, { text: '  who is on it (Claude, an agent, bg)', style: { fg: C.gray }, action: close }]),
     item(mark.claude, markFg.claude, 'in queue: sent while Claude works, not taken up yet'),
     item(mark.me, markFg.me, 'waiting on you'),
     item(mark.done, C.gray, 'done'),
@@ -583,9 +585,10 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
   }
 
   // ---- Not started: requests Claude still owes work on, with nothing on them now (no running agent
-  // is for them, and Claude's turn isn't on them). Oldest wait first.
+  // or background command is for them, and Claude's turn isn't on them). Oldest wait first.
   const onIt = new Set([
     ...p.agents.filter(a => a.state === 'running').flatMap(a => a.for),
+    ...(p.shells ?? []).filter(x => x.shell.state === 'running').flatMap(x => x.shell.for),
     ...(p.main?.for ?? []).flatMap(k => [k, p.turnOf(k)?.aboutRequest ?? '']),
   ])
   const idle = notStarted(messages, onIt)
@@ -659,7 +662,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
         // message's own words get too narrow to read.
         let busyNote = 'in progress'
         if (m.active) {
-          const on = workersOf(m, p.main, p.agents, messages)
+          const on = workersOf(m, p.main, p.agents, messages, (p.shells ?? []).map(x => x.shell))
           const more = on.length > 1 ? ` +${on.length - 1}` : ''
           const fits = (t: string) => 3 + MIN_TEXT + 1 + cells(t) <= iw
           busyNote = on.length ? [`${on[0]}${more}`, `${on[0]!.split(' · ')[0]}${more}`, on[0]!.split(' · ')[0]!].find(fits) ?? '' : fits(busyNote) ? busyNote : ''

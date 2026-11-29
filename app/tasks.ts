@@ -174,6 +174,22 @@ export const HANDBACK_MS = Number(process.env.CLUED_HANDBACK_MS) || 60_000
 export const handingBack = (a: Agent, now: number, settledFrom: number) =>
   a.isBackground && (a.state === 'done' || a.state === 'failed') && !!a.endedAt && now - a.endedAt < HANDBACK_MS && a.endedAt > settledFrom
 
+/** A background command just ended: as an agent (handingBack), Claude follows up on it next, so its messages are still being worked on. */
+export const shellHandingBack = (s: Shell, now: number, settledFrom: number) =>
+  (s.state === 'done' || s.state === 'failed' || s.state === 'ended') && !s.isCut && !!s.endedAt && now - s.endedAt < HANDBACK_MS && s.endedAt > settledFrom
+
+/**
+ * The messages (turn keys) background work is on now: running agents' and background commands', and
+ * those of ones that just ended, which Claude follows up on next. A request with a command running for
+ * it is in progress, not "not started" and not "waiting".
+ */
+export function busyFor(agents: Iterable<Agent>, shells: readonly Shell[], now: number, settledFrom: number): Set<string> {
+  const out = new Set<string>()
+  for (const a of agents) if (a.state === 'running' || handingBack(a, now, settledFrom)) for (const k of workingFor(a)) out.add(k)
+  for (const s of shells) if (s.state === 'running' || shellHandingBack(s, now, settledFrom)) for (const k of s.for) out.add(k)
+  return out
+}
+
 /** A running background agent that has gone quiet: Claude can check on it and send it a message. */
 export const isQuiet = (a: Agent, now: number) => a.state === 'running' && a.isBackground && !!a.taskId && pulseOf(a, now).kind === 'quiet'
 

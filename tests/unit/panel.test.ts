@@ -64,7 +64,7 @@ describe('your recent messages', () => {
   })
 
   test('the legend says the name on a row in progress is who is on it', () => {
-    assert.ok(text(ctx([ref('a', {})], { isLegend: true }), 60).some(l => /Maya · task 2 +who is on it \(Claude or an agent\)/.test(l)))
+    assert.ok(text(ctx([ref('a', {})], { isLegend: true }), 60).some(l => /Maya · task 2 +who is on it \(Claude, an agent, bg\)/.test(l)))
   })
 
   test('a long tool note never pushes "Claude (lead)" out of a narrow panel, and an MCP tool reads as server: name', () => {

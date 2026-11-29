@@ -70,7 +70,7 @@ import type { ClaudeEvent, Usage } from './claude.ts'
 import { FOLDED, MIN_FULL, NARROW_AT, PANEL_NARROW, PANEL_WIDE, RECENT_ROWS, ago, isPickedRow, panelLines, tipOf, who } from './panel.ts'
 import type { PanelList } from './panel.ts'
 import type { Pulse } from './tasks.ts'
-import { agentFor, agentIdOf, agentsFromTurns, canContinue, continueText, endRun, firstTask, handingBack, isQuiet, notifiedFor, nudgeText, pulseOf, QUIET_MS, resume as resumeRun, sendFailed, sendTask, taskArrived, touch, workingFor } from './tasks.ts'
+import { agentFor, agentIdOf, agentsFromTurns, busyFor, canContinue, continueText, endRun, firstTask, handingBack, isQuiet, notifiedFor, nudgeText, pulseOf, QUIET_MS, resume as resumeRun, sendFailed, sendTask, taskArrived, touch, workingFor } from './tasks.ts'
 import { firedKey, followKey, lastCwd, lastUsage, readAgentFile, listSessions, loadKept, newTurn, readHistory, saveKept, toggleSaved } from './session.ts'
 import type { Work } from './session.ts'
 import type { Agent, AgentEntry } from './panel.ts'
@@ -2092,8 +2092,8 @@ const askedAgain = new Set<string>()
 function askForLost() {
   if (S.isWorking) return
   const reacted = new Set(Object.entries(S.kept.reactions).filter(([, l]) => l.some(r => r.by === 'claude')).map(([k]) => k))
-  // Agents at work, and ones that just ended (Claude follows up on their results next).
-  const busy = new Set([...S.agents.values()].filter(a => a.state === 'running' || handingBack(a, Date.now(), settledFrom)).flatMap(workingFor))
+  // Agents and background commands at work, and ones that just ended (Claude follows up on them next).
+  const busy = busyFor(S.agents.values(), S.shells.list, Date.now(), settledFrom)
   const box = inbox(S.turns, S.kept.board, S.read, { isWorking: false, busy, now: Date.now(), reacted })
   // Not a message that itself asked again (↻ ask again): its reply names the message it asked about.
   const lost = box.messages.filter(m => m.state === 'lost' && m.topicId && !askedAgain.has(m.turn.key) && !m.turn.text.includes('never reached the app'))
@@ -3473,8 +3473,8 @@ function paint() {
   const panelKey = `${W}|${H}|${pw}`
   const keepPanel = spinOnly && !S.setupView && panelCache?.key === panelKey && Date.now() - panelCache.at < 1000
   if (!keepPanel) {
-    // Agents at work, and ones that just ended (Claude follows up on their results next).
-    const busy = new Set([...S.agents.values()].filter(a => a.state === 'running' || handingBack(a, Date.now(), settledFrom)).flatMap(workingFor))
+    // Agents and background commands at work, and ones that just ended (Claude follows up on them next).
+    const busy = busyFor(S.agents.values(), S.shells.list, Date.now(), settledFrom)
     const reacted = new Set(Object.entries(S.kept.reactions).filter(([, l]) => l.some(r => r.by === 'claude')).map(([k]) => k))
     S.box = inbox(S.turns, S.kept.board, S.read, { isWorking: S.isWorking, busy, now: Date.now(), reacted })
     // Messages waiting for Claude's turn to end are in queue too, after those Claude Code has (a click goes to them).

@@ -17,7 +17,7 @@ const VIEWS: [string, (app: App) => Promise<unknown>, string | RegExp][] = [
   ["Claude's own view", app => app.click('Claude (lead)', { area: 'panel' }), '← back'],
   ['a request', app => app.click('⛓ chain', { area: 'chat' }), '← back'],
   ['a scheduled job', app => app.click('Check the deploy', { area: 'panel' }), 'What it is for'],
-  ['a background command', app => app.click('Run the slow tests', { area: 'panel' }), '$ Background · Run the slow tests'],
+  ['a background command', app => app.click('Run the slow tes', { area: 'panel' }), '$ Background · Run the slow tests'],
   ['/setup', app => app.send('/setup'), 'Esc back to chat'],
   ['/bug', app => app.send('/bug'), '⚑ bug report'],
   ['the legend', app => app.click('?', { area: 'panel' }), 'Claude is on it, no reply yet'],

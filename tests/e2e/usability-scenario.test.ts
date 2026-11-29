@@ -19,6 +19,9 @@ describe('the usability scenario', () => {
       assert.match(s, /James \(reviewer\)/)
       assert.match(s, /Jake \(implementer\)/)
       assert.match(s, /Background +1 running/)
+      // The test run, with its command running in the background, is in progress and bg's: not "not started", not "waiting".
+      assert.doesNotMatch(s, /Not started|▶ start/)
+      assert.match(s, /Run the full test[^│\n]* bg│/)
       assert.match(s, /⏳ Also rename the env… in queue/)
       assert.match(rowOf(s, 'Also rename the env var to LOG_LEVL'), /LOG_LEVL/)
       assert.match(s, /✎ edit/)
