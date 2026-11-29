@@ -18,6 +18,28 @@ const widePanel = ({ home }: { home: string }) => {
 }
 
 describe('panel', () => {
+  test("while Claude works, the panel's spinner turns and its times move on, with nothing else to draw them", () =>
+    withApp({ env: { CLUED_QUIET_MS: '1500' } }, async app => {
+      await app.send('stream it')
+      await app.waitFor('Streaming the answer slowly▍')
+      const panel = () => app.screen().split('\n').map(l => [...l].slice(0, app.divider()).join(''))
+      const glyphs = new Set<string>()
+      // Each glyph shows 120 ms; a slow machine reads the screen less often, so it looks for longer.
+      for (const t0 = Date.now(); glyphs.size < 4 && Date.now() - t0 < 4000; await new Promise(r => setTimeout(r, 40))) {
+        const m = panel().join('\n').match(new RegExp(`^ +(${SPIN}) stream it`, 'm'))
+        if (m) glyphs.add(m[1]!)
+      }
+      assert.ok(glyphs.size >= 4, `the spinner turned: ${[...glyphs].join('')}`)
+      // Nothing comes from Claude now: the lead's row goes quiet, and its time (at the row's end, the
+      // note before it shortened in a narrow panel) counts on.
+      const leadTime = () => Number(panel().join('\n').match(/Claude \(lead\)[^\n]*?(\d+)s[ │]*$/m)?.[1] ?? NaN)
+      await app.waitFor(() => leadTime() >= 2, 5000)
+      const first = leadTime()
+      await app.waitFor(() => leadTime() > first, 3000)
+      app.release('stream')
+      await app.waitFor('Streaming the answer slowly, now finished.')
+    }))
+
   test('Unread and Read: mark one read, see it under Read, make it unread, mark all read', () =>
     withApp({ unfocused: true }, async app => {
       await app.send('first message')

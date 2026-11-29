@@ -3234,7 +3234,14 @@ let drawQueued = false
  */
 let spinOnly = false
 let chatCache: { key: string; at: number; out: ReturnType<typeof chatLines> } | undefined
-const SPIN_SPAN = new RegExp(`^[${SPIN}] `)
+/** The panel's rows of the last full frame, for the frames that only move the spinner. */
+let panelCache: { key: string; at: number; shown: Line[] } | undefined
+/** A spinner: a span that is its glyph, or starts with it and a space. */
+const SPIN_SPAN = new RegExp(`^[${SPIN}](?: |$)`)
+/** A line of an earlier frame, its spinners turned to `spin`. */
+function turnSpins(line: Line, spin: string): Line {
+  return line.some(sp => SPIN_SPAN.test(sp.text)) ? line.map(sp => (SPIN_SPAN.test(sp.text) ? { ...sp, text: spin + sp.text.slice(1) } : sp)) : line
+}
 function draw() {
   spinOnly = false
   if (drawQueued) return
@@ -3297,28 +3304,39 @@ function paint() {
     if (off) out.write(off)
     return paintPicker(W, H)
   }
-  // Agents at work, and ones that just ended (Claude follows up on their results next).
-  const busy = new Set([...S.agents.values()].filter(a => a.state === 'running' || handingBack(a, Date.now(), settledFrom)).flatMap(workingFor))
-  const reacted = new Set(Object.entries(S.kept.reactions).filter(([, l]) => l.some(r => r.by === 'claude')).map(([k]) => k))
-  S.box = inbox(S.turns, S.kept.board, S.read, { isWorking: S.isWorking, busy, now: Date.now(), reacted })
-  // Messages waiting for Claude's turn to end are in queue too, after those Claude Code has (a click goes to them).
-  const inQueue = S.held.filter(waitsForClaude).map(h => ({ turn: { ...newTurn(h.text, h.at), key: heldKey(h), queued: true }, state: 'claude' as const, queued: true, updatedAt: h.at, event: 'sent' as const }))
-  if (inQueue.length) S.box.messages.splice(S.box.messages.findLastIndex(m => m.active || m.queued) + 1, 0, ...inQueue)
-  notifyNewQuestions()
-  markTab()
-  // Sorted by what moved last, but never reordered under the pointer or during a search: the new
-  // order shows once you leave the panel. A message not in the old order goes on top.
-  if ((S.isOnPanel || S.search) && S.recentOrder.length) {
-    const at = new Map(S.recentOrder.map((k, i) => [k, i]))
-    const rank = (k: string) => at.get(k) ?? -1
-    S.box.messages.sort((a, b) => rank(a.turn.key) - rank(b.turn.key))
-  } else S.recentOrder = S.box.messages.map(m => m.turn.key)
-  checkChains()
+  // A frame that only moves the spinner (or the game) keeps the last full frame's inbox and panel, their
+  // spinners turned: building them again for a long chat was most of such a frame. Within a second,
+  // for the times they show, like the chat's layout (see spinOnly).
+  const panelKey = `${W}|${H}|${pw}`
+  const keepPanel = spinOnly && !S.setupView && panelCache?.key === panelKey && Date.now() - panelCache.at < 1000
+  if (!keepPanel) {
+    // Agents at work, and ones that just ended (Claude follows up on their results next).
+    const busy = new Set([...S.agents.values()].filter(a => a.state === 'running' || handingBack(a, Date.now(), settledFrom)).flatMap(workingFor))
+    const reacted = new Set(Object.entries(S.kept.reactions).filter(([, l]) => l.some(r => r.by === 'claude')).map(([k]) => k))
+    S.box = inbox(S.turns, S.kept.board, S.read, { isWorking: S.isWorking, busy, now: Date.now(), reacted })
+    // Messages waiting for Claude's turn to end are in queue too, after those Claude Code has (a click goes to them).
+    const inQueue = S.held.filter(waitsForClaude).map(h => ({ turn: { ...newTurn(h.text, h.at), key: heldKey(h), queued: true }, state: 'claude' as const, queued: true, updatedAt: h.at, event: 'sent' as const }))
+    if (inQueue.length) S.box.messages.splice(S.box.messages.findLastIndex(m => m.active || m.queued) + 1, 0, ...inQueue)
+    notifyNewQuestions()
+    markTab()
+    // Sorted by what moved last, but never reordered under the pointer or during a search: the new
+    // order shows once you leave the panel. A message not in the old order goes on top.
+    if ((S.isOnPanel || S.search) && S.recentOrder.length) {
+      const at = new Map(S.recentOrder.map((k, i) => [k, i]))
+      const rank = (k: string) => at.get(k) ?? -1
+      S.box.messages.sort((a, b) => rank(a.turn.key) - rank(b.turn.key))
+    } else S.recentOrder = S.box.messages.map(m => m.turn.key)
+    checkChains()
+  }
   const lostTurns = new Set(S.box.messages.filter(m => m.state === 'lost').map(m => m.turn))
   const replyByTurn = new Map(S.box.messages.filter(m => m.replyId).map(m => [m.turn, m.replyId!]))
 
   // Left: the panel, its head pinned, the rest scrolled.
-  if (panelShown()) {
+  if (keepPanel) {
+    const spin = SPIN[S.spinAt % SPIN.length]!
+    panelCache!.shown.forEach((l, r) => (frame[r] = lineText(turnSpins(l, spin), pw, r + 1, 0) + `${sgr({ fg: S.dragging ? C.cyan : C.faint })}│${sgr()}`))
+    if (panelShown()) regions.push({ row: -1, x0: pw + 1, x1: pw + 1, action: () => {} }) // the divider (drag)
+  } else if (panelShown()) {
     const { lines, head, lists } = panelLines(
       {
         isResultsOnly: S.isResultsOnly,
@@ -3380,9 +3398,11 @@ function paint() {
     S.panelLists = lists ?? {}
     S.panelScroll = Math.max(0, Math.min(S.panelScroll, body.length - room))
     const shown = [...lines.slice(0, head), ...body.slice(S.panelScroll, S.panelScroll + room)]
-    for (let r = 0; r < H; r++) frame[r] = lineText(shown[r] ?? [], pw, r + 1, 0) + `${sgr({ fg: S.dragging ? C.cyan : C.faint })}│${sgr()}`
+    const rows = Array.from({ length: H }, (_, r) => shown[r] ?? [])
+    rows.forEach((l, r) => (frame[r] = lineText(l, pw, r + 1, 0) + `${sgr({ fg: S.dragging ? C.cyan : C.faint })}│${sgr()}`))
     regions.push({ row: -1, x0: pw + 1, x1: pw + 1, action: () => {} }) // the divider (drag)
-  }
+    panelCache = { key: panelKey, at: Date.now(), shown: rows }
+  } else panelCache = { key: panelKey, at: Date.now(), shown: [] }
 
   // Right, bottom up: status line, input, reply bar, prompts; the chat above.
   const status = [...(S.statusRows.length ? S.statusRows : [`${sgr({ fg: C.gray })} ${modelName(S.model)}  ${S.sessionId ? S.sessionId.slice(0, 8) : 'new session'}${sgr()}`]), modeRow(cw - 1)]
@@ -3642,7 +3662,7 @@ function paint() {
     for (let r = 0; r < chatRows; r++) {
       const raw = r >= lead ? pics.lines.get(r - lead) ?? view[r - lead]! : []
       // A reused layout has last frame's spinners: turned to this frame's.
-      const line = reuse && raw.some(sp => SPIN_SPAN.test(sp.text)) ? raw.map(sp => (SPIN_SPAN.test(sp.text) ? { ...sp, text: ctx.spin + sp.text.slice(1) } : sp)) : raw
+      const line = reuse ? turnSpins(raw, ctx.spin) : raw
       const marked = r >= lead ? selCells(viewStart + r - lead) : undefined
       frame[r + top] += ' ' + lineText(marked ? markCells(line, marked[0], marked[1]) : line, cw - 1, r + top + 1, cx + 1)
     }
@@ -4652,8 +4672,16 @@ setInterval(() => {
 // The game's steps, while it is open and played.
 setInterval(() => {
   if (!S.isGameOpen || game?.state !== 'playing') return
-  if (step(game) === 'over') keepBest()
-  draw()
+  if (step(game) === 'over') {
+    keepBest()
+    return draw()
+  }
+  // Only the game moved: the panel stays as it was (see paint).
+  if (!drawQueued) {
+    drawQueued = true
+    spinOnly = true
+    setImmediate(paint)
+  }
 }, TICK_MS)
 /**
  * sent.log trimmed to its last days, and old pasted images no message is kept with deleted

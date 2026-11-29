@@ -53,6 +53,13 @@ describe('the game (Ctrl+G)', () => {
       app.keys('Space')
       s = await app.waitFor('score 1', 8000)
       assert.match(s, /▓▓██|██▓▓/)
+      // The game's frames keep the panel as it was, its spinner turned in them.
+      const glyphs = new Set<string>()
+      for (const t0 = Date.now(); Date.now() - t0 < 700; await sleep(40)) {
+        const m = app.screen().match(/^ +([⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]) hold on/m)
+        if (m) glyphs.add(m[1]!)
+      }
+      assert.ok(glyphs.size >= 3, `the spinner turned: ${[...glyphs].join('')}`)
       // ↑ and ↓ steer the comet: nothing is taken back, nothing goes in the box.
       app.keys('Up')
       await sleep(250)
