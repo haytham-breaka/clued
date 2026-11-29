@@ -4,6 +4,7 @@
 #   clued --resume [id]   pick or open one     any other flag     passed to claude
 #   clued setup           install the optional extras (y/N for each)   clued setup --check  only their status
 #   clued bug [text]      report a bug: a preview, then GitHub's new-issue page opens for you to submit
+#   clued update          pull the newest clued (fast-forward only) and print what changed
 # /reload inside the app restarts it on the same session (the app exits 75; this loop starts it again).
 # The older tmux layout (Claude Code's own screen with a threads panel beside it): clued-classic
 # Runs on macOS's own bash 3.2 too: there an empty array expanded under set -u is an "unbound
@@ -24,6 +25,10 @@ if [ "${1:-}" = bug ]; then
   shift
   exec node --no-warnings "$here/app/bug-cli.ts" "$@"
 fi
+if [ "${1:-}" = update ]; then
+  shift
+  exec node --no-warnings "$here/app/update-cli.ts" "$@"
+fi
 args=("$@")
 # Node's compile cache keeps the app type-stripped and compiled: about 150 ms off each start and
 # /reload. A cache of your own is kept as it is. Only for the app: it takes ours out of the
@@ -36,7 +41,8 @@ while true; do
   env ${cache[@]+"${cache[@]}"} node --no-warnings "$here/app/main.ts" ${args[@]+"${args[@]}"}
   code=$?
   [ "$code" -eq 75 ] && [ -s "$HOME/.clued/reload" ] || exit "$code"
-  # Same session, same other flags.
+  # Same session, same other flags ("new": there was no session yet, so a new one).
+  id="$(cat "$HOME/.clued/reload")"
   keep=()
   skip=0
   for a in ${args[@]+"${args[@]}"}; do
@@ -47,6 +53,10 @@ while true; do
       *) keep+=("$a") ;;
     esac
   done
-  args=(${keep[@]+"${keep[@]}"} --resume "$(cat "$HOME/.clued/reload")")
+  if [ "$id" = new ]; then
+    args=(${keep[@]+"${keep[@]}"})
+  else
+    args=(${keep[@]+"${keep[@]}"} --resume "$id")
+  fi
   rm -f "$HOME/.clued/reload"
 done

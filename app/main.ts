@@ -63,6 +63,8 @@ import type { NotifyHooks, SetupIo, View as SetupView } from './setup.ts'
 import { cluedVersion, Local, LOCAL_COMMANDS } from './local.ts'
 import type { Card, Ctx as LocalCtx } from './local.ts'
 import { PLUGIN_COMMANDS, Plugins } from './plugin.ts'
+import { cloneDir, fitNotice, isBusy, nextPending, noticeOf, noticeSpans, pollMs, runningWords, settleMs, Updater, viewLines as updateLines, viewText as updateText } from './update.ts'
+import type { ActionId, Running, View as UpdateView } from './update.ts'
 import type { ClaudeEvent, Usage } from './claude.ts'
 import { FOLDED, MIN_FULL, RECENT_ROWS, ago, panelLines, who } from './panel.ts'
 import type { PanelList } from './panel.ts'
@@ -286,7 +288,7 @@ const S = {
 }
 
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-const OUR_COMMANDS = ['clear', 'resume', 'model', 'reload', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'bug', 'report', 'hold', 'queue', 'demo', 'btw', 'game']
+const OUR_COMMANDS = ['clear', 'resume', 'model', 'reload', 'update', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'bug', 'report', 'hold', 'queue', 'demo', 'btw', 'game']
 /** /btw side questions: their own Claude Code each, their answers asides in the chat. */
 const btw = new Btw(() => draw())
 /** clued's own /help, /status, /plan, /diff, /copy and /export (headless Claude Code refuses them): cards in the chat. */
@@ -760,6 +762,64 @@ function keepBest() {
  */
 function gameHeadsUp(note: string) {
   if (S.isGameOpen && game) pauseFor(game, `${note}: Esc back to the chat`)
+}
+
+// ---- Updates (update.ts): a line when clued's code changed on disk or GitHub has a newer one; /update ----
+
+// Its git runs a second after the start, out of the start's way.
+const updater = new Updater({ dir: cloneDir(process.env), home: homedir(), env: process.env, changed: () => draw(), delayMs: 1000 })
+const UPDATE_POLL_MS = pollMs(process.env)
+const UPDATE_SETTLE_MS = settleMs(process.env)
+/** What a /reload now would stop: Claude's turn, running agents, background commands. */
+const runningNow = (): Running => ({ working: S.isWorking, agents: [...S.agents.values()].filter(a => a.state === 'running').length, shells: S.shells.list.filter(x => x.state === 'running').length })
+/** A pending reload waits for that, and for messages held back and agents Claude is about to follow up on. */
+const reloadBusy = () => isBusy(runningNow()) || S.held.length > 0 || [...S.agents.values()].some(a => handingBack(a, Date.now(), settledFrom))
+
+/** The update notice, for the right of the mode row (undefined: none). */
+function updateNotice(): Line | undefined {
+  const n = noticeOf(updater, runningNow(), S.text !== '')
+  return n ? noticeSpans(n, { reload: () => quit(75), update: () => openUpdate(''), cancel: cancelReload }) : undefined
+}
+
+function cancelReload() {
+  updater.pending = null
+  toast('Reload cancelled: /reload when you are ready.')
+}
+
+/**
+ * /update: a card says what would come in from GitHub; ↓ update fast-forwards the clone, then clued
+ * reloads at once if nothing runs, else asks: when it all finishes (the mode row says it waits, ✕
+ * cancels), or now. /update cancel: the waiting reload is called off.
+ */
+function openUpdate(arg: string) {
+  if (arg === 'cancel') return updater.pending ? cancelReload() : toast('No reload is waiting.')
+  if (arg) return toast('Usage: /update, or /update cancel (calls off a reload waiting for the work to finish)')
+  let view: UpdateView = { phase: 'checking' }
+  const card = local.cards.add({ title: 'update', about: 'a newer clued from GitHub', after: S.turns.at(-1)?.key ?? '', body: w => updateLines(view, w, wrap) })
+  const set = (v: UpdateView) => {
+    view = v
+    card.actions = updateText(v).actions.map(a => ({ label: a.label, run: () => void act(a.id) }))
+    local.cards.redo(card.id)
+  }
+  const act = async (id: ActionId) => {
+    if (id === 'now') return quit(75)
+    if (id === 'cancel') return local.cards.dismiss(card.id), cancelReload()
+    if (id === 'wait') {
+      updater.pending = {}
+      local.cards.dismiss(card.id)
+      return toast('clued reloads once nothing runs: the line at the bottom says so, its ✕ cancels.')
+    }
+    if (view.phase !== 'ready') return
+    const target = view.target
+    set({ phase: 'pulling' })
+    const r = await updater.pull(target)
+    if (!r.ok) return set(r.blocked ? { phase: 'blocked', reason: r.error, dir: updater.dir } : { phase: 'pullFailed', error: r.error, dir: updater.dir })
+    if (r.runtime && !reloadBusy()) return quit(75)
+    set({ phase: 'pulled', count: r.count, runtime: r.runtime, launcher: r.launcher, running: runningWords(runningNow()), pending: false })
+  }
+  set(view)
+  localCtx().shown(card)
+  void updater.prepare(runningNow()).then(set, err => set({ phase: 'failed', error: String(err?.message ?? err), dir: updater.dir }))
 }
 
 // ---- The game's hint (game-hint.ts): a line at the bottom of the chat while you wait on Claude ----
@@ -2706,12 +2766,29 @@ function cycleMode() {
   const next = modes[(modes.indexOf(S.permissionMode || 'default') + 1) % modes.length]!
   S.claude.setMode(next)
 }
-/** The line under the status line, as in Claude Code: the permission mode, and how to change it. */
-function modeRow(width: number): string {
+/**
+ * The line under the status line, as in Claude Code: the permission mode, and how to change it. On
+ * its right, quietly, the update notice (update.ts), when there is one: at screen row `row`, the
+ * line starting at column `x` (0-based), so its words can be clicked.
+ */
+function modeRow(width: number, row = 0, x = 0): string {
   const m = MODES[S.permissionMode || 'default'] ?? { label: `⏵⏵ ${S.permissionMode} mode on`, fg: C.yellow }
   // Never wider than the chat: a wrapped last row would scroll the whole screen.
   const label = clip(` ${m.label}`, width)
-  return `${sgr({ fg: m.fg })}${label}${sgr({ fg: C.faint })}${clip(' (shift+tab to cycle)', width - cells(label))}${sgr()}`
+  const hint = ' (shift+tab to cycle)'
+  const notice = row ? updateNotice() : undefined
+  if (notice) {
+    // The notice gets the room it needs: the mode's hint goes first, then the mode's words down to 20 cells.
+    const want = notice.reduce((n, sp) => n + cells(sp.text), 0)
+    const short = clip(label, Math.max(Math.min(cells(label), 20), width - want - 2))
+    const nw = Math.min(want, width - cells(short) - 2)
+    if (nw >= 12) {
+      const withHint = width - cells(short) - nw >= cells(hint) + 2
+      const used = cells(short) + (withHint ? cells(hint) : 0)
+      return `${sgr({ fg: m.fg })}${short}${withHint ? sgr({ fg: C.faint }) + hint : ''}${sgr()}${' '.repeat(width - used - nw)}${lineText(fitNotice(notice, nw), nw, row, x + width - nw)}`
+    }
+  }
+  return `${sgr({ fg: m.fg })}${label}${sgr({ fg: C.faint })}${clip(hint, width - cells(label))}${sgr()}`
 }
 
 function refreshStatus() {
@@ -3480,7 +3557,8 @@ function paint() {
   } else panelCache = { key: panelKey, at: Date.now(), shown: [] }
 
   // Right, bottom up: status line, input, reply bar, prompts; the chat above.
-  const status = [...(S.statusRows.length ? S.statusRows : [`${sgr({ fg: C.gray })} ${modelName(S.model)}  ${S.sessionId ? S.sessionId.slice(0, 8) : 'new session'}${sgr()}`]), modeRow(cw - 1)]
+  // The mode row last: drawn once its screen row is known (its update notice can be clicked).
+  const status = [...(S.statusRows.length ? S.statusRows : [`${sgr({ fg: C.gray })} ${modelName(S.model)}  ${S.sessionId ? S.sessionId.slice(0, 8) : 'new session'}${sgr()}`]), '']
   const bottom = bottomLines(cw - 1)
   // Inside an agent: a pinned banner says so, with the message it works on and the way back.
   const inside = S.agentView === MAIN ? mainAgent() : S.agentView ? S.agents.get(S.agentView) : undefined
@@ -3756,7 +3834,10 @@ function paint() {
   }
   bottom.lines.forEach((l, i) => (frame[top + chatRows + i] += ' ' + lineText(l, cw - 1, top + chatRows + i + 1, cx + 1)))
   S.inputGeo = bottom.textRow == null ? null : { row: top + chatRows + bottom.textRow + 1, col: cx + 4, first: bottom.first!, count: bottom.count!, inner: bottom.inner! }
-  status.forEach((s, i) => (frame[top + chatRows + bottom.lines.length + i] += `${s}${sgr()}\x1b[K`))
+  status.forEach((s, i) => {
+    const r = top + chatRows + bottom.lines.length + i
+    frame[r] += `${i === status.length - 1 ? modeRow(cw - 1, r + 1, cx) : s}${sgr()}\x1b[K`
+  })
 
   let buf = '\x1b[?2026h\x1b[?25l\x1b[H' + picsBefore
   for (let r = 0; r < H; r++) buf += `\x1b[${r + 1};1H` + frame[r] + (frame[r]!.includes('\x1b[K') ? '' : '\x1b[K')
@@ -4010,6 +4091,9 @@ function runCommand(text: string): boolean {
     case 'reload':
       // bin/clued starts the app again on this session when it exits with 75.
       quit(75)
+      return true
+    case 'update':
+      openUpdate(arg)
       return true
     case 'clear':
       start()
@@ -4659,6 +4743,10 @@ function quit(code = 0) {
     if (running.length) S.kept.stopped = Object.fromEntries([...Object.entries(S.kept.stopped ?? {}), ...running.map(a => [a.id, code === 75 ? 'reload' : 'exit'] as const)].slice(-200))
     saveKept(S.sessionId, S.kept, true)
     if (code === 75) writeFileSync(`${homedir()}/.clued/reload`, S.sessionId)
+  } else if (code === 75) {
+    // No session yet (nothing sent): bin/clued starts a new one, rather than leaving you in the shell.
+    mkdirSync(`${homedir()}/.clued`, { recursive: true })
+    writeFileSync(`${homedir()}/.clued/reload`, 'new')
   }
   leave(() => {
     if (S.sessionId && code !== 75) out.write(`Resume this conversation with: clued --resume ${S.sessionId}\n`)
@@ -4828,6 +4916,18 @@ setInterval(() => {
   tick(S.jobs, Date.now())
   if (!S.isWorking) draw()
 }, 15_000)
+
+// The update notice: the clone's refs looked at soon after the start, then each minute, with the
+// daily check on GitHub when it's due (update.ts). A reload waiting for the work to finish goes once
+// nothing has run for a moment.
+setTimeout(() => void updater.poll().catch(() => {}), Math.min(10_000, UPDATE_POLL_MS))
+setInterval(() => void updater.poll().catch(() => {}), UPDATE_POLL_MS)
+setInterval(() => {
+  if (!updater.pending || quitting) return
+  const r = nextPending(updater.pending, reloadBusy(), S.text !== '', Date.now(), UPDATE_SETTLE_MS)
+  updater.pending = r.pending
+  if (r.go) quit(75)
+}, 250)
 
 // The Windows click handler is set up (when it isn't yet) as the app starts, apart from any toast.
 if (notifyMode !== 'off') void clickHandler()

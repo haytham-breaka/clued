@@ -46,6 +46,7 @@ export const ABOUT: Record<string, { args?: string; about: string }> = {
   panel: { about: 'fold the panel' },
   demo: { args: 'on|off', about: 'fake agents on your messages (drawn only, no tokens)' },
   reload: { about: 'restart the app on this session' },
+  update: { args: '[cancel]', about: 'what is new on GitHub, then a fast-forward and a /reload (at once, or once nothing runs); cancel calls off a waiting reload' },
   exit: { about: 'quit' },
 }
 

@@ -39,7 +39,7 @@ mkdir -p ~/.local/bin
 ln -s ~/src/clued/bin/clued ~/.local/bin/clued
 ```
 
-If `command -v clued` then prints nothing, `~/.local/bin` isn't on your PATH: add `export PATH="$HOME/.local/bin:$PATH"` to your `~/.zshrc` or `~/.bashrc`, and open a new terminal. There is nothing to `npm install` and no build step. To update, run `git -C ~/src/clued pull`, then `/reload` in a running clued.
+If `command -v clued` then prints nothing, `~/.local/bin` isn't on your PATH: add `export PATH="$HOME/.local/bin:$PATH"` to your `~/.zshrc` or `~/.bashrc`, and open a new terminal. There is nothing to `npm install` and no build step. To update, type `/update` in clued, or run `clued update` (a fast-forward of the clone, never a merge). clued checks GitHub once a day and says when there's a newer one, and after a `git pull` by hand it says `/reload` uses it ([details](docs/usage.md#updates)).
 
 Optionally, last: `clued setup` installs the extras clued can use, each after a `y`: the diagram tool (`mmdc`) for Mermaid diagrams in replies, the diagram-design skill for Claude and, in Windows Terminal, the font for Arabic. `clued setup --check` only says what's there; `/setup` inside clued does the same ([details](docs/usage.md#setup-the-optional-extras)). `clued bug` reports a bug, as `/bug` does inside clued.
 

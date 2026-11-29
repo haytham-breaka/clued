@@ -16,7 +16,7 @@ const BASH = process.env.CLUED_TEST_BASH || (process.platform === 'darwin' ? '/b
  * A temp dir whose bin/ comes first on PATH, with `bash` (so the scripts' `#!/usr/bin/env bash` is
  * BASH), a fake `node` and `claude`, and links/<name> → ../real/<name> → bin/<name> in the repo.
  * The fake node logs its arguments (and its compile cache variables, to env.log); the first FAKE_RELOADS runs ask for a /reload (exit 75 with
- * ~/.clued/reload holding s<n>), then it exits FAKE_EXIT (0).
+ * ~/.clued/reload holding s<n>, or FAKE_RELOAD_ID), then it exits FAKE_EXIT (0).
  */
 function sandbox() {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'clued-launcher-')))
@@ -32,7 +32,7 @@ function sandbox() {
   fake('node', [
     `echo "\${NODE_COMPILE_CACHE:-}|\${CLUED_COMPILE_CACHE:-}" >> '${dir}/env.log'`,
     `n=$(grep -c '^node' '${log}')`,
-    'if [ "$n" -le "${FAKE_RELOADS:-0}" ]; then mkdir -p "$HOME/.clued"; printf "s%s" "$n" > "$HOME/.clued/reload"; exit 75; fi',
+    'if [ "$n" -le "${FAKE_RELOADS:-0}" ]; then mkdir -p "$HOME/.clued"; printf "%s" "${FAKE_RELOAD_ID:-s$n}" > "$HOME/.clued/reload"; exit 75; fi',
     'exit "${FAKE_EXIT:-0}"',
   ].join('\n'))
   fake('claude', 'exit 0')
@@ -101,6 +101,37 @@ describe(`launchers (${execFileSync(BASH, ['-c', 'echo "bash $BASH_VERSION"'], {
       // Only as the first word: anything else goes to claude as before.
       r = s.run('clued', ['-c', 'setup'])
       assert.deepEqual(r.calls, [`${MAIN} [-c] [setup]`])
+    } finally {
+      s.done()
+    }
+  })
+
+  test('clued update runs the update command, with its flags, and not the app', () => {
+    const s = sandbox()
+    try {
+      let r = s.run('clued', ['update'], { FAKE_EXIT: '1' })
+      assert.equal(r.status, 1)
+      assert.deepEqual(r.calls, [`node [--no-warnings] [${REPO}/app/update-cli.ts]`])
+      r = s.run('clued', ['update', '--help'])
+      assert.equal(r.status, 0)
+      assert.deepEqual(r.calls, [`node [--no-warnings] [${REPO}/app/update-cli.ts] [--help]`])
+      // Not as a later argument.
+      r = s.run('clued', ['--model', 'update'])
+      assert.deepEqual(r.calls, [`${MAIN} [--model] [update]`])
+    } finally {
+      s.done()
+    }
+  })
+
+  test('/reload with no session yet (new) starts it again on a new one, with the other flags', () => {
+    const s = sandbox()
+    try {
+      const r = s.run('clued', ['-c', '--model', 'opus'], { FAKE_RELOADS: '1', FAKE_RELOAD_ID: 'new' })
+      assert.equal(r.status, 0)
+      assert.deepEqual(r.calls, [`${MAIN} [-c] [--model] [opus]`, `${MAIN} [--model] [opus]`])
+      assert.ok(!existsSync(join(s.home, '.clued', 'reload')))
+      const bare = s.run('clued', [], { FAKE_RELOADS: '1', FAKE_RELOAD_ID: 'new' })
+      assert.deepEqual(bare.calls, [MAIN, MAIN])
     } finally {
       s.done()
     }

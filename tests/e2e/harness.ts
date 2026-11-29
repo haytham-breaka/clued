@@ -100,6 +100,11 @@ export async function launch(opts: LaunchOpts = {}) {
     // A toast stays up (it goes after 3.5 s in the app): its row going moves the chat down a row, and
     // a click on its way, at a place looked up a moment before, would land a row off.
     CLUED_TOAST_MS: '600000',
+    // Updates (update.ts): clued's clone is <dir>/clone (from the app's cwd, <dir>/work: short, as
+    // /bug lists the CLUED_* settings), there only when a test's setup makes one (of a temp remote),
+    // never this repo's own clone; and no daily check on GitHub unless a test sets it.
+    CLUED_UPDATE_REPO: '../clone',
+    CLUED_UPDATE_CHECK: 'off',
     FAKE_DIR: dir,
     LANG: 'C.UTF-8',
     LC_ALL: 'C.UTF-8',

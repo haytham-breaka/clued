@@ -33,6 +33,7 @@ The chat comes from Claude Code's own session file (under `~/.claude/projects/`)
 - `cache/`: Mermaid diagrams drawn by `mmdc` (`cache/mermaid/`) and images turned into PNG to draw them (`cache/images/`), each named by what it was made from. Safe to delete at any time.
 - `bug/<time>/`: the images of a `/bug` report, copied there to drag into the issue on GitHub. Deleted after 7 days.
 - `reload`: the session id, for a moment during `/reload`.
+- `update.json`: when clued last checked GitHub for a newer version, and whether it could (see [updates](usage.md#updates)).
 
 Apart from that trimming (and `reload`, gone once the app is back), clued never deletes any of these itself. To change the limits, set these before you start clued (0 turns a limit off):
 
@@ -44,7 +45,8 @@ To remove everything clued keeps, delete `~/.clued`; your sessions stay in Claud
 
 ## Processes
 
-- `bin/clued` is a bash loop around `node app/main.ts`. `/reload` exits with code 75, and the loop starts the app again on the same session.
+- `bin/clued` is a bash loop around `node app/main.ts`. `/reload` exits with code 75, and the loop starts the app again on the same session. `clued update` runs `app/update-cli.ts` instead.
+- Updates (`app/update.ts`): the commit clued started on, compared with the clone's HEAD when its ref files' stamp changes (a stat a minute); the daily `git fetch`, and `/update`'s `git merge --ff-only`, run in a session of their own with `GIT_TERMINAL_PROMPT=0` and no askpass, so git can never ask anything on clued's terminal.
 - `/btw` runs a second Claude Code, forked from the session with `--fork-session` and `--no-session-persistence`, so the side question never enters the session itself.
 - `/plugin` runs Claude Code's own `claude plugin` CLI, then the session reloads its plugins.
 - Notifications (`app/notify.ts`) use the terminal's own notification sequence where it has one, a Windows toast from WSL, `osascript` on macOS or `notify-send` and a sound on Linux. In Windows Terminal a click runs a per-user `clued-focus:` handler that selects the tab through UI Automation (see [usage](usage.md#notifications)).

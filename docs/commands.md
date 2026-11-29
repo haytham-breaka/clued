@@ -44,6 +44,7 @@ Like `claude`, it works on the folder you start it in, and sessions are Claude C
 | `/work folded\|edits\|all` | how much of Claude's work to show |
 | `/panel` | fold the panel |
 | `/reload` | restart on this session |
+| `/update [cancel]` | a newer clued from GitHub: the commits that would come in, then on `↓ update` a fast-forward of the clone (never a merge) and a `/reload`, at once when nothing runs, or when it all finishes or now, as you choose. `cancel` calls off a reload that waits ([details](usage.md#updates)) |
 | `/exit` | quit |
 
 Every other slash command goes to Claude Code as usual.
