@@ -112,6 +112,26 @@ export const ago = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms /
 /** A tool as people read it: an MCP tool by its server and name ("trino: run_sql"), as the chat shows it. */
 const toolName = (tool: string) => tool.replace(/^mcp__([^_]+)__/, '$1: ')
 /**
+ * `items` mapped by `make`, each made the first time it is read: an array to its readers (length,
+ * index, forEach), for lists of which only a few rows show.
+ */
+export function lazyList<T, U>(items: readonly T[], make: (item: T) => U): U[] {
+  const made = new Map<number, U>()
+  const at = (i: number) => {
+    if (!made.has(i)) made.set(i, make(items[i]!))
+    return made.get(i)!
+  }
+  return new Proxy([] as U[], {
+    get(target, k, recv) {
+      if (k === 'length') return items.length
+      if (typeof k === 'string' && /^\d+$/.test(k)) return Number(k) < items.length ? at(Number(k)) : undefined
+      return Reflect.get(target, k, recv)
+    },
+    has: (target, k) => (typeof k === 'string' && /^\d+$/.test(k) ? Number(k) < items.length : Reflect.has(target, k)),
+  })
+}
+
+/**
  * A worker's right-hand note: the tool it waits on, quiet, or the time since its last step. `short`
  * when the panel is narrow (the name needs the room): "Bash 6m", "12s ago".
  */
@@ -603,7 +623,8 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
         ...(p.isLegend && p.query == null ? legendLines(width, p.legend) : [])],
       // A click jumps to the message in the chat. Its status mark opens it as a request: its chain,
       // where it stands, the agents on it.
-      rows: !found.length ? [row(iw, [{ text: '   no message matches', style: { fg: C.faint, italic: true } }])] : found.map(m => {
+      // Built only for the rows that show: a long chat has hundreds of messages, the box shows a few.
+      rows: !found.length ? [row(iw, [{ text: '   no message matches', style: { fg: C.faint, italic: true } }])] : lazyList(found, m => {
         const open = () => p.jumpTo(m.turn)
         const chain = () => p.openRequest(m.turn)
         const isOn = p.requestView === m.turn.key
@@ -625,7 +646,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
         ], [{ text: m.state === 'lost' ? 'reply lost' : m.active ? busyNote : m.queued ? 'in queue' : m.stale ? 'waiting' : `${m.event === 'replied' ? '↩ ' : m.event === 'status' ? '↻ ' : ''}${stamp(m.updatedAt, now)}`, style: { fg: m.state === 'lost' ? C.red : m.active || m.queued ? C.cyan : C.faint }, action: open }])
       }),
       // Under the newest answered messages, the answer's gist (→ 8137); a click opens the reply.
-      extra: found.map((m, i) => {
+      extra: lazyList(found, m => {
         if (!m.replyId || !m.replyText || m.state === 'lost') return undefined
         const go = () => p.openPart(m.replyId!)
         return row(iw, [{ text: '   → ', style: { fg: C.faint }, action: go }, { text: answerGist(m.turn.text, m.replyText, iw - 6), style: { fg: C.gray }, action: go }])

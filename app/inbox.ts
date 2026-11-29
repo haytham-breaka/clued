@@ -318,6 +318,22 @@ export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, li
   for (const turn of turns) (turn.parts ?? []).forEach((part, index) => parts.push({ id: partId(turn, index), turn, index, part, preview: preview(part.text) }))
   const latestFor = new Map<string, PartRef>()
   for (const p of parts) for (const id of p.part.to) latestFor.set(id, p)
+  // Looked up for each message: indexed once (a search each time made this quadratic in a long chat).
+  // Each holds the first match, as a search would find it.
+  const topicById = new Map<string, Board['topics'][number]>()
+  const topicByKey = new Map<string, Board['topics'][number]>()
+  for (const t of board.topics) {
+    if (!topicById.has(t.id)) topicById.set(t.id, t)
+    for (const k of t.messageKeys) if (!topicByKey.has(k)) topicByKey.set(k, t)
+  }
+  const partById = new Map<string, PartRef>()
+  for (const p of parts) if (!partById.has(p.id)) partById.set(p.id, p)
+  const indexOf = new Map<Turn, number>()
+  turns.forEach((t, i) => indexOf.has(t) || indexOf.set(t, i))
+  // Whether a turn from here on is still open.
+  const openFrom: boolean[] = []
+  for (let i = turns.length - 1, open = false; i >= 0; i--) openFrom[i] = open = open || !turns[i]!.isDone
+  const topicOf = (t: Turn) => t.topicId ?? topicByKey.get(t.key)?.id
 
   // Waiting on you: a message whose topic waits on you, through the latest part that answered it,
   // when that part asks something; or any recent part ending on a question you haven't answered since.
@@ -342,19 +358,19 @@ export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, li
   }
   // The topics agents are on: a message merged into one (written in its view) is worked on with it,
   // so the request it continues isn't "not started" while an agent works for the follow-up.
-  const homeOf = (t: Turn) => { const id = topicOfTurn(board, t); return (board.topics.find(x => x.id === id) ?? board.topics.find(x => x.messageKeys.includes(t.key)))?.id }
+  const homeOf = (t: Turn) => { const id = topicOf(t); return ((id != null ? topicById.get(id) : undefined) ?? topicByKey.get(t.key))?.id }
   const busyTopics = new Set(turns.filter(t => live.busy.has(t.key)).map(homeOf).filter((id): id is string => !!id))
   const messages: MessageRef[] = []
   turns.forEach((turn, i) => {
     if (turn.reaction || turn.followUp || turn.deleted || turn.text.startsWith('/')) return
     // Its own id (what parts name), and the topic it lives in now (merged ones live in another).
-    const topicId = topicOfTurn(board, turn)
-    const topic = board.topics.find(t => t.id === topicId) ?? board.topics.find(t => t.messageKeys.includes(turn.key))
+    const topicId = topicOf(turn)
+    const topic = (topicId != null ? topicById.get(topicId) : undefined) ?? topicByKey.get(turn.key)
     const by = answeredBy[i]
     const own = by?.parts?.find(p => topicId && p.to.includes(topicId))
     // The latest reply naming this message, or the topic it merged into (a closing report may name either).
     const named = [topicId, topic?.id].map(id => (id ? latestFor.get(id) : undefined)).filter((x): x is PartRef => !!x)
-    const latest = named.sort((a, b) => turns.indexOf(a.turn) - turns.indexOf(b.turn) || a.index - b.index).at(-1)
+    const latest = named.sort((a, b) => indexOf.get(a.turn)! - indexOf.get(b.turn)! || a.index - b.index).at(-1)
     // A message with a topic is answered only by a part naming it (unmarked text names everyone it
     // answers). Taking the answer's first part instead linked "answered" to some other message's reply
     // when its own reply never arrived. History from before the app has no topics: there it is the answer.
@@ -365,7 +381,7 @@ export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, li
     const isBusy = live.busy.has(turn.key) || (!!topic && busyTopics.has(topic.id)) || guessed
     // "claude" after a settled tag means Claude still owes work: an "OK, I'll do it" is not done.
     const owes = !!topic && !topic.isProvisional && topic.status === 'claude'
-    const reply = replyId ? parts.find(p => p.id === replyId) : undefined
+    const reply = replyId ? partById.get(replyId) : undefined
     // A topic waiting on you shows ✋ on the messages whose reply asked (askedBy). Boards from before
     // that: a follow-up merged in waits only if its own latest reply asks something.
     const merged = !!topicId && !!topic && topic.id !== topicId
@@ -374,7 +390,7 @@ export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, li
       ? waitsOnYou ? 'me' : owes || isBusy ? 'progress' : 'done'
       // Not answered yet only while no finished answer came after it: an old message Claude answered
       // without naming it (a ✅, a lost reply) is not "in progress" each time Claude works.
-      : !by && turns.slice(i).some(t => !t.isDone) ? 'claude' : isBusy ? 'progress' : turn.error ? 'failed'
+      : !by && openFrom[i] ? 'claude' : isBusy ? 'progress' : turn.error ? 'failed'
       // A reaction can be the whole reply (✅ done); a topic Claude's tag settled had a reply that got lost.
       : live.reacted?.has(turn.key) ? 'done' : topic && !topic.isProvisional ? 'lost' : 'none'
     const stale = state === 'progress' && !live.isWorking && !isBusy && live.now - (topic?.updatedAt ?? turn.at) > STALE_MS

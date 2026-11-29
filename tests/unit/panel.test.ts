@@ -2,7 +2,7 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { keyOf } from '../../hooks/model.ts'
 import type { MessageRef } from '../../app/inbox.ts'
-import { panelLines, workersOf } from '../../app/panel.ts'
+import { lazyList, panelLines, workersOf } from '../../app/panel.ts'
 import type { Agent, PanelCtx } from '../../app/panel.ts'
 import type { Turn } from '../../app/session.ts'
 import { C } from '../../app/text.ts'
@@ -204,5 +204,35 @@ describe('saved messages', () => {
     assert.ok(star.map(s => s.text).join('').includes('2'))
     star.find(s => s.text === '★')!.action!()
     assert.deepEqual(opened, ['part:k2:0'])
+  })
+})
+
+describe('rows built only where they show', () => {
+  test('lazyList: an array to its readers, each item made once, the first time it is read', () => {
+    const made: number[] = []
+    const l = lazyList([1, 2, 3], n => (made.push(n), n * 10))
+    assert.equal(l.length, 3)
+    assert.deepEqual(made, [])
+    assert.equal(l[1], 20)
+    assert.equal(l[1], 20)
+    assert.equal(l[5], undefined)
+    assert.deepEqual(made, [2])
+    const seen: number[] = []
+    l.forEach((x, i) => seen.push(x + i))
+    assert.deepEqual(seen, [10, 21, 32])
+    assert.deepEqual(made, [2, 1, 3])
+  })
+
+  test('a long list of your messages: the rows that show, the same as when all were built, and the scroll bar', () => {
+    const refs = Array.from({ length: 300 }, (_, i): MessageRef => ({ turn: turn(`message number ${i}`), state: 'done', updatedAt: NOW - i * 60_000, event: 'replied', replyId: `r${i}`, replyText: `The answer to ${i} is ${i * 2}.` }))
+    const p = ctx(refs, { height: 30, scroll: { recent: 40 } })
+    const shown = text(p)
+    assert.ok(shown.some(l => l.includes('message number 40')), shown.join('\n'))
+    assert.ok(!shown.some(l => l.includes('message number 39 ')))
+    assert.ok(shown.some(l => l.startsWith('▐')), 'the bar shows where the box is')
+    // Few enough to all show: each with its answer's gist under it, as before.
+    const few = text(ctx(refs.slice(0, 3), { height: 60 }))
+    assert.deepEqual(few.filter(l => l.includes('message number') || l.includes('→')).map(l => l.trim().replace(/ +/g, ' ').replace(/ ↩ .*/, '')),
+      ['✓ message number 0', '→ The answer to 0 is 0.', '✓ message number 1', '→ The answer to 1 is 2.', '✓ message number 2', '→ The answer to 2 is 4.'])
   })
 })
