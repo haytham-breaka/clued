@@ -1,5 +1,5 @@
-Frozen 2026-11-25T20:27:37+04:00. sha256 and mtime of the originals at that moment:
-e2b7b5727df8a136131e373347c08ed9d95052311a512c54e263711ba4dd6306  20:16:49  hooks/model.ts
-42f0b7fe015cdaaec2cae5030a4a63b9794e2c800b5528d39e08cf580e2a9d7f  20:15:51  app/inbox.ts
-428efddc3cb002ae55e77216ee7e9bddf5e0fa54dfe22264ad8ad16062ed9009  20:17:15  app/main.ts
-model.ts and inbox.ts here are those files with import paths changed; guide.ts holds main.ts's APP_GUIDE lines (main-app-guide.txt).
+Frozen 2026-11-29T22:29:49+04:00. sha256 and mtime of the originals at that moment:
+8852edcfcdc7da12a8165c0e27845ee46475158dc26651c2f8f83a2b295390ac  22:26:29  hooks/model.ts
+dc0a26b0d0abf61b05b1c3a21d3b8c7be4f64f2aa7e389726983ec7811bc9f73  22:26:29  app/inbox.ts
+95aa999f320af87b9e04125bab64ee2664290ec0c90d0c4065a55d6440b5d19b  22:26:29  app/main.ts
+model.ts and inbox.ts here are those files with import paths changed; guide.ts holds main.ts's APP_GUIDE (main-app-guide.txt) and its busy note line.

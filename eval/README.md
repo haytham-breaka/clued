@@ -7,10 +7,11 @@ Runs the same conversations through Claude Code two ways and compares cost, cont
   - **The note:**
     - It comes from `flatBrief()`, and includes the quoted message when the user replies to a bubble.
     - "It asks N things: T1.1 …" is appended when `questionsOf()` finds several questions.
+    - A message sent while a turn runs gets `submit()`'s "Sent while you were working on T…: answer it in its own part …" line. The app names every turn not done yet; Claude Code has usually taken in the latest message by then, which ends the earlier turns, so the eval names that one.
   - **Status updates.** A quoted reply moves its topic back to "on Claude"; otherwise a plain answer moves the one open question back, as `submit()` does.
   - **Settling.** After every `result`, the board is settled with `settleTurn(…, { flat: true })`, as `finishTurn()` does.
 - **B, plain:** the same process, flags, model and messages, without `--append-system-prompt` and without notes. A quoted reply is sent as the quote in `> ` lines above the user's text, so both arms get the same information.
-- **C, threadline + chain** (the `chain` set): A, plus the request's chain when the quoted message is from before a compaction, as `chainFor()` in `app/main.ts` adds it. The note gains `chainNote()`'s lines: the request's first message, then its last few messages and reply parts, in order, trimmed to about 2,000 characters. In the eval, the request is the quoted part's topic: its messages and the reply parts naming it.
+- **C, threadline + chain** (the `chain` set): A, plus the request's chain when the quoted message is from before a compaction, as `chainFor()` in `app/main.ts` adds it. The note gains `chainNote()`'s lines: the request's first message, then its last few messages and reply parts, in order, trimmed to about 2,000 characters. In the eval, the request is the quoted part's topic: its messages and the reply parts naming it. `chain-long` puts its details past the 500 characters `chainNote()` keeps of the request's first message, so the chain holds none of them.
 
 ## Frozen app code
 
@@ -18,14 +19,15 @@ Runs the same conversations through Claude Code two ways and compares cost, cont
 
 - `model.ts` is a copy of `hooks/model.ts`.
 - `inbox.ts` is a copy of `app/inbox.ts`.
-- `guide.ts` holds `APP_GUIDE`, built from `FLAT_GUIDE`, `REPLY_GUIDE` and the bubble/reaction lines of `app/main.ts`.
+- `guide.ts` holds `APP_GUIDE` (`FLAT_GUIDE`, `REPLY_GUIDE` and every other line of `app/main.ts`'s `APP_GUIDE` block), and `busyNote()`, the note line for a message sent while Claude works. `freeze.sh` writes it; don't edit it by hand.
 
 `main.ts` itself can't be imported, because importing it starts the TUI.
 
 Take a snapshot with `eval/freeze.sh`, which:
 
 - copies the two files and fixes their import paths;
-- checks that `main.ts`'s APP_GUIDE lines still match `guide.ts`;
+- copies `main.ts`'s whole `const APP_GUIDE = [` … `].join(' ')` block to `main-app-guide.txt` and writes `guide.ts` from it, however many lines it has. It refuses when the block holds anything but `FLAT_GUIDE`, `REPLY_GUIDE` and plain string lines, or when the busy note line is missing, since `guide.ts` couldn't rebuild those;
+- checks that `guide.ts` then holds exactly `main.ts`'s block and note line;
 - refuses if a source changed in the last 60 seconds;
 - writes the time and hashes to `frozen/SOURCES.txt`.
 
@@ -35,7 +37,7 @@ Each `results.json` stores `frozen.sha256`, `frozen.sources`, and the full `APP_
 
 ```sh
 eval/freeze.sh                                                   # snapshot app code (when it changed)
-node --no-warnings eval/run.ts --set hard --reps 5 --concurrency 3 --judge --budget 25
+node --no-warnings eval/run.ts --set hard --reps 5 --concurrency 3 --judge --seed 7 --budget 15 --out ~/clued-eval-data/<date>/hard   # raw data outside the repo
 node --no-warnings eval/run.ts --set baseline                    # the 5 easy pilot scenarios
 node --no-warnings eval/run.ts --model opus --reps 1             # another model (both arms and the judge)
 node --no-warnings eval/run.ts --rescore eval/results/hard [--judge]   # score saved runs again; no new sessions
@@ -44,7 +46,7 @@ node --no-warnings eval/run.ts --scenarios burst --reps 5 --concurrency 2 --seed
 
 | flag | default | meaning |
 |---|---|---|
-| `--set` | `hard` | `hard` (`scenarios-hard.json` on `fixture-hard/`), `baseline` (`scenarios.json` on `fixture/`), `chain` (`scenarios-chain.json` on `fixture-hard/`), or `all` |
+| `--set` | `hard` | `hard` (`scenarios-hard.json` on `fixture-hard/`; 9 scenarios since `burst` joined it), `baseline` (`scenarios.json` on `fixture/`), `chain` (`scenarios-chain.json` on `fixture-hard/`), or `all` |
 | `--reps` | `1` | runs per scenario per arm. The arm order is shuffled per repeat (seeded by `--seed`). |
 | `--concurrency` | `1` | runs at once |
 | `--model` | `sonnet` | `claude --model`, for both arms and the judge |
@@ -53,7 +55,7 @@ node --no-warnings eval/run.ts --scenarios burst --reps 5 --concurrency 2 --seed
 | `--max-turns` | `12` | `--max-turns` for each claude process (applies per turn) |
 | `--scenarios`, `--arms` | all, `A,B` | subsets; `C` is the chain arm (`--set chain --arms A,B,C`) |
 | `--judge` | off | one blind-judge call per run |
-| `--out` | `eval/results/run-<time>` | where `results.json`, `summary.md` and `raw/<scenario>-<arm>-r<rep>.jsonl` go |
+| `--out` | `eval/results/run-<time>` | where `results.json`, `summary.md` and `raw/<scenario>-<arm>-r<rep>.jsonl` go. `results.json` holds Claude's replies and `raw/` the streams: point `--out` outside the repo (only `raw/` and logs are gitignored) |
 | `--keep-tmp`, `--quiet-ms`, `--timeout-min` | off, `6000`, `12` | keep temp dirs; how long the stream must stay quiet after the last `result`; the limit per run |
 
 **Order and budget.**

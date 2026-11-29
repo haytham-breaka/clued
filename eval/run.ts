@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 // Frozen copies of hooks/model.ts and app/inbox.ts, and APP_GUIDE from app/main.ts (see frozen/SOURCES.txt).
 import { chainNote, emptyBoard, flatBrief, FLAT_GUIDE, keyOf, parseTag, raiseTopic, settleTurn, stripTag } from './frozen/model.ts'
 import { hasMarks, lostRepliesPrompt, preview, questionsOf, REPLY_GUIDE, splitAnswer, stripMarks } from './frozen/inbox.ts'
-import { APP_GUIDE } from './frozen/guide.ts'
+import { APP_GUIDE, busyNote } from './frozen/guide.ts'
 import type { Board } from '../types/index.d.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -334,6 +334,9 @@ async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts
       const raised = raiseTopic(board, { text: m.text, key: keyOf(m.text), replyTo: null }, now)
       topicId = raised.topicId
       note = flatBrief(raised.board, raised.topicId, q ? [{ who: m.quote!.who, text: q.text, ...(q.topics ? { topics: q.topics } : {}) }] : [])
+      // As submit(): a message sent while Claude works says so. The app names the turns not done yet; Claude Code
+      // has usually taken in the latest one (which ends the earlier ones), so that is the one named here.
+      if (midTurn && sinceResult.length) note = `${note}\n${busyNote(sinceResult.slice(-1), raised)}`
       if (arm === 'C' && m.quote && q) {
         const chain = chainFor(run, m.quote, q)
         if (chain) note = `${note}\n${chain}`
@@ -503,7 +506,7 @@ function segments(s: string): string[] {
 const reactionOnly = (text: string) => {
   if (plain(text)) return undefined
   try {
-    const react = JSON.parse(text.match(/<threadline>\s*(\{[\s\S]*\})\s*<\/threadline>/)?.[1] ?? '{}').react
+    const react = JSON.parse(text.match(/<(?:clued|threadline)>\s*(\{[\s\S]*\})\s*<\/(?:clued|threadline)>/)?.[1] ?? '{}').react
     return typeof react === 'string' ? react : undefined
   } catch {
     return undefined
@@ -787,7 +790,7 @@ function summary(rows: Row[], o: Opts, spent: number, stopped: string): string {
     // Overhead: first call of each run, A − B (same history except APP_GUIDE and the first note).
     const firsts = (arm: Arm) => rs.filter(r => r.run.arm === arm).map(r => totals(r.run).firstContext)
     const notes = aRuns.flatMap(r => r.run.sent.map(s => s.note?.length ?? 0))
-    const tagChars = aRuns.flatMap(r => r.run.results.map(x => x.text.match(/<threadline>[\s\S]*?<\/threadline>/)?.[0].length ?? 0))
+    const tagChars = aRuns.flatMap(r => r.run.results.map(x => x.text.match(/<(?:clued|threadline)>[\s\S]*?<\/(?:clued|threadline)>/g)?.join('').length ?? 0))
     L.push('', '### Arm A overhead', '')
     const byScenario = [...new Set(rs.map(r => r.sc.id))].map(id => {
       const a = rs.filter(r => r.sc.id === id && r.run.arm === 'A').map(r => totals(r.run).firstContext)

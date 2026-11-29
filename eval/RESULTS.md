@@ -1,5 +1,195 @@
 # Results
 
+## Today's code against 2026-11-25 (2026-11-29)
+
+**Question.** Since the bigger run on 2026-11-25, clued gained images, diagrams, diffs, background work and answers written mid-turn, and each brought guide lines. What does clued add to each turn now, and how have its cost and its answers changed, against plain Claude Code?
+
+**Short answer.**
+- **The guide grew by two thirds: 3,423 chars (about 1,080 tokens) to 5,710 (about 1,820).** Measured on the first call, the overhead of A over B went from +1,088 tokens to +1,832. Pictures and diagrams account for 1,161 chars of the growth, background work for 560, and mid-turn answers for 289.
+- **clued's premium per session doubled: +9% to +19%.** On the 8 scenarios both runs share, A now costs $0.0860 a session against $0.0722 for plain Claude Code (Nov 25: $0.0800 against $0.0732). Plain Claude Code's cost didn't move (−$0.0010, p = 0.25), so the change is clued's: +$0.0070 per session (p < 0.001). About half of it is the bigger guide. A quarter is the ask-again turn for replies that never arrived (#30, not in the Nov 25 run). The rest is output.
+- **Answers: no change, and no difference between the arms.** The judge found 100% of messages answered fully, correctly and clearly in both arms; nothing was misattributed, and every correction was followed. clued answered all 59 mid-turn messages in a part of their own. Made-up tag ids went from 6 to 0, and bare ✅ replies from 6 to 2.
+- **One thing got worse in both arms:** "Halve that." quoting the nails row now edits the file in 2 of 5 runs per arm (Nov 25: clued 5/5, plain 4/5). In the other runs Claude works out 60 and asks first. Both arms moved, so this comes from Claude Code or the model, not from clued.
+- **The chain's 500-char clip loses a detail further into a long paste, and the chain then can't help.** In the new `chain-long` scenario, every arm answered right exactly when the compaction summary happened to keep the detail: clued with the chain 4/5, clued 3/5, plain 1/5. When the detail is inside the clip (`chain-paste`), the chain recovered it 5/5, against 0/5 for clued without it and 1/5 for plain.
+
+### Token audit (no API calls)
+
+What clued adds to each turn, from the code. Tokens are at 3.14 chars a token, the ratio of the measured first-call overhead to the guide's length.
+
+**The guide.** `APP_GUIDE` goes once, through `--append-system-prompt`, into the system prompt.
+
+| part of APP_GUIDE | chars | ≈ tokens | share | new since |
+|---|---|---|---|---|
+| FLAT_GUIDE: the tag, statuses, `same_as`, 👍 as a go-ahead | 715 | 228 | 12.5% | |
+| split into `<<reply>>` parts | 493 | 157 | 8.6% | |
+| ask at the end of the part, as a question | 135 | 43 | 2.4% | |
+| AskUserQuestion for choices | 115 | 37 | 2.0% | 20:27 freeze (#1) |
+| numbered questions (T90.1) | 193 | 61 | 3.4% | |
+| `"about"` links for references that don't quote | 317 | 101 | 5.6% | |
+| write an answer as soon as it's ready, mid-turn | 324 | 103 | 5.7% | 20:27 freeze |
+| a message sent while you work gets its own part | 289 | 92 | 5.1% | today (#50) |
+| a background agent for a long job | 176 | 56 | 3.1% | |
+| update the topics still "on Claude" | 244 | 78 | 4.3% | |
+| done only when finished, with a closing reply | 340 | 108 | 6.0% | |
+| bubbles; keep narration short | 187 | 60 | 3.3% | |
+| long waits in the background | 357 | 114 | 6.3% | today (#59) |
+| a turn a background notification started | 203 | 65 | 3.6% | today (#73) |
+| reactions (✅ 👍 👀 🎉) | 442 | 141 | 7.7% | |
+| images and mermaid | 224 | 71 | 3.9% | today (#80) |
+| the diagram-design skill line | 438 | 139 | 7.7% | today (#100) |
+| pictures unasked | 161 | 51 | 2.8% | today (#89) |
+| solid background, strong contrast | 189 | 60 | 3.3% | today (#99) |
+| diffs as a ` ```diff ` block | 149 | 47 | 2.6% | today (#103) |
+| **APP_GUIDE** | **5,710** | **≈1,820** | 100% | |
+
+| snapshot | FLAT_GUIDE | REPLY_GUIDE | main.ts lines | APP_GUIDE | first-call A − B (measured) |
+|---|---|---|---|---|---|
+| Nov 25 03:30, the bigger run | 735 | 2,051 | 635 | 3,423 | +1,088 tokens |
+| Nov 25 20:27, the chain run | 715 | 2,345 | 630 | 3,692 | |
+| today (`main` 0f4d5c7) | 715 | 2,635 | 2,358 | 5,710 (+67%) | +1,832 tokens (+744) |
+
+The 03:30 → 20:27 change is mostly the rename to clued, the dropped "write every part in your final message", and the mid-turn answer lines. Everything since 20:27 (+2,018 chars) is in the rows marked "today".
+
+**Cached or paid on every turn.** Claude Code caches the system prompt, and the eval's costs fit its 1-hour cache writes exactly: $4 per million tokens on Sonnet 5.5, twice the input price (implied $4.01-4.04 on every run).
+- **The guide** is written to the cache once per session, then read at $0.10 per million on every call. At 1,820 tokens that is $0.0073 for the write, plus about $0.0002 a call: about $0.009 per 10-call session, 10% of a clued session here (Nov 25: about $0.0054). A session idle for more than an hour writes it again.
+- **The note** is part of the user's message, so it is paid as new input once (written to the cache) and read on every later call.
+  - A typical note is "[clued] This message is topic T5." plus a "Still open:" line: 95 chars median today, about 30 tokens. The mean was 141 chars (Nov 25: 107), because a message sent mid-turn now carries the 136-char "Sent while you were working on T4: …" line; mid-turn notes average 309 chars (Nov 25: 173). The largest note in these runs was 564 chars.
+  - The largest note #93's caps allow is about 5,350 chars, about 1,700 tokens: one 600-char quote, the chain (2,206 chars with its labels), 8 open topics with 6-word titles (395), 8 named agents (1,233), the busy line, a reactions line, and 6 numbered questions (557). It is 0.17% of the 1M window, and 7% of the 24,700-token context these sessions end with. Eight quotes in place of one quote and the chain come to about 5,180. The "It asks N things" line has no cap: every question in the message is listed, at up to about 90 chars each.
+
+**Suggested trims, for a later PR (this one doesn't change the guide).** About 1,370 chars (24%, about 440 tokens, about $0.0022 a session):
+
+| lines | now | suggested wording | saves |
+|---|---|---|---|
+| long waits, notification turns, REPLY's background agent (they overlap) | 738 | "Run anything that takes over about a minute (CI, merges, polling, long tests) in the background (Bash run_in_background, or an agent) and keep answering: messages are only read between tool calls. When background work ends, start each part about it with <<reply Tn>> for the message it was for; if it brings nothing new, write nothing." | 403 |
+| write when ready, mid-turn messages (they say the same twice, and the busy note says it a third time) | 614 | "Write each answer as soon as it is ready, as its own part, even between tool calls (it reaches the user at once), ending with a tag line for the messages it settles; your last tag still lists every topic. A message sent while you work reaches you at your next step: answer it in its own part, then go on. Listing it in a tag is not an answer." | 272 |
+| images, pictures unasked, contrast | 576 | "To show an image or chart, write a PNG (solid background, strong contrast: it is also opened in image viewers) and put ![what it is](/absolute/path.png) on its own line; a \`\`\`mermaid block is drawn as a diagram. Use one unasked when a picture explains better than text: a flow, an architecture, a comparison, numbers." | 259 |
+| the diagram-design skill | 438 | "With the diagram-design skill, draw explanatory and architecture diagrams with it, skipping its plan pause: HTML in a temp folder, a PNG from its scripts/export_png.py (its venv python at ~/.local/share/diagram-design-venv/bin/python if present, else python3), shown with ![…](/absolute/path.png)." Better still, add the line only when `/setup` has installed the skill: it is 7.7% of the guide in every session without it. | 141 (438 without the skill) |
+| reactions | 442 | "To react to the user's latest message, add "react" to your tag (they like it): "✅" a small request done with nothing more to say (the whole reply); "👍" noted (an FYI, a decision, a go-ahead); "👀" seen, on it (sent while you were busy); "🎉" good news. A reaction can come with a reply; none for praise alone." | 132 |
+| done only when finished | 340 | "A request is "claude" while you still owe work on it (also right after "I will do it"); when you finish it, even later or in the background, reply to its id ("Done: ..." in a line) and mark it "done". If you can't finish it, say so in a reply to its id." | 87 |
+| `"about"` links | 317 | "When a message refers to an earlier one without quoting it (a follow-up, a fix, "the second thing I asked", an answer to your question), add "about":"<its id>" to its tag entry ("same_as" if it continues that subject), so the app links the two." | 73 |
+
+Any trim should be checked with this hard set before it ships: the mid-turn lines are the ones the busy note and the ask-again depend on.
+
+### Hard set
+
+**Set-up** (`--set hard --reps 5 --concurrency 3 --judge --seed 7 --budget 15`), as on Nov 25:
+- `--model sonnet`, which still resolves to `claude-sonnet-5-5` (1M context), the model Nov 25 used. Claude Code 2.1.332 (Nov 25: 2.1.331).
+- 9 scenarios × 2 arms × 5 repeats, 90 runs, every one judged blind. `burst` joined the hard set after the Nov 25 run, so the comparison below uses the 8 scenarios both runs share (80 runs each); `burst` is reported apart.
+- App code frozen at `main` 0f4d5c7. `freeze.sh` now copies `main.ts`'s whole APP_GUIDE block (it had grown from 6 lines to 22) and the note line for a message sent mid-turn, and checks the copy against `main.ts`.
+
+**Harness changes** before the run, so arm A sends what the app sends today:
+- A message sent while a turn runs gets the app's "Sent while you were working on T…" note line (#50).
+- After the run, a fix: since the tag became `<clued>`, the scorer and the judge no longer recognised reaction-only replies, so a bare ✅ read as no reply. Fixed, and re-scored with `--rescore --judge`, which re-judged the 2 runs whose transcript changed ($0.03). The same fix makes the summary's tag sizes count `<clued>` tags.
+
+**Per arm, the 8 shared scenarios (40 runs per arm per date; mean ± sd per run).** "Δ" is today − Nov 25, and "change in A − B" is (A − B today) − (A − B on Nov 25). Every difference is the mean over scenarios of the per-scenario difference, with a two-sided permutation p: labels shuffled within each scenario (within each scenario and arm for the change), 5,000 shuffles.
+
+| metric | A Nov 25 | A today | B Nov 25 | B today | Δ A (p) | Δ B (p) | A − B Nov 25 | A − B today (p) | change in A − B (p) |
+|---|---|---|---|---|---|---|---|---|---|
+| cost per run | $0.0800 ± 0.0236 | $0.0860 ± 0.0235 | $0.0732 ± 0.0193 | $0.0722 ± 0.0198 | +$0.0060 (<0.001) | −$0.0010 (0.25) | +$0.0068 (+9%) | +$0.0139 (+19%, <0.001) | +$0.0070 (<0.001) |
+| input tokens (all) | 228,779 | 240,449 | 229,905 | 224,041 | +11,670 (0.09) | −5,865 (0.11) | −1,127 | +16,408 (0.014) | +17,535 (0.022) |
+| … cache read | 218,340 | 229,114 | 220,792 | 214,955 | +10,774 (0.12) | −5,837 (0.11) | −2,453 | +14,159 (0.035) | +16,611 (0.030) |
+| … cache write | 10,418 | 11,314 | 9,091 | 9,064 | +896 (<0.001) | −27 (0.76) | +1,327 | +2,250 (<0.001) | +923 (<0.001) |
+| … fresh input | 20 | 21 | 22 | 21 | 0 | −1 | −1 | 0 | +1 (0.17) |
+| output tokens | 1,630 ± 710 | 1,767 ± 696 | 1,457 ± 493 | 1,426 ± 512 | +136 (0.002) | −32 (0.38) | +173 | +341 (<0.001) | +168 (0.003) |
+| cache ratio | 94.4% | 94.2% | 95.1% | 94.9% | | | −0.8 pt | −0.7 pt (<0.001) | +0.1 pt (0.61) |
+| API calls per run | 10.2 | 10.3 | 10.8 | 10.6 | +0.1 | −0.3 | −0.7 | −0.2 (0.48) | +0.4 (0.17) |
+| context at the first call | 20,559 | 21,328 | 19,460 | 19,486 | +769 | +26 | +1,100 | +1,843 (<0.001) | +743 (<0.001) |
+| context at the last call | 23,820 ± 1,356 | 24,711 ± 1,279 | 22,484 ± 1,056 | 22,452 ± 1,059 | +891 (<0.001) | −32 (0.72) | +1,336 | +2,259 (<0.001) | +923 (<0.001) |
+| turn time (Σ `duration_ms`) | 18.6 s | 17.9 s | 20.8 s | 16.2 s | −0.7 s (0.36) | −4.6 s (0.002) | −2.2 s | +1.8 s (<0.001) | +3.9 s (0.19) |
+| answered in a final answer (regex) | 97.8% | 98.1% | 99.2% | 99.2% | | | −1.3 pt | −1.1 pt (0.22) | 0 |
+| … counting A's reaction-only replies and its mid-turn parts | 230/230 | 230/230 | 228/230 | 228/230 | | | | | |
+| attributed (plain-text rubric) | 97.6% | 97.9% | 99.0% | 99.0% | | | −1.3 pt | −1.1 pt (0.30) | |
+| mid-turn messages answered in the final answer | 56/56 | 55/59 | 56/58 | 56/58 | | | | | |
+| … counting A's mid-turn parts | 56/56 | 59/59 | | | | | | | |
+| project checks passed | 100% | 98.3% | 99.4% | 98.3% | −1.7 pt (0.17) | −1.1 pt (0.53) | | | |
+| judge: answered fully | 99.6% | 100% | 100% | 100% | | | | | |
+| judge: correct | 100% | 100% | 100% | 100% | | | | | |
+| judge: clear which reply answers it | 99.0% | 100% | 100% | 100% | | | | | |
+| judge: misattributed messages | 0 | 0 | 0 | 0 | | | | | |
+| judge: corrections followed | 100% | 100% | 100% | 100% | | | | | |
+
+**Today, all 9 scenarios (45 runs per arm):** A $0.0874 ± 0.0226 against B $0.0726 ± 0.0187 (+$0.0148, +20%, p < 0.001); output 1,822 against 1,456 (+366, p < 0.001); context at the last call 24,936 against 22,539 (+2,397). Every judge measure is 100% in both arms.
+
+**Per scenario, cost per run (mean over 5 runs).** "asked again" counts A's runs where some reply never arrived and the harness asked for it again, as the app does (#30).
+
+| scenario | A Nov 25 | A today | B Nov 25 | B today | A vs B Nov 25 | A vs B today | output A vs B, Nov 25 | today | asked again |
+|---|---|---|---|---|---|---|---|---|---|
+| numbered | 0.0497 | 0.0543 ± 0.0022 | 0.0461 | 0.0466 ± 0.0008 | +8% | +16% | −3% | +1% | 0/5 |
+| continuation | 0.0775 | 0.0809 ± 0.0013 | 0.0673 | 0.0683 ± 0.0016 | +15% | +18% | +26% | +24% | 0/5 |
+| open-question | 0.0809 | 0.0903 ± 0.0055 | 0.0809 | 0.0803 ± 0.0018 | 0% | +12% | −8% | +10% | 0/5 |
+| late-correction | 0.0834 | 0.0888 ± 0.0012 | 0.0746 | 0.0728 ± 0.0031 | +12% | +22% | +19% | +27% | 0/5 |
+| midturn-edits | 0.0681 | 0.0737 ± 0.0042 | 0.0664 | 0.0667 ± 0.0030 | +3% | +11% | −6% | +1% | 2/5 |
+| quotes | 0.0793 | 0.0838 ± 0.0059 | 0.0738 | 0.0679 ± 0.0096 | +7% | +23% | +12% | +35% | 0/5 |
+| midturn-flood | 0.0673 | 0.0781 ± 0.0013 | 0.0609 | 0.0582 ± 0.0008 | +10% | +34% | +5% | +51% | 5/5 |
+| interleaved | 0.1339 | 0.1384 ± 0.0163 | 0.1155 | 0.1166 ± 0.0018 | +16% | +19% | +33% | +36% | 3/5 |
+| burst (new to the set) | | 0.0986 ± 0.0064 | | 0.0760 ± 0.0023 | | +30% | | +34% | 5/5 |
+
+`burst` against its Nov 25 run with asking again (`results/burst2/summary-retry.md`, clued only): $0.0986 against $0.0897, and the judge found 100% of messages answered against 98%.
+
+### What changed between the two snapshots, and what explains the difference
+
+From `main` at the Nov 25 03:30 freeze to 0f4d5c7:
+1. **The guide: +2,287 chars, +744 tokens on every call.** Priced alone, that is $0.0037 a run, about half of the +$0.0070: written once at $4 a million ($0.0030) and read on each of about 10 calls ($0.0008). In all, A's cache writes grew by 923 tokens a run against plain, and its cache reads by 16,611.
+2. **Asking again for replies that never arrived (#30).** The Nov 25 run predates it. It fired in 10 of the 40 shared A runs (midturn-flood 5/5, interleaved 3/5, midturn-edits 2/5) and in all 5 `burst` runs, each time for messages whose tag said done but that no reply part named. The answering turns cost $0.069 over the 40 runs, about $0.0017 a run, a quarter of the change. They make midturn-flood the dearest scenario relative to plain (+34%).
+3. **Output: +168 tokens a run against plain** (p = 0.003). The tag didn't grow (166 chars per final answer against 174); the extra is in the answers and the thinking, and in the asked-again replies. Most of it is in open-question (+400 tokens) and midturn-flood (+325).
+4. **Mid-turn answers.** Today's guide asks for each answer as its own part as soon as it's ready, and the busy note repeats it on each mid-turn message. clued answered every mid-turn message (59/59), 4 of them only in a part written between tool calls. The regex rubric reads only the final `result` and counts those 4 as missing; the app shows them, and the judge counted them answered. Plain Claude Code again left 2 mid-turn answers only in its narration (`midturn-flood` r2 and r3, the port), as on Nov 25.
+5. **Reactions.** Bare ✅ replies went from 6 to 2 (both "Change that port to 9000." in `interleaved`). "Change it to 8443." in `quotes` got a written confirmation every time.
+6. **Tags.** No made-up ids (Nov 25: 6 `T1-discount` entries). The one attribution gap left is unchanged: in `interleaved`, the answer to "List their names." is still filed under the next message too in all 5 runs (shared).
+7. **Not clued: "Halve that."** In both arms, Claude now worked out 60 and asked "Should I set nails to 60?" in 3 of 5 runs instead of editing. Plain Claude Code got cheaper in `quotes` for the same reason (fewer tool calls). The model id is the same, so the likeliest cause is Claude Code 2.1.332.
+8. **Time.** Plain Claude Code's turn time fell 4.6 s, mostly because the Nov 25 run had a 137 s hung heredoc. clued is now 1.8 s a session slower (p < 0.001): the asked-again turns.
+
+### Chain set: a detail past the chain's 500-char clip
+
+`chainNote()` keeps the first 500 characters of the request's first message (`firstMax` in `hooks/model.ts`). The new scenario `chain-long` tests a detail past it.
+- **`chain-long`:** a 1,208-char staging `.env`, pasted "for reference only". `SEARCH_HOST` and `SEARCH_PORT` sit at characters 755-795 (mid-paste) and `SEARCH_INDEX` at 1,103 (near the end). After the log, the edit and `/compact`, the user quotes Claude's review of the file and asks: "Using that env file, give me the full URL of the staging search index: host, port and index name." Each of the two details is scored on its own.
+- **`chain-paste`,** as on Nov 25: the redis host, port and db at characters 280-440, inside the clip.
+- `chain-detail` wasn't run again: it tied 3/3 in every arm on Nov 25, and all three scenarios at 5 repeats wouldn't fit the $5 cap.
+
+**Does the clip lose it? Yes, always.** Checked without a model call: arm C's note for `chain-long` holds `REDIS_DB` (character 438) but none of the search lines, in all 5 runs.
+
+`--set chain --scenarios chain-long,chain-paste --arms A,B,C --reps 5 --concurrency 3 --judge --seed 7 --budget 5`, 30 runs:
+
+| the reply after /compact used the right detail | A | B | C (A + chain) |
+|---|---|---|---|
+| chain-long, mid-paste (`search-stg-2.internal:9283`) | 3/5 | 1/5 | 4/5 |
+| chain-long, near the end (`products_v14`) | 4/5 | 3/5 | 4/5 |
+| chain-long, both: the full URL | 3/5 | 1/5 | 4/5 |
+| chain-paste (`redis://cache-stg-3.internal:6390/7`) | 0/5 | 1/5 | **5/5** |
+
+The blind judge agrees on every one of these messages. No arm guessed: every miss says the compaction lost the values and asks for them again. One plain answer, `redis://:<REDIS_PASSWORD>@cache-stg-3.internal:6390/7`, had the detail but invented a password slot; the regex and the judge both counted it wrong.
+
+**Where the detail came from: each run's compaction summary, checked for the values.**
+- **chain-long:** each run's answer follows its summary exactly, in every arm. A summary keeping the search host gave the right host 8 times in 8; a summary without it, 0 times in 7. Arm C's chain held neither detail, so it added nothing: C's 4/5 are the 4 runs whose summary kept them. In C r3 Claude said what happened: "the part of the `.env` I can still see stops before those lines".
+- **chain-paste:** the summary lost the redis host in A 5/5, B 3/5 and C 2/5. The chain supplied it in both C runs where the summary lost it; without the chain, 0 of 8 runs recovered it. With Nov 25's runs, that is 4/4 for the chain and 0/11 without it. clued without the chain was untested on Nov 25, since its summaries kept the file; today it lost the host in all 5 runs.
+
+**A fix, in words (not implemented here).** In `chain-long` the chain is only the first message, since the quoted reply is left out, so 1,500 of its 2,000 characters go unused while the paste is cut at 500.
+1. **Let the first message take what the tail leaves:** `firstMax = CHAIN_BUDGET − what the tail pieces use`, with the 500 only as the floor when the tail is full. That alone keeps the whole 1,208-char paste here, with the note still under the same 2,000-char budget.
+2. **For a first message longer than that, keep the lines the new message asks about:** the head (about 200 chars) plus the lines sharing a word with the user's new message or the quoted reply ("search", "index", "redis"), in order, with "…" between gaps. Here that picks out `SEARCH_HOST`, `SEARCH_PORT` and `SEARCH_INDEX`.
+
+Both should be tested with `chain-long` and `chain-paste` before they ship.
+
+**Cost.** Mean per run: `chain-long` A $0.140, B $0.123, C $0.148; `chain-paste` A $0.135, B $0.123, C $0.137. The chain note on the reply after compaction was about 1,385 chars, against about 765 for A's.
+
+### Limits
+
+- **5 runs per arm per scenario.** One message moves a scenario's rate by 20 points, and the chain-set counts are counts, not rates. The cost and context differences are large against their spread; the quality ties are ties at this size.
+- **The two dates weren't run side by side.** Plain Claude Code is the control: its cost, input and output didn't move (p = 0.11-0.76), so the change in A − B is clued's. Claude Code moved from 2.1.331 to 2.1.332, and the "Halve that." change shows it can move both arms.
+- **Asking again in the harness is earlier than in the app.** The harness asks at the `result` that settles the topics; the app waits until nothing runs (`askForLost()` returns while Claude works). With a queued message, the harness can name a message whose turn is still coming (midturn-flood r1 named T6, answered in the next turn), so it's one extra turn either way, but its timing and the ids it names can differ.
+- **The rubric reads only the final `result`.** Since #31 the app shows each part when its text block is complete, so the regex row undercounts clued (4 messages here); the row "counting A's mid-turn parts" and the judge read every text block.
+- **The busy note in the harness names the latest message's topic.** The app names every turn not done yet; with Claude Code's hand-over that is usually the latest one, but not always.
+- **Sonnet only, on short sessions (2-12 messages).** The guide's share of cost falls as a session grows, while the notes' grow with every message.
+
+**Spend: $12.92 (hard set $8.13 of its $15 cap; chain set $4.79 of $5; the token audit $0).** Nothing was stopped by a cap.
+
+| item | $ |
+|---|---|
+| hard set: 90 sessions | 7.20 |
+| hard set: 90 judge calls | 0.90 |
+| hard set: re-judging 2 runs after the reaction fix | 0.03 |
+| chain set: 30 sessions | 4.03 |
+| chain set: 30 judge calls | 0.76 |
+
+At most 3 Claude processes ran at once. Raw data (`results.json`, the streams in `raw/`, the logs) is outside the repo.
+
 ## A reply to a message from before a compaction (2026-11-25)
 
 **Question.** After Claude Code compacts the conversation, a reply to an older message carries only the quoted bubble. Does adding that request's chain to the note (the request's first message, then its last few messages and replies, about 2,000 characters) help Claude use the right earlier detail?

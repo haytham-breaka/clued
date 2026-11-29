@@ -1,7 +1,7 @@
 // Replies and the inbox: Claude's answer split into parts, each a reply to one or more of your
 // messages; which parts you haven't read; which questions wait on you; where each message stands.
 
-import { stripTag } from './model.ts'
+import { keyOf, stripTag } from './model.ts'
 import type { Board } from '../../types/index.d.ts'
 import type { Turn } from '../../app/session.ts'
 import { remember } from '../../app/text.ts'
@@ -44,6 +44,9 @@ export const REPLY_GUIDE = [
   'When an answer is ready, write it then, as its own part, even in the middle of a turn: don\'t hold finished answers',
   'for the end. A part written between tool calls reaches the user at once and is kept; end it with its own tag line',
   'for the messages it settles, so their marks change then. Your last tag still lists every topic.',
+  'A message the user sends while you work reaches you at your next step, and its note says so: answer it in its own',
+  'part (<<reply T44>>) as soon as you have the answer, then go on with your work. Listing it in your tag is not an',
+  'answer: a message with no part of its own shows as unanswered.',
   'For a long job that other messages need not wait on, consider a background agent; when it comes back, start what',
   'you write about it with <<reply>> for the message it worked on.',
   'The note lists topics still "on Claude": whenever one of them is finished, or now waits on the user, list it in your',
@@ -57,6 +60,19 @@ export const REPLY_GUIDE = [
 export function lostRepliesPrompt(ids: readonly string[]): string {
   const many = ids.length > 1
   return `Your ${many ? 'replies' : 'reply'} to ${ids.join(', ')} never reached the app: it shows no answer to ${many ? 'them' : 'it'}. Write ${many ? 'each of them' : 'it'} again now as reply text, ${many ? 'each in its own part starting with <<reply T…>> for its message' : `in a part starting with <<reply ${ids[0]}>>`}.`
+}
+
+/**
+ * Tells Claude to ignore a message of yours it hasn't read yet (you deleted it in the app, too late
+ * for Claude Code to drop it): sent right behind it, so Claude gets the two together.
+ */
+export function deletedPrompt(id: string, text: string): string {
+  return `The user deleted their message ${id} (“${preview(text, 60)}”) before you read it: ignore it. Don't answer it, act on it or mention it.`
+}
+
+/** The topic id a deletedPrompt() is about (the session file has only its text), or undefined. */
+export function deletedAsked(text: string): string | undefined {
+  return text.match(/^The user deleted their message (T\d+) \(/)?.[1]
 }
 
 /** The ids a lostRepliesPrompt() asks again for (the session file has only its text), or undefined. */
@@ -132,6 +148,56 @@ export function matches(text: string, query: string): boolean {
 
 export const partId = (turn: Turn, i: number) => turn.parts?.[i]?.id ?? `${turn.key}:${i}`
 
+const printCache = new Map<string, string>()
+/**
+ * Each reply part's fingerprint (by part id), kept beside the ids of what you have read, so a part
+ * stays read if its id ever changes (as the updates Claude wrote by itself once did on resume, or
+ * if its turn is taken for another kind): a hash of its words (spacing aside), their length, and how
+ * many parts before it had the same words. So a new "Done." is not taken for the one you read before.
+ */
+export function partPrints(turns: readonly Turn[]): Map<string, string> {
+  const out = new Map<string, string>()
+  const times = new Map<string, number>()
+  for (const t of turns) {
+    for (const p of t.parts ?? []) {
+      if (!p.id) continue
+      let words = printCache.get(p.text)
+      if (words == null) {
+        const flat = p.text.replace(/\s+/g, ' ').trim()
+        words = `${keyOf(flat)}.${flat.length.toString(36)}`
+        remember(printCache, p.text, words)
+      }
+      const n = times.get(words) ?? 0
+      times.set(words, n + 1)
+      out.set(p.id, n ? `${words}~${n}` : words)
+    }
+  }
+  return out
+}
+
+/**
+ * The parts read under the ids the app used to give an update Claude wrote by itself when it didn't
+ * know which agent's or command's end started it: follow-<the time it began, in base 36 ms>. From
+ * the session file the same update is keyed by that agent or command, so what was read is found
+ * again by that time: in the update that began last before it, if that was at most two minutes before.
+ */
+export function readByTime(turns: readonly Turn[], read: Iterable<string>, now = Date.now()): string[] {
+  const follows = turns.filter(t => t.key.startsWith('follow-') && t.parts?.length)
+  const out: string[] = []
+  for (const id of read) {
+    const m = id.match(/^follow-([0-9a-z]{7,9}):(\d+)$/)
+    if (!m) continue
+    const at = parseInt(m[1]!, 36)
+    // Not a time (a command's id, "b6txj58po", reads as one far in the future).
+    if (at < 1.5e12 || at > now) continue
+    const t = follows.findLast(x => x.at <= at + 5000)
+    if (!t || at - t.at > 2 * 60_000) continue
+    const p = t.parts![Number(m[2])]
+    if (p?.id) out.push(p.id)
+  }
+  return out
+}
+
 export type PartRef = { id: string; turn: Turn; index: number; part: Part; preview: string }
 /**
  * Where one of your messages stands:
@@ -171,7 +237,11 @@ function previewOnce(text: string, max: number): string {
   const plain = stripMarks(stripTag(text))
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/^\s{0,3}(#{1,6}|[-*+]|\d+[.)]|>)\s+/gm, '')
-    .replace(/[*_`~]+/g, '')
+    // Emphasis marks go; what is inside `code` stays as written (a ~/path, a snake_case name).
+    .split(/`+([^`]*)`+/)
+    .map((x, i) => (i % 2 ? x : x.replace(/\*+|~~|(^|[^\p{L}\p{N}_])_+|_+(?=[^\p{L}\p{N}_]|$)/gu, '$1')))
+    .join('')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt: string) => `[image: ${alt.trim() || 'image'}]`)
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/\s+/g, ' ')
     .trim()
@@ -196,6 +266,14 @@ const LINKS = new Set(['is', 'are', 'was', 'were', 'uses', 'use', 'has', 'have',
  * request, the thing it changed stays as a label: "workers in server.toml is now 6" to "workers: now 6".
  */
 export function answerGist(message: string, reply: string, max: number): string {
+  // The panel asks for every message's gist on every frame.
+  const key = `${max}\0${message}\0${reply}`
+  let g = gists.get(key)
+  if (g == null) remember(gists, key, (g = gistOnce(message, reply, max)))
+  return g
+}
+const gists = new Map<string, string>()
+function gistOnce(message: string, reply: string, max: number): string {
   // "Done:" says nothing the ✓ doesn't.
   const first = (preview(reply, 2000).replace(/^done[:.]\s+/i, '').split(/(?<=[.!?])\s+(?=[\p{Lu}\p{N}"“(])/u)[0] ?? '')
   const asked = new Set(preview(message, 2000).toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])
@@ -240,6 +318,22 @@ export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, li
   for (const turn of turns) (turn.parts ?? []).forEach((part, index) => parts.push({ id: partId(turn, index), turn, index, part, preview: preview(part.text) }))
   const latestFor = new Map<string, PartRef>()
   for (const p of parts) for (const id of p.part.to) latestFor.set(id, p)
+  // Looked up for each message: indexed once (a search each time made this quadratic in a long chat).
+  // Each holds the first match, as a search would find it.
+  const topicById = new Map<string, Board['topics'][number]>()
+  const topicByKey = new Map<string, Board['topics'][number]>()
+  for (const t of board.topics) {
+    if (!topicById.has(t.id)) topicById.set(t.id, t)
+    for (const k of t.messageKeys) if (!topicByKey.has(k)) topicByKey.set(k, t)
+  }
+  const partById = new Map<string, PartRef>()
+  for (const p of parts) if (!partById.has(p.id)) partById.set(p.id, p)
+  const indexOf = new Map<Turn, number>()
+  turns.forEach((t, i) => indexOf.has(t) || indexOf.set(t, i))
+  // Whether a turn from here on is still open.
+  const openFrom: boolean[] = []
+  for (let i = turns.length - 1, open = false; i >= 0; i--) openFrom[i] = open = open || !turns[i]!.isDone
+  const topicOf = (t: Turn) => t.topicId ?? topicByKey.get(t.key)?.id
 
   // Waiting on you: a message whose topic waits on you, through the latest part that answered it,
   // when that part asks something; or any recent part ending on a question you haven't answered since.
@@ -264,27 +358,30 @@ export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, li
   }
   // The topics agents are on: a message merged into one (written in its view) is worked on with it,
   // so the request it continues isn't "not started" while an agent works for the follow-up.
-  const homeOf = (t: Turn) => { const id = topicOfTurn(board, t); return (board.topics.find(x => x.id === id) ?? board.topics.find(x => x.messageKeys.includes(t.key)))?.id }
+  const homeOf = (t: Turn) => { const id = topicOf(t); return ((id != null ? topicById.get(id) : undefined) ?? topicByKey.get(t.key))?.id }
   const busyTopics = new Set(turns.filter(t => live.busy.has(t.key)).map(homeOf).filter((id): id is string => !!id))
   const messages: MessageRef[] = []
   turns.forEach((turn, i) => {
-    if (turn.reaction || turn.followUp || turn.text.startsWith('/')) return
+    if (turn.reaction || turn.followUp || turn.deleted || turn.text.startsWith('/')) return
     // Its own id (what parts name), and the topic it lives in now (merged ones live in another).
-    const topicId = topicOfTurn(board, turn)
-    const topic = board.topics.find(t => t.id === topicId) ?? board.topics.find(t => t.messageKeys.includes(turn.key))
+    const topicId = topicOf(turn)
+    const topic = (topicId != null ? topicById.get(topicId) : undefined) ?? topicByKey.get(turn.key)
     const by = answeredBy[i]
     const own = by?.parts?.find(p => topicId && p.to.includes(topicId))
     // The latest reply naming this message, or the topic it merged into (a closing report may name either).
     const named = [topicId, topic?.id].map(id => (id ? latestFor.get(id) : undefined)).filter((x): x is PartRef => !!x)
-    const latest = named.sort((a, b) => turns.indexOf(a.turn) - turns.indexOf(b.turn) || a.index - b.index).at(-1)
+    const latest = named.sort((a, b) => indexOf.get(a.turn)! - indexOf.get(b.turn)! || a.index - b.index).at(-1)
     // A message with a topic is answered only by a part naming it (unmarked text names everyone it
     // answers). Taking the answer's first part instead linked "answered" to some other message's reply
     // when its own reply never arrived. History from before the app has no topics: there it is the answer.
     const replyId = latest?.id ?? own?.id ?? (topicId || topic ? undefined : by?.parts?.[0]?.id)
-    const isBusy = live.busy.has(turn.key) || (!!topic && busyTopics.has(topic.id))
+    // A question your message was taken to answer (a guess until Claude's tag takes it up): Claude's
+    // turn is on that answer now, so it is being worked on, not waiting for someone to start it.
+    const guessed = !!topic?.answerGuessed && live.isWorking
+    const isBusy = live.busy.has(turn.key) || (!!topic && busyTopics.has(topic.id)) || guessed
     // "claude" after a settled tag means Claude still owes work: an "OK, I'll do it" is not done.
     const owes = !!topic && !topic.isProvisional && topic.status === 'claude'
-    const reply = replyId ? parts.find(p => p.id === replyId) : undefined
+    const reply = replyId ? partById.get(replyId) : undefined
     // A topic waiting on you shows ✋ on the messages whose reply asked (askedBy). Boards from before
     // that: a follow-up merged in waits only if its own latest reply asks something.
     const merged = !!topicId && !!topic && topic.id !== topicId
@@ -293,7 +390,7 @@ export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, li
       ? waitsOnYou ? 'me' : owes || isBusy ? 'progress' : 'done'
       // Not answered yet only while no finished answer came after it: an old message Claude answered
       // without naming it (a ✅, a lost reply) is not "in progress" each time Claude works.
-      : !by && turns.slice(i).some(t => !t.isDone) ? 'claude' : isBusy ? 'progress' : turn.error ? 'failed'
+      : !by && openFrom[i] ? 'claude' : isBusy ? 'progress' : turn.error ? 'failed'
       // A reaction can be the whole reply (✅ done); a topic Claude's tag settled had a reply that got lost.
       : live.reacted?.has(turn.key) ? 'done' : topic && !topic.isProvisional ? 'lost' : 'none'
     const stale = state === 'progress' && !live.isWorking && !isBusy && live.now - (topic?.updatedAt ?? turn.at) > STALE_MS
@@ -309,9 +406,10 @@ export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, li
     messages.push({ turn, topicId, state, replyId, ...(reply ? { replyText: reply.part.text } : {}), updatedAt, event, ...(active ? { active } : {}), ...(stale ? { stale } : {}), ...(queued ? { queued } : {}), ...(topic ? { homeId: topic.id } : {}) })
   })
   // What is being worked on first, then what waits in queue (oldest first: Claude takes them in
-  // order), then the rest by newest activity; the same moment keeps the later message on top.
+  // order), then what Claude still owes with nothing on it ("waiting"), then the rest by newest
+  // activity; the same moment keeps the later message on top.
   const order = new Map(messages.map((m, i) => [m, i]))
-  const rank = (m: MessageRef) => (m.active ? 0 : m.queued ? 1 : 2)
+  const rank = (m: MessageRef) => (m.active ? 0 : m.queued ? 1 : m.stale ? 2 : 3)
   messages.sort((a, b) => rank(a) - rank(b) || (rank(a) === 1 ? order.get(a)! - order.get(b)! : b.updatedAt - a.updatedAt || order.get(b)! - order.get(a)!))
   return { unread: parts.filter(p => !read.has(p.id)), waiting, messages }
 }
