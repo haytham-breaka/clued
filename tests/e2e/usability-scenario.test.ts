@@ -49,6 +49,49 @@ describe('the usability scenario', () => {
     }
   })
 
+  test('↩ answer on the question, and the box saying what you type answers it (fix 4)', async () => {
+    const { app } = await prepare({ width: 100, height: 35, variant: 'idle' })
+    try {
+      const kept = () => JSON.parse(readFileSync(join(app.home, '.clued', 'sessions', 's1.json'), 'utf8'))
+      // One question open, the box empty: it says what you type answers it, cut whole to the box.
+      let s = await app.waitFor('Answer Claude: “Before I start')
+      assert.match(rowOf(s, 'Answer Claude:'), /│ Answer Claude: “Before I start: should the cache be per…”/)
+      // The question's line: ↩ answer between the wait and ✕ dismiss.
+      await app.scrollTo('✋ waiting for your answer')
+      assert.match(rowOf(app.screen(), '✋ waiting for your answer'), /✋ waiting for your answer   ↩ answer +✕ dismiss/)
+      await app.click('↩ answer', { area: 'chat' })
+      s = await app.waitFor('Type your answer to Claude')
+      assert.match(s, /↩ Answering Claude Before I start: should the cache be/)
+      assert.match(rowOf(s, '✋ waiting for your answer'), /✓ answering/)
+      app.type('Per user, please.')
+      app.keys('Enter')
+      const hit = await app.waitLog(e => e.type === 'user' && /Per user, please/.test(JSON.stringify(e)))
+      assert.ok(hit)
+      const sent = app.sent().find(m => m.text === 'Per user, please.')!
+      // Attributed to the question, as a reply: its note quotes it, and the question is no longer waiting.
+      assert.match(sent.note, /The user is replying to your message:\n\(your reply to T\d+\)\n> Before I start: should the cache be \*\*per user\*\*/)
+      await app.waitFor('Per user it is')
+      await app.waitFor(() => kept().board.topics.find((t: any) => /^Set up caching/.test(t.title))?.status === 'claude')
+      await app.waitGone('Answer Claude:')
+    } finally {
+      await app.stop()
+    }
+  })
+
+  test('a click on the question under Waiting on you starts the answer too', async () => {
+    const { app } = await prepare({ width: 160, height: 45, variant: 'idle' })
+    try {
+      await app.click('Before I start: should the', { area: 'panel' })
+      const s = await app.waitFor('Type your answer to Claude')
+      assert.match(s, /↩ Answering Claude Before I start: should the cache be per user or global\?/)
+      // Esc cancels the answer; the box says again that a plain message answers it.
+      app.keys('Escape')
+      await app.waitFor('Answer Claude: “Before I start')
+    } finally {
+      await app.stop()
+    }
+  })
+
   test('an answer to the cache question is taken up, and anything else gets a plain answer', async () => {
     const { app } = await prepare({ width: 120, height: 40, variant: 'idle' })
     try {

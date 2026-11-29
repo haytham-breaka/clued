@@ -39,7 +39,7 @@ import type { RequestInfo } from './chat.ts'
 import { cancelText, jobMark, jobName, jobsFromTurns, newJobs, onCall, onExit, onFire, onResult, shownJobs, stateLabel, tick } from './scheduled.ts'
 import { canRerun, newShells, onShellCall, onShellLevel, onShellResult, onShellsExit, onShellTask, readOutput, rerunText, shellName, shellsFromTurns, shellState, shownShells, stopText } from './shells.ts'
 import type { Job } from './scheduled.ts'
-import { assignParts, deletedPrompt, hasMarks, inbox, lostRepliesPrompt, matches, partId, partPrints, questionsOf, readByTime, stripMarks } from './inbox.ts'
+import { assignParts, deletedPrompt, hasMarks, inbox, lostRepliesPrompt, matches, partId, partPrints, questionOf, questionsOf, readByTime, stripMarks } from './inbox.ts'
 import type { Inbox, PartRef } from './inbox.ts'
 import { Claude } from './claude.ts'
 import { choice, currentAt, effortLabel, move, newPicker, parseModels, pickerLines, shiftEffort } from './models.ts'
@@ -2610,6 +2610,27 @@ function replyTo(who: 'me' | 'claude', t: Turn, parts?: number[]) {
   draw()
 }
 
+/**
+ * ↩ answer on Claude's question (or a click on it under Waiting on you): a reply to that part, quoting
+ * its question, so the answer is attributed to it as any reply is. The keyboard goes to the message box.
+ */
+function answerQuestion(t: Turn, i: number) {
+  const part = t.parts?.[i]
+  const text = part?.text ?? stripMarks(t.answer ?? '')
+  if (S.search) endSearch()
+  S.replyTo = { quotes: [{ who: 'claude', text: questionOf(text) ?? text, key: t.key, anchor: `part:${partId(t, i)}`, topics: part?.to ?? [] }] }
+  draw()
+}
+
+/** A question under Waiting on you, by its part id: the chat goes to it, and your answer starts. */
+function answerPart(id: string) {
+  openPart(id)
+  for (const t of S.turns) {
+    const i = (t.parts ?? []).findIndex((_, j) => partId(t, j) === id)
+    if (i >= 0) return answerQuestion(t, i)
+  }
+}
+
 /** The replies you read last, newest first (in the order you read them). */
 function readList(): PartRef[] {
   const byId = new Map<string, PartRef>()
@@ -3279,10 +3300,12 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
     const who = r.quotes[0]?.who === 'claude' ? 'Claude' : 'yourself'
     const tail: Span[] = [{ text: '  ✕', style: { bold: true }, action: () => { S.replyTo = null; draw() } }]
     const many = r.quotes.length > 1
-    const lead: Span[] = [{ text: '▎', style: { fg: C.cyan } }, { text: many ? ` ↩ Replying to ${r.quotes.length} of Claude's replies ` : ` ↩ Replying to ${who} `, style: { fg: C.cyan, bold: true } }]
+    // A reply to a question Claude asked (↩ answer) is your answer to it, and says so.
+    const isAnswer = !many && !!r.quotes[0]?.topics?.some(id => S.kept.board.topics.some(t => t.id === id && t.status === 'me'))
+    const lead: Span[] = [{ text: '▎', style: { fg: C.cyan } }, { text: many ? ` ↩ Replying to ${r.quotes.length} of Claude's replies ` : isAnswer ? ' ↩ Answering Claude ' : ` ↩ Replying to ${who} `, style: { fg: C.cyan, bold: true } }]
     const room = w - lineCells(lead) - lineCells(tail) - 1
     // Replying to one of several parts: say that ↩ on the others adds them (in the same row, so nothing moves).
-    const hint = !many && r.quotes[0]?.anchor?.startsWith('part:') ? '  ↩ others to add them' : ''
+    const hint = !many && !isAnswer && r.quotes[0]?.anchor?.startsWith('part:') ? '  ↩ others to add them' : ''
     const q = clip(r.quotes.map(x => (many ? `“${preview(x.text, 40)}”` : preview(x.text, 300))).join(' · '), Math.max(8, room - cells(hint)))
     const h = clip(hint, room - cells(q))
     L.push([...lead, { text: q, style: { fg: C.gray, italic: true } }, { text: h, style: { fg: C.faint } }, pad(room - cells(q) - cells(h)), ...tail])
@@ -3306,6 +3329,10 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
   // In pieces: a narrow box drops the least needed ones whole (Esc's warnings and Ctrl+G stay longest).
   const h = (lead: string, more: string, ...tips: [string, number][]): Hint => ({ lead: [{ text: lead, keep: 9 }, ...(more ? [{ text: more, keep: 2 }] : [])], tips: tips.map(([text, keep]) => ({ text, keep })) })
   const back: [string, number] = ['Esc back to chat', 8]
+  // Claude's open questions: a reply to one is your answer; with just one open, so is a plain message.
+  const asked = S.kept.board.topics.filter(t => t.status === 'me')
+  const answering = !!S.replyTo?.quotes.some(q => q.topics?.some(id => asked.some(t => t.id === id)))
+  const open = !S.replyTo && asked.length === 1 && S.box.waiting.length === 1 ? preview(S.box.waiting[0]!.question, 200) : ''
   const placeholder = fitHint(
     S.bugView ? bugPlaceholder(S.bugView)
     : S.setupView ? { lead: [{ text: 'Setup: ↑↓ choose', keep: 9 }, { text: ' · Enter install', keep: 5 }, { text: ' · Esc back to chat', keep: 8 }], tips: [] }
@@ -3317,6 +3344,9 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
     : shell ? h('Ask Claude about this command', '', back)
     : ask ? { lead: [{ text: 'Pick an answer above', keep: 9 }, { text: ', or type your own here', keep: 6 }], tips: [{ text: 'Enter sends', keep: 3 }, { text: 'Esc dismisses the question', keep: 8 }] }
     : S.isWorking ? { ...h('Claude is working…', ' you can still send messages', ['Esc interrupts', 8], ['Ctrl+G to play', 7]), gap: ' ' }
+    : answering ? h('Type your answer to Claude', '', ['Enter sends', 5], ['Esc cancels it', 6])
+    // One question open: what you type answers it (see submit), and the box says so.
+    : open ? { lead: [{ text: `Answer Claude: “${clip(open, 40)}”`, keep: 9 }, { text: ', or write something new', keep: 4 }], tips: [{ text: '/ commands', keep: 2 }] }
     : h('Message Claude', '', ['/ commands', 5], ['Alt+Enter new line', 3], ['Esc cancels a reply', 4]),
     inner,
   )
@@ -3539,6 +3569,7 @@ function paint() {
         side: d => { S.hscroll = Math.max(0, S.hscroll + d); draw() },
         box: S.box,
         openPart,
+        answer: answerPart,
         dismiss,
         openMessage,
         openWork,
@@ -3657,6 +3688,7 @@ function paint() {
       spin: SPIN[S.spinAt % SPIN.length]!,
       toggle: t => { t.isOpen = !t.isOpen; draw() },
       reply: replyTo,
+      answer: answerQuestion,
       replying: new Set((S.replyTo?.quotes ?? []).map(q => q.anchor ?? '')),
       react,
       jump,

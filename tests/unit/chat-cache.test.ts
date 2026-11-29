@@ -64,6 +64,25 @@ describe('the chat keeps each message laid out (TurnCache)', () => {
     same(narrow, chatLines(ctxOf(turns), 60))
   })
 
+  test('a question waiting on you: ↩ answer starts the answer, ✓ answering while you write it, never stale', () => {
+    const q = turn('set up caching', { answer: 'Should the cache be per user or global?', parts: [{ to: ['T1'], text: 'Should the cache be per user or global?', id: 'p1' }] })
+    const turns = [turn('before', { answer: 'Before.' }), q]
+    const answered: [Turn, number][] = []
+    const base = { waiting: new Set(['p1']), answer: (t: Turn, i: number) => answered.push([t, i]), isWorking: false }
+    const cache: TurnCache = { epoch: '1', segs: new WeakMap() }
+    const first = chatLines(ctxOf(turns, { ...base, cache }), 100)
+    const at = text(first.lines).findIndex(l => l.includes('✋ waiting for your answer'))
+    assert.match(text(first.lines)[at]!, /✋ waiting for your answer {3}↩ answer +✕ dismiss$/)
+    first.lines[at]!.find(sp => sp.text.startsWith('↩ answer'))!.action!()
+    assert.deepEqual(answered, [[q, 0]])
+    // Replying to it (the app draws: a new epoch): the kept lines give way, and it says so.
+    const replying = chatLines(ctxOf(turns, { ...base, cache: { ...cache, epoch: '2' }, replying: new Set(['part:p1']) }), 100)
+    same(replying, chatLines(ctxOf(turns, { ...base, replying: new Set(['part:p1']) }), 100))
+    assert.match(text(replying.lines).find(l => l.includes('✋'))!, /✓ answering +✕ dismiss$/)
+    // Without an answer handler (an agent's view): the line as before.
+    assert.match(text(chatLines(ctxOf(turns, { waiting: new Set(['p1']) }), 100).lines).find(l => l.includes('✋'))!, /✋ waiting for your answer {3}✕ dismiss$/)
+  })
+
   test('a message that reads the time or the spinner is laid out on every frame', () => {
     const thinking = turn('think about it', { isDone: false })
     const working = turn('run it', { isDone: false, steps: [{ tool: { id: 't', name: 'Bash', input: { command: 'make', description: 'Build' } }, at: NOW }] })

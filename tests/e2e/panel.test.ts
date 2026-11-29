@@ -119,7 +119,7 @@ describe('panel', () => {
       let s = await app.waitFor('Waiting on you')
       assert.match(rowOf(s, 'Waiting on you'), /Waiting on you +1/)
       assert.match(s, /✕ ✋ Which one do you want\?/)
-      assert.match(s, /✋ waiting for your answer {3}✕ dismiss/)
+      assert.match(s, /✋ waiting for your answer {3}↩ answer +✕ dismiss/)
       assert.match(s, /✋ ask me something/)
       await app.click('✕ ✋ Which one', { area: 'panel' })
       s = await app.waitFor("Dismissed. Claude won't wait for an answer.")

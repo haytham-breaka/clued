@@ -81,6 +81,8 @@ export type ChatCtx = {
   /** Marks reply parts read or unread by hand. */
   setRead: (ids: string[], isRead: boolean) => void
   dismiss: (ids: string[]) => void
+  /** ↩ answer on Claude's question: starts a reply to that part, quoting its question. */
+  answer?: (t: Turn, part: number) => void
   showPart?: (p: Part) => boolean
   /** A turn a scheduled job started: what to say above it, and opening that job's view. */
   firedBy?: (t: Turn) => { label: string; open?: () => void } | undefined
@@ -742,7 +744,13 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
         const isPicked = ctx.replying.has(anchor)
         const pick: Span | undefined = multi && isPicked ? { text: '✓ in your reply', style: { fg: C.cyan, bold: true }, action: () => ctx.reply('claude', turn, [i]) } : undefined
         out.push(...bubble(rows, inner, IN, { fg: isPicked ? C.cyan : isUnread ? C.magenta : asks ? C.yellow : C.faint }, undefined, undefined, tag, pick))
-        if (asks) out.push([pad(IN + 2), { text: '✋ waiting for your answer', style: { fg: C.yellow } }, { text: '   ✕ dismiss', style: { fg: C.gray }, action: () => ctx.dismiss([id]) }])
+        // ↩ answer starts a reply quoting the question (✓ answering while you write it); ✕ dismiss last.
+        if (asks)
+          out.push([
+            pad(IN + 2), { text: '✋ waiting for your answer', style: { fg: C.yellow } },
+            ...(ctx.answer ? [pad(3), { text: fit(isPicked ? '✓ answering' : '↩ answer', '✓ answering', '↩ answer'), style: { fg: C.cyan, bold: !isPicked }, action: () => ctx.answer!(turn, i) }] : []),
+            { text: '   ✕ dismiss', style: { fg: C.gray }, action: () => ctx.dismiss([id]) },
+          ])
         anchors[`partEnd:${id}`] = out.length
         if (multi) {
           // Its row is always there, so hovering moves nothing; reactions you left stay.
