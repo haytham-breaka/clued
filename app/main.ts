@@ -30,6 +30,7 @@ import {
   REACTION_PREFIX,
   settleTurn,
   stripTag,
+  tagIds,
 } from '../hooks/model.ts'
 import { agentLines, chatLines, heldLines, jobLines, requestLines, revealPart, shellLines, stepLabel } from './chat.ts'
 import type { ChatCtx, TurnCache } from './chat.ts'
@@ -2060,6 +2061,7 @@ function finishTurn(resultText: string, isError: boolean, durationMs: number) {
   }
   if (last && raw && !shown) {
     last.answer = stripTag(raw)
+    last.tagged = tagIds(raw)
     last.pending = ''
     if (isError) last.error = firstLine(raw, 200)
   }

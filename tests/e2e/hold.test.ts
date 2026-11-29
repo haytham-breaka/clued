@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { rowOf, withApp, writeSession } from './harness.ts'
+import { lostRepliesPrompt } from '../../app/inbox.ts'
 
 const HOLD = { CLUED_HOLD_MS: '' }
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
@@ -265,7 +266,10 @@ describe('holding a message while Claude works', () => {
     } }, async app => {
       // Held again, then sent: Claude is free.
       await app.waitFor('Echo: after the restart')
-      assert.deepEqual(app.sent().map(m => m.text), ['after the restart'])
+      // The reload cut "hold on"'s turn off unanswered, and the reply to "after the restart" names only its own
+      // message: "hold on" has no reply (it once showed that echo as its own), so the app asks for it.
+      await app.waitFor(() => app.sent().length >= 2)
+      assert.deepEqual(app.sent().map(m => m.text), ['after the restart', lostRepliesPrompt(['T1'])])
       await app.waitFor(() => !app.read('home/.clued/sessions/s1.json').includes('"held"'))
     })
   })

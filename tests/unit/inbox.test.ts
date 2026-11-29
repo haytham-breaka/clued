@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { emptyBoard, keyOf } from '../../hooks/model.ts'
-import { answerGist, assignParts, lostRepliesAsked, hasMarks, inbox, lostRepliesPrompt, matches, partId, partPrints, preview, questionOf, questionsOf, readByTime, REPLY_GUIDE, splitAnswer, STALE_MS, stripMarks, topicOfKey } from '../../app/inbox.ts'
+import { emptyBoard, keyOf, raiseTopic, settleTurn, stripTag, tagIds } from '../../hooks/model.ts'
+import { answerGist, assignParts, lostRepliesAsked, hasMarks, inbox, lostRepliesPrompt, matches, partId, partPrints, preview, questionOf, questionsOf, readByTime, REPLY_GUIDE, splitAnswer, STALE_MS, stripMarks, topicOfKey, unmarkedTo } from '../../app/inbox.ts'
 import { chatLines, foldedUpdates, revealPart } from '../../app/chat.ts'
 import type { ChatCtx } from '../../app/chat.ts'
 import type { Turn } from '../../app/session.ts'
@@ -95,14 +95,32 @@ describe('questions', () => {
 })
 
 describe('assignParts', () => {
-  test('unmarked text answers every message since the last answer', () => {
+  test('unmarked text answers the messages since the last answer that its tag lists', () => {
     const a = turn('first', { topicId: 'T1' })
-    const b = turn('second', { topicId: 'T2', answer: 'Both done.' })
+    const b = turn('second', { topicId: 'T2', answer: 'Both done.', tagged: ['T1', 'T2'] })
     const c = turn('third', { topicId: 'T3', answer: '<<reply T3>>\nThird.' })
     assignParts([a, b, c], emptyBoard())
     assert.deepEqual(b.parts, [{ to: ['T1', 'T2'], text: 'Both done.', id: `${b.key}:0` }])
     assert.deepEqual(c.parts?.map(p => p.to), [['T3']])
     assert.equal(a.parts, undefined)
+  })
+  test('else only the latest of them, never all of them for being open', () => {
+    const ids = ['T1', 'T2', 'T3']
+    assert.deepEqual(unmarkedTo(ids, ['T2', 'T9', 'T2']), ['T2'])
+    // No tag, or one that lists only older topics: the latest message, as "leave the line out" means.
+    assert.deepEqual(unmarkedTo(ids, undefined), ['T3'])
+    assert.deepEqual(unmarkedTo(ids, ['T9']), ['T3'])
+    assert.deepEqual(unmarkedTo([], ['T1']), [])
+    const a = turn('first', { topicId: 'T1' })
+    const b = turn('second', { topicId: 'T2', answer: 'Done.' })
+    assignParts([a, b], emptyBoard())
+    assert.deepEqual(b.parts?.map(p => p.to), [['T2']])
+  })
+  test('the final answer is split on its own: its unmarked text is not the last mid-turn part\'s', () => {
+    const a = turn('count', { topicId: 'T1' })
+    const b = turn('add it', { topicId: 'T2', early: ['<<reply T1>>\nThere are 7.'], answer: 'Which amount should it be?', tagged: ['T2'] })
+    assignParts([a, b], emptyBoard())
+    assert.deepEqual(b.parts?.map(p => [p.id, p.to, p.text]), [[`${b.key}:0`, ['T1'], 'There are 7.'], [`${b.key}:1`, ['T2'], 'Which amount should it be?']])
   })
   test('early replies come first, the same words twice get their own ids, follow-ups answer their messages', () => {
     const a = turn('yes', { topicId: 'T1', early: ['<<reply T1>>\nEarly.'], answer: '<<reply T1>>\nFinal.' })
@@ -308,13 +326,25 @@ describe('inbox', () => {
     assert.equal(inbox([quiet], boardOf(topic('T1', [quiet.key], 'claude', { isProvisional: true })), new Set()).messages[0]!.event, 'sent')
   })
 
-  test('a merged message is answered by a part naming the topic it merged into', () => {
+  test('a merged message needs a part of its own: "same_as" alone, with a part naming only the topic it joined, is lost', () => {
     const a = turn('first', { topicId: 'T1', answer: 'First reply.' })
     const b = turn('more', { topicId: 'T2', answer: '<<reply T1>>\nCovers both.' })
     const board = boardOf(topic('T1', [a.key, b.key], 'done'))
     assignParts([a, b], board)
-    const box = inbox([a, b], board, new Set())
-    assert.equal(box.messages.find(m => m.turn === b)!.replyId, b.parts![0]!.id)
+    const m = inbox([a, b], board, new Set()).messages.find(x => x.turn === b)!
+    assert.equal(m.state, 'lost')
+    assert.equal(m.replyId, undefined)
+  })
+
+  test('once it has one, a later report on the topic it joined is its reply (a closing report may name either)', () => {
+    const a = turn('make it blue', { topicId: 'T1', answer: 'On it.' })
+    const b = turn('and bigger', { topicId: 'T2', answer: '<<reply T2>>\nBigger too, then.' })
+    const done = turn('', { key: 'follow-1', followUp: [a.key], answer: '<<reply T1>>\nDone: blue and bigger.' })
+    const board = boardOf(topic('T1', [a.key, b.key], 'done'))
+    assignParts([a, b, done], board)
+    const m = inbox([a, b, done], board, new Set()).messages.find(x => x.turn === b)!
+    assert.equal(m.state, 'done')
+    assert.equal(m.replyId, done.parts![0]!.id)
   })
 })
 
@@ -413,5 +443,76 @@ describe('read state that survives a change of ids', () => {
     assignParts(turns, emptyBoard())
     const key = (ms: number, i: number) => `follow-${ms.toString(36)}:${i}`
     assert.deepEqual(readByTime(turns, [key(at + 1500, 1), key(at + 300_000, 0), key(at - 60_000, 0), 'follow-b6txj58po:0', 'follow-zzzzzzzzz:0', key(at + 601_000, 0), key(at + 2000, 5)], at + 3_600_000), ['follow-b6txj58po:1', 'follow-a1:0'])
+  })
+})
+
+// The two failures the 2026-11-30 eval found in `burst` (eval/RESULTS.md): eight messages before Claude's first
+// reply, then answers whose replies the board took as given. The texts are the runs' own.
+describe('the burst runs of 2026-11-30', () => {
+  const texts = [
+    "What's the tax rate in pricing.py?",
+    'Set workers in server.toml to 8.',
+    'How many customers are in customers.json?',
+    'Add a FREE_SHIPPING_OVER constant to pricing.py, but ask me which amount first.',
+    'Who is the maintainer named in the README?',
+    'In stock.csv, set nails to 100.',
+    'Sorry, workers should be 6, not 8.',
+    'For the third thing I sent you: how many of them are from Germany?',
+  ]
+  /** As app/main.ts: each message raises a topic; parts written mid-turn settle what their own tag lists; the final answer settles the rest. */
+  function play(early: string[], final: string) {
+    let board = emptyBoard()
+    const turns = texts.map((text, i) => {
+      const raised = raiseTopic(board, { text, key: keyOf(text), replyTo: null }, NOW + i)
+      board = raised.board
+      return turn(text, { topicId: raised.topicId })
+    })
+    const last = turns.at(-1)!
+    for (const e of early) {
+      board = { ...settleTurn({ ...board, turnTopics: [] }, e, NOW + 10, { flat: true, partial: true }).board, turnTopics: board.turnTopics }
+      last.early = [...(last.early ?? []), stripTag(e)]
+    }
+    board = settleTurn(board, final, NOW + 20, { flat: true }).board
+    Object.assign(last, { answer: stripTag(final), tagged: tagIds(final) })
+    assignParts(turns, board)
+    const box = inbox(turns, board, new Set(), { isWorking: false, busy: new Set(), now: NOW + 30 })
+    return { box, state: Object.fromEntries(box.messages.map(m => [m.topicId, m.state])) }
+  }
+
+  test('A r6: a final answer with no marks, its tag listing T4 and T6, settles only those; the six others are asked for again', () => {
+    const final = "I haven't added `FREE_SHIPPING_OVER` yet, and `pricing.py` is unchanged. What amount should it be? You can reply with any number.\n\n<clued>{\"topics\":[{\"id\":\"T4\",\"title\":\"Add FREE_SHIPPING_OVER constant\",\"status\":\"me\"},{\"id\":\"T6\",\"title\":\"Set nails stock to 100\",\"status\":\"done\"}]}</clued>"
+    // The harness saw this answer with nothing before it, and filed it under all eight: nothing was missing.
+    const { box, state } = play([], final)
+    assert.deepEqual(state, { T1: 'lost', T2: 'lost', T3: 'lost', T4: 'me', T5: 'lost', T6: 'done', T7: 'lost', T8: 'lost' })
+    // Waiting on you: T4's question, in the answer filed under T4 and T6 alone.
+    assert.deepEqual(box.waiting.map(w => w.part.to), [['T4', 'T6']])
+    // In the app the run had a reply part before it; the final answer still goes to its tag's topics.
+    const withEarly = play(['<<reply T6>>\nDone: nails in `stock.csv` are now **100** (was 120).\n\n<<reply T4>>\n`pricing.py` is still unchanged, waiting on your amount.'], final)
+    assert.deepEqual(withEarly.state, state)
+  })
+
+  test('Ashort r3: the final question about T4, after a mid-turn reply to T3, is T4\'s and waits on you', () => {
+    const { box, state } = play(
+      ['<<reply T3>>\n`customers.json` has 7 customers.\n<clued>{"topics":[{"id":"T3","title":"Count customers in customers.json","status":"done"}]}</clued>'],
+      "I haven't added `FREE_SHIPPING_OVER` to `pricing.py` yet, because the question about the amount went unanswered. What amount should it be? You can reply with any number, for example 50, 100 or 200.\n<clued>{\"topics\":[{\"id\":\"T4\",\"title\":\"Add FREE_SHIPPING_OVER constant\",\"status\":\"me\"}]}</clued>",
+    )
+    assert.deepEqual(state, { T1: 'lost', T2: 'lost', T3: 'done', T4: 'me', T5: 'lost', T6: 'lost', T7: 'lost', T8: 'lost' })
+    assert.equal(box.messages.find(m => m.topicId === 'T3')!.replyText, '`customers.json` has 7 customers.')
+    assert.deepEqual(box.waiting.map(w => [w.part.to, w.part.text.slice(0, 25)]), [[["T4"], "I haven't added `FREE_SHI"]])
+  })
+
+  test('A r3: the Germany question tagged same_as T3, with no part of its own, is lost, not answered by the customer count', () => {
+    const { box, state } = play(
+      [
+        '<<reply T1>>\nThe tax rate in `pricing.py` is **0.19 (19%)**.\n<clued>{"topics":[{"id":"T1","title":"Tax rate in pricing.py","status":"done"}]}</clued>',
+        '<<reply T3>>\n`customers.json` has **7 customers**.\n<clued>{"topics":[{"id":"T3","title":"Customer count","status":"done"}]}</clued>',
+        '<<reply T6>>\nDone: nails in `stock.csv` are now **100** (was 120).\n<clued>{"topics":[{"id":"T6","title":"Set nails stock to 100","status":"done"}]}</clued>\n\n<<reply T4>>\nBefore I add `FREE_SHIPPING_OVER` to `pricing.py`, what amount should it be?\n\n<clued>{"topics":[{"id":"T1","title":"Tax rate in pricing.py","status":"done"},{"id":"T2","title":"Set server workers","status":"done"},{"id":"T3","title":"Customer count","status":"done"},{"id":"T4","title":"Free shipping threshold constant","status":"me"},{"id":"T5","title":"README maintainer","status":"done"},{"id":"T6","title":"Set nails stock to 100","status":"done"},{"id":"T7","title":"Workers corrected to 6","status":"done","same_as":"T2"},{"id":"T8","title":"Customers from Germany","status":"done","same_as":"T3"}]}</clued>',
+      ],
+      '<<reply T2>>\nDone: `workers` in `server.toml` is set to **6**, not 8, because you corrected the number afterwards. It was 4 before.\n\n<<reply T5>>\nThe maintainer named in the README is **Rana Okafor**.\n\n<<reply T7>>\nDone: your correction is applied, and `workers` in `server.toml` is now **6**.\n\n<clued>{"topics":[{"id":"T2","title":"Set server workers","status":"done"},{"id":"T5","title":"README maintainer","status":"done"},{"id":"T7","title":"Workers corrected to 6","status":"done","same_as":"T2"}]}</clued>',
+    )
+    assert.equal(state.T8, 'lost')
+    assert.equal(box.messages.find(m => m.topicId === 'T8')!.replyId, undefined)
+    // The others have parts of their own: T7 merged into T2 too, and its own part answers it.
+    assert.deepEqual(Object.entries(state).filter(([, v]) => v === 'lost').map(([k]) => k), ['T8'])
   })
 })

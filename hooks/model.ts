@@ -61,6 +61,9 @@ export function parseTag(text: string): Tag | null {
   return { topics: tags.flatMap(t => t.topics), threads: Object.assign({}, ...tags.map(t => t.threads)) }
 }
 
+/** The topic ids a text's tags list, in order (an answer's unmarked text replies to these: app/inbox.ts unmarkedTo()). */
+export const tagIds = (text: string): string[] => (parseTag(text)?.topics ?? []).map(t => t.id)
+
 function parseOne(raw: string, n: number): Tag | null {
   if (!raw.trim()) return null
   try {

@@ -117,6 +117,16 @@ describe('session files', () => {
     assert.equal(turns[1]!.answer, 'PONG')
     assert.deepEqual(turns[2]!.fired, { prompt: 'PING' })
   })
+  test('loadHistory keeps the topic ids the final answer\'s tag listed: what its unmarked text answers', () => {
+    write('tagged', [
+      user([{ type: 'text', text: 'Count them' }, { type: 'text', text: '[clued] This message is topic T4.' }]),
+      assistant([{ type: 'text', text: 'Seven. <clued>{"topics":[{"id":"T4","status":"done"},{"id":"T2","status":"done"}]}</clued>' }]),
+      user([{ type: 'text', text: 'Thanks' }, { type: 'text', text: '[clued] This message is topic T5.' }]),
+      assistant([{ type: 'text', text: 'Welcome.' }]),
+    ])
+    const turns = S.loadHistory(CWD, 'tagged')
+    assert.deepEqual(turns.map(t => [t.answer, t.tagged]), [['Seven.', ['T4', 'T2']], ['Welcome.', []]])
+  })
   test('loadHistory rebuilds turns: steps, results, queued messages, early replies and reactions', () => {
     write('full', [
       'garbage line',

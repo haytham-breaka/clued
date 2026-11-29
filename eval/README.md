@@ -10,6 +10,12 @@ Runs the same conversations through Claude Code two ways and compares cost, cont
     - A message sent while a turn runs gets `submit()`'s "Sent while you were working on T…: answer it in its own part …" line. The app names every turn not done yet; Claude Code has usually taken in the latest message by then, which ends the earlier turns, so the eval names that one.
   - **Status updates.** A quoted reply moves its topic back to "on Claude"; otherwise a plain answer moves the one open question back, as `submit()` does.
   - **Settling.** After every `result`, the board is settled with `settleTurn(…, { flat: true })`, as `finishTurn()` does.
+  - **Asking again.** Then `afterResult()` files the answer's parts and asks again, once, for every message the tag settled that no part names, as `askForLost()` does. Since 2026-11-30, as the app:
+    - unmarked text replies to the messages since the last answer that its tag lists, else only the latest (`unmarkedTo()`);
+    - a message merged into another topic (`same_as`) needs a part naming it;
+    - a message sent while Claude works is read at Claude's next main-thread tool result; until then it is the next turn's, never lost.
+
+    An arm on an older snapshot (`eval/frozen-2026-11-29`) keeps the old rules: unmarked text replies to every message since, and a part naming the topic a message joined is its reply. Scoring (`replyParts()`) is unchanged.
 - **B, plain:** the same process, flags, model and messages, without `--append-system-prompt` and without notes. A quoted reply is sent as the quote in `> ` lines above the user's text, so both arms get the same information.
 - **C, threadline + chain** (the `chain` set): A, plus the request's chain when the quoted message is from before a compaction, as `chainFor()` in `app/main.ts` adds it. The note gains `chainNote()`'s lines: the request's first message, then its last few messages and reply parts, in order, trimmed to about 2,000 characters. In the eval, the request is the quoted part's topic: its messages and the reply parts naming it. `chain-long` puts its details past the 500 characters `chainNote()` keeps of the request's first message, so the chain holds none of them.
 

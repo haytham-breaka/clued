@@ -105,6 +105,17 @@ export function splitAnswer(answer: string, fallback: string[]): Part[] {
   return parts
 }
 
+/**
+ * Whom a final answer's unmarked text replies to, of the messages since the last answer (`since`, topic ids in
+ * order): the ones its tag lists (`tagged`), else only the latest. Never all of them just for being open: an
+ * answer about one message of a burst, its tag listing only that one, was once filed under all eight, so no
+ * reply was missing and the seven never-written ones were not asked for again (eval/RESULTS.md, 2026-11-30).
+ */
+export function unmarkedTo(since: readonly string[], tagged: readonly string[] | undefined): string[] {
+  const listed = since.filter(id => tagged?.includes(id))
+  return [...new Set(listed.length ? listed : since.slice(-1))]
+}
+
 export const topicOfKey = (board: Board, key: string) => board.topics.find(t => t.messageKeys.includes(key))?.id
 
 /** A message's topic id: the one it was given, else the topic holding it. */
@@ -112,24 +123,27 @@ const topicOfTurn = (board: Board, t: Turn) => t.topicId ?? topicOfKey(board, t.
 
 /**
  * Gives every answered turn its parts. An answer's unmarked text replies to the messages since the
- * previous answer (messages sent while Claude worked are answered together).
+ * previous answer (messages sent while Claude worked are answered together) that its tag lists, else to
+ * the latest of them (unmarkedTo()).
  */
 export function assignParts(turns: Turn[], board: Board) {
   let since: Turn[] = []
   const times = new Map<string, number>()
   for (const t of turns) {
     if (!t.reaction && !t.followUp) since.push(t)
-    // Replies written mid-turn come first, then the final answer: earlier parts keep their ids as more arrive.
-    const full = [...(t.early ?? []), t.answer ?? ''].filter(Boolean).join('\n\n')
-    if (!full) continue
+    const early = (t.early ?? []).filter(Boolean).join('\n\n')
+    if (!early && !t.answer) continue
     const byKey = (k: string) => turns.findLast(x => x.key === k)
     const follows = (t.followUp ?? []).map(k => { const m = byKey(k); return m ? topicOfTurn(board, m) : undefined }).filter((id): id is string => !!id)
-    const fallback = follows.length ? follows : since.map(x => topicOfTurn(board, x)).filter((id): id is string => !!id)
+    const fallback = follows.length ? follows : unmarkedTo(since.map(x => topicOfTurn(board, x)).filter((id): id is string => !!id), t.tagged)
     // The same words sent twice ("yes") get different ids: the second is key~1.
     const n = times.get(t.key) ?? 0
     times.set(t.key, n + 1)
     const base = n ? `${t.key}~${n}` : t.key
-    t.parts = splitAnswer(full, fallback).map((p, i) => ({ ...p, id: `${base}:${i}` }))
+    // Replies written mid-turn come first, then the final answer: earlier parts keep their ids as more arrive.
+    // The final answer is split on its own: its unmarked text is not the last mid-turn part's (a question
+    // about T4 after a mid-turn reply to T3 was filed under T3).
+    t.parts = [...(early ? splitAnswer(early, fallback) : []), ...(t.answer ? splitAnswer(t.answer, fallback) : [])].map((p, i) => ({ ...p, id: `${base}:${i}` }))
     // Only a final answer closes the group: messages before it are still being answered.
     if (t.answer && !t.followUp) since = []
   }
@@ -363,8 +377,12 @@ export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, li
     const topic = (topicId != null ? topicById.get(topicId) : undefined) ?? topicByKey.get(turn.key)
     const by = answeredBy[i]
     const own = by?.parts?.find(p => topicId && p.to.includes(topicId))
-    // The latest reply naming this message, or the topic it merged into (a closing report may name either).
-    const named = [topicId, topic?.id].map(id => (id ? latestFor.get(id) : undefined)).filter((x): x is PartRef => !!x)
+    // The latest reply naming this message, or the topic it merged into (a closing report may name either),
+    // once it has a part of its own: "same_as" alone is no answer. That topic already had its answer, so
+    // "how many of them are from Germany?" merged into "how many customers?" showed its count as the reply,
+    // and the reply never written was not asked for again (eval/RESULTS.md, 2026-11-30).
+    const ownPart = topicId ? latestFor.get(topicId) : undefined
+    const named = [ownPart, ownPart && topic && topic.id !== topicId ? latestFor.get(topic.id) : undefined].filter((x): x is PartRef => !!x)
     const latest = named.sort((a, b) => indexOf.get(a.turn)! - indexOf.get(b.turn)! || a.index - b.index).at(-1)
     // A message with a topic is answered only by a part naming it (unmarked text names everyone it
     // answers). Taking the answer's first part instead linked "answered" to some other message's reply

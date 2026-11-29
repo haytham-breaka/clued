@@ -14,7 +14,7 @@ import { panelLines } from '../app/panel.ts'
 import { newTurn } from '../app/session.ts'
 import type { Kept, Turn } from '../app/session.ts'
 import type { Line } from '../app/text.ts'
-import { emptyBoard, raiseTopic, settleTurn, stripTag } from '../hooks/model.ts'
+import { emptyBoard, raiseTopic, settleTurn, stripTag, tagIds } from '../hooks/model.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 // ---- Inputs -------------------------------------------------------------------------
@@ -113,6 +113,7 @@ export function finishTurn(S: AppState, resultText: string, isError: boolean, du
   }
   if (last && raw && !shown) {
     last.answer = stripTag(raw)
+    last.tagged = tagIds(raw)
     last.pending = ''
     if (isError) last.error = raw.slice(0, 200)
   }
@@ -205,9 +206,11 @@ export function onEvent(S: AppState, ev: ClaudeEvent, now: number) {
 
 /** The stream parsed by app/claude.ts's own dispatch (no process: it only emits events). */
 export function parser(emit: (ev: ClaudeEvent) => void): (e: any) => void {
-  const c = Object.create(Claude.prototype) as { onEvent: (ev: ClaudeEvent) => void; write: (o: unknown) => void; dispatch: (e: any) => void }
+  const c = Object.create(Claude.prototype) as { onEvent: (ev: ClaudeEvent) => void; write: (o: unknown) => void; dispatch: (e: any) => void; answers: Map<string, unknown> }
   c.onEvent = emit
   c.write = () => {}
+  // The answers to the control requests it sent (none here): a recorded control_response finds no one waiting.
+  c.answers = new Map()
   return e => c.dispatch(e)
 }
 

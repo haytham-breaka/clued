@@ -1,5 +1,95 @@
 # Results
 
+## The "unanswered" clause back, and two board fixes (2026-11-30, later)
+
+**Question.** The section below left one gap from the shorter guide: in `burst`, the Germany question ("For the third thing I sent you: how many of them are from Germany?") was answered 22/30 with the new guide against 28/30 with the old one. It also found the board taking two kinds of missing replies as given. Do the restored clause (#115) and the board fix (#116) close both?
+
+**Short answer.**
+- **The guide (#115): one clause back, word for word: "a message with no part of its own shows as unanswered"** (+54 chars, APP_GUIDE 4,496; +16 tokens at the first call).
+  - **`burst`**, side by side, 30 runs per arm: the Germany question was answered **29/30** with the new guide plus the clause, 25/30 with the old guide and 30/30 with plain Claude Code. Without the clause it was 22/30 (p = 0.026 against 29/30). Against the old guide's 53/60 over both days, p = 0.26: matched, not worse.
+  - **`same_as` runs:** tagged `same_as`, the message was answered in **16 of 17 runs**, against 11 of 18 before.
+- **Nothing else moved.** The full hard set at 10 repeats, compared with the runs below:
+  - The judge found 100% answered fully, correct and clear, the same as the old guide in every scenario.
+  - The cost premium over plain is +$0.0137 (+$0.0133 without the clause, +$0.0148 old guide); the clause itself costs +$0.0004 (p = 0.68).
+  - The Germany question was answered 10 of 10 times.
+- **The board (#116) had two gaps that hid missing replies, so the app never asked for them again.**
+  - **A final answer with no marks** was filed under every message since the last answer. Now it goes only to those its tag lists, else to the latest.
+  - **A message tagged `same_as`** counted the other topic's reply as its own. Now it needs a part naming it.
+  - **Over the 380 clued runs below,** the 15 `same_as` messages with no part of their own were all judged unanswered, and the 387 with one all answered.
+  - **Live (30 runs):** every message was judged answered. The Germany question was asked for again in 7 `burst` runs, and each time the answer came only after the ask. Asks per run were 0.9 in `burst`, 0.4 in `interleaved` and 0.8 in `midturn-flood`, against 1.0, 0.7 and 0.9 under the old rules.
+
+### The guide: `burst`, side by side
+
+Sonnet, `--seed 7`, r31-60, at most 3 runs at once, every run judged blind. A runs the guide with the clause (`eval/frozen`), Aold the 2026-11-29 snapshot.
+
+| arm | runs | Germany question answered | tagged `about`: answered | tagged `same_as`: answered | cost per run |
+|---|---|---|---|---|---|
+| A, new guide + clause | 30 | **29** | 13 of 13 | **16 of 17** | $0.1001 |
+| Aold, old guide | 30 | 25 | 15 of 16 | 10 of 13 (1 run with no entry) | $0.0989 |
+| B, plain | 30 | 30 | | | $0.0788 |
+| A, without the clause (below, r1-30) | 30 | 22 | 11 of 11 | 11 of 18 | $0.0980 |
+
+- **The whole scenario:**
+  - The judge found 100% answered fully and correct with A, against 96% and 97% for Aold.
+  - Counting parts written mid-turn, A answered 100% of messages, against 97% for Aold (p = 0.16).
+  - A − Aold cost is +$0.0012 (p = 0.47).
+- **The old guide's 25/30** is lower than its 28/30 earlier the same day: both are samples of one rate, about 88%.
+
+### The guide: the hard set, nothing else moved
+
+A with the clause, r1-10 (90 runs), merged with the runs below (`--merge`, the arm renamed Afix). Mean per run.
+
+| metric | A + clause | A (#109) | Aold | B plain |
+|---|---|---|---|---|
+| cost per run | $0.0865 | $0.0883 | $0.0900 | $0.0734 |
+| … premium over B (mean of scenarios) | +$0.0137 | +$0.0133 | +$0.0148 | |
+| context at the first call | 20,960 | 20,938 | 21,317 | 19,477 |
+| answered, mid-turn parts included | 100% | 99% | 100% | 98% |
+| mid-turn messages, in a reply part | 100% | 97% | 100% | 95% |
+| asked again per run | 0.32 | 0.41 | 0.48 | |
+| judge: answered fully / correct / clear | 100 / 100 / 100% | 99 / 99 / 99% | 100 / 100 / 99% | 99 / 99 / 99% |
+
+Per scenario, the judge's "answered fully" with the clause equals or beats both other arms everywhere: `burst` 100/100 messages (A 90, Aold 99, at r1-10), `interleaved` 119/120 (the shared "Halve that." miss), every other scenario at 100%.
+
+### The board: two gaps fixed
+
+Both gaps are in the code that decides which messages a reply answers, the code `askForLost()` reads to ask again for replies that never came.
+
+- **Unmarked text (`unmarkedTo()` in `app/inbox.ts`).**
+  - **Before:** an answer with no `<<reply>>` line replied to every message since the last answer. In A r6 and Ashort r3 (`burst`, the section below), the answer was about T4 and its tag listed T4 (and T6), yet it was filed under T1-T8. Nothing looked missing, and 4 or 5 answers never came.
+  - **Now:** it replies to the messages since the last answer that its tag lists, else only the latest. `Turn.tagged` keeps the tag's ids.
+  - **The final answer is also split on its own.** In the app, Ashort r3's question about T4 had carried on the mark of a reply to T3 written mid-turn.
+- **`same_as` (`inbox()`).**
+  - **Before:** a message merged into another topic counted any part naming that topic as its reply. "How many of them are from Germany?", merged into "how many customers?", showed "7 customers" as its answer.
+  - **Now:** it needs a part naming it. After that, a later report on the topic it joined can still be shown as its reply.
+- **The eval runs the same rules.**
+  - `eval/run.ts`'s ask-again is now `afterResult()`, which uses the snapshot's `unmarkedTo()` and `tagIds()`. A message sent while Claude works counts as read at Claude's next main-thread tool result, as Claude Code reads it then. An arm on an older snapshot keeps the old rules.
+  - The tests use the runs' own texts: `tests/unit/inbox.test.ts` and `tests/unit/eval-run.test.ts`.
+- **Replayed offline** over all 510 saved clued runs, up to the first result where the two rule sets differ:
+  - The new rules ask for **39 more messages, all judged unanswered**: 38 in `burst`, including Aold r57, a no-marks answer on the old guide.
+  - The old rules' **5 asks in `midturn-flood` for messages that were answered are gone.** Each of those messages was sent after Claude's last tool call.
+  - **1 new ask is for an answered message** (`interleaved` Ashort r8): it was sent 2 ms before a tool call that Claude Code didn't fold it into.
+- **Live, 10 repeats each of `burst`, `interleaved` and `midturn-flood` (30 runs).**
+  - The judge found 100% answered in all three.
+  - In `burst`, the ask named the Germany question in 7 runs, and every one of the 7 answers came after it.
+  - Asks per run were 0.9, 0.4 and 0.8, against 1.0, 0.7 and 0.9 in the same scenarios under the old rules. Cost per run was the same: $0.1013, $0.1411 and $0.0741.
+
+### Limits
+
+- **Power.** The `burst` arms are 30 runs each, so 29/30 against 25/30 is p = 0.19. The case for the clause is the `same_as` split (16/17 against 11/18) and the 22/30 to 29/30 (p = 0.026).
+- **The live check of the board fix is small (30 runs) and has no old-rules arm of its own.** Its comparison is the hard-set run above, on the same guide.
+- **The harness reads a mid-turn message at the next tool result.** Claude Code decides this itself, and a message sent milliseconds before a tool call can miss it (1 run in 510).
+
+### Spend: $21.78 (of the $40 stop)
+
+| item | runs | sessions | judge | total |
+|---|---|---|---|---|
+| `burst`: A + clause, Aold, B, r31-60 | 90 | 8.34 | 1.20 | 9.54 |
+| hard set: A + clause, r1-10 | 90 | 7.79 | 0.92 | 8.71 |
+| live, board fix: `burst`, `interleaved`, `midturn-flood`, r1-10 | 30 | 3.17 | 0.37 | 3.54 |
+
+Raw data is outside the repo.
+
 ## The shorter guide (#107 and #109) against the old one (2026-11-30)
 
 **Question.** #107 cut the guide clued gives Claude by 24%, and #109 put one line back. Does the shorter guide keep the answers as good as the old one, and does it cost less? Compared on Sonnet against the old guide and plain Claude Code, on Opus against plain Claude Code, and on the chain set.

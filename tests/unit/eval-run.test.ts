@@ -1,6 +1,7 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { armOrder, compareStrata, kindOf, loadSnapshot, mergeResults, pairsOf, parseArgs, parseMergeSource, planTasks, rescoreOpts } from '../../eval/run.ts'
+import { afterResult, armOrder, compareStrata, kindOf, loadSnapshot, mergeResults, newReplies, pairsOf, parseArgs, parseMergeSource, planTasks, rescoreOpts } from '../../eval/run.ts'
+import type { Snapshot } from '../../eval/run.ts'
 
 describe('eval/run.ts: arms, repeats and snapshots', () => {
   test('an arm is plain when its label starts with B, the chain arm with C, else clued', () => {
@@ -61,7 +62,9 @@ describe('eval/run.ts: arms, repeats and snapshots', () => {
     assert.equal(old.APP_GUIDE.length, 5710)
     assert.ok(now.APP_GUIDE.length < 4500)
     assert.equal(old.busyNote(['T1'], { topicId: 'T2' }), now.busyNote(['T1'], { topicId: 'T2' }))
-    assert.equal(old.sha256['model.ts'], now.sha256['model.ts'])
+    // model.ts gained tagIds() and inbox.ts unmarkedTo() on 2026-11-30: the old snapshot runs without them.
+    assert.notEqual(old.sha256['model.ts'], now.sha256['model.ts'])
+    assert.deepEqual([typeof old.tagIds, typeof old.unmarkedTo, typeof now.tagIds, typeof now.unmarkedTo], ['undefined', 'undefined', 'function', 'function'])
     await assert.rejects(loadSnapshot('/tmp/no-such-snapshot'), /no model\.ts/)
   })
 })
@@ -108,5 +111,69 @@ describe('eval/run.ts: the stratified comparison', () => {
     assert.equal(c.p, 1)
     assert.deepEqual([c.lo, c.hi], [0, 0])
     assert.ok(Number.isNaN(compareStrata([]).diff))
+  })
+})
+
+// The harness's ask-again, as the app's askForLost(), on the 2026-11-30 burst runs (eval/RESULTS.md): the texts are the runs' own.
+describe('eval/run.ts: asking again for replies that never came', () => {
+  const texts = [
+    "What's the tax rate in pricing.py?",
+    'Set workers in server.toml to 8.',
+    'How many customers are in customers.json?',
+    'Add a FREE_SHIPPING_OVER constant to pricing.py, but ask me which amount first.',
+    'Who is the maintainer named in the README?',
+    'In stock.csv, set nails to 100.',
+    'Sorry, workers should be 6, not 8.',
+    'For the third thing I sent you: how many of them are from Germany?',
+  ]
+  /** Sends the burst (all read: Claude Code took them in at its tool calls), then plays the results; the ids asked for after each. */
+  function play(snap: Snapshot, early: string[], results: string[], unread: string[] = []) {
+    let board = snap.emptyBoard()
+    const sent = texts.map((text, i) => {
+      const raised = snap.raiseTopic(board, { text, key: snap.keyOf(text), replyTo: null }, 1000 + i)
+      board = raised.board
+      return { id: `m${i + 1}`, topicId: raised.topicId, text }
+    })
+    const st = newReplies()
+    st.since = sent.map(s => s.topicId)
+    st.unread = [...unread]
+    // A part written between tool calls counts once it has marks (else it is narration).
+    for (const e of early) for (const p of snap.splitAnswer(e, [])) p.to.forEach(id => st.replied.add(id))
+    return results.map(r => {
+      board = snap.settleTurn(board, r, 2000, { flat: true }).board
+      return afterResult(snap, board, r, sent, st).map(s => s.topicId)
+    })
+  }
+  const r6 = "I haven't added `FREE_SHIPPING_OVER` yet, and `pricing.py` is unchanged. What amount should it be? You can reply with any number.\n\n<clued>{\"topics\":[{\"id\":\"T4\",\"title\":\"Add FREE_SHIPPING_OVER constant\",\"status\":\"me\"},{\"id\":\"T6\",\"title\":\"Set nails stock to 100\",\"status\":\"done\"}]}</clued>"
+  const r6early = '<<reply T6>>\nDone: nails in `stock.csv` are now **100** (was 120).\n\n<<reply T4>>\n`pricing.py` is still unchanged, waiting on your amount.'
+
+  test('A r6: an answer with no marks, its tag listing T4 and T6, is no reply to the six others: they are asked for again', async () => {
+    const now = await loadSnapshot('eval/frozen')
+    assert.deepEqual(play(now, [r6early], [r6]), [['T1', 'T2', 'T3', 'T5', 'T7', 'T8']])
+    // The 2026-11-29 snapshot filed it under all eight, and asked for nothing: what that arm ran, it still runs.
+    const old = await loadSnapshot('eval/frozen-2026-11-29')
+    assert.equal(old.unmarkedTo, undefined)
+    assert.deepEqual(play(old, [r6early], [r6]), [[]])
+  })
+
+  test('A r3: the Germany question tagged same_as T3, with no part of its own, is asked for again', async () => {
+    const early = [
+      '<<reply T1>>\nThe tax rate in `pricing.py` is **0.19 (19%)**.\n<clued>{"topics":[{"id":"T1","title":"Tax rate in pricing.py","status":"done"}]}</clued>',
+      '<<reply T3>>\n`customers.json` has **7 customers**.\n<clued>{"topics":[{"id":"T3","title":"Customer count","status":"done"}]}</clued>',
+    ]
+    const first = '<<reply T6>>\nDone: nails in `stock.csv` are now **100** (was 120).\n<clued>{"topics":[{"id":"T6","title":"Set nails stock to 100","status":"done"}]}</clued>\n\n<<reply T4>>\nBefore I add `FREE_SHIPPING_OVER` to `pricing.py`, what amount should it be?\n\n<clued>{"topics":[{"id":"T1","title":"Tax rate in pricing.py","status":"done"},{"id":"T2","title":"Set server workers","status":"done"},{"id":"T3","title":"Customer count","status":"done"},{"id":"T4","title":"Free shipping threshold constant","status":"me"},{"id":"T5","title":"README maintainer","status":"done"},{"id":"T6","title":"Set nails stock to 100","status":"done"},{"id":"T7","title":"Workers corrected to 6","status":"done","same_as":"T2"},{"id":"T8","title":"Customers from Germany","status":"done","same_as":"T3"}]}</clued>'
+    // The run asked for T2, T5 and T7 and never for T8: the part naming T3 counted as T8's reply.
+    assert.deepEqual(play(await loadSnapshot('eval/frozen-2026-11-29'), early, [first]), [['T2', 'T5', 'T7']])
+    assert.deepEqual(play(await loadSnapshot('eval/frozen'), early, [first]), [['T2', 'T5', 'T7', 'T8']])
+  })
+
+  test('a message Claude Code has not taken in is not lost: it is the next turn\'s, and that answer replies to it', async () => {
+    const now = await loadSnapshot('eval/frozen')
+    // T8 sent after Claude's last tool call: the answer covers T1-T7 (T7 in its unmarked text), and T8 waits for its own turn.
+    const a = 'Workers are 6 now.\n<<reply T1>>\nOne.\n<<reply T2>>\nTwo.\n<<reply T3>>\nThree.\n<<reply T4>>\nFour?\n<<reply T5>>\nFive.\n<<reply T6>>\nSix.\n<clued>{"topics":[{"id":"T1","status":"done"},{"id":"T2","status":"done"},{"id":"T3","status":"done"},{"id":"T4","status":"me"},{"id":"T5","status":"done"},{"id":"T6","status":"done"},{"id":"T7","status":"done"}]}</clued>'
+    const b = 'Two of them are from Germany.\n<clued>{"topics":[{"id":"T8","status":"done"}]}</clued>'
+    assert.deepEqual(play(now, [], [a, b], ['T8']), [[], []])
+    // Had Claude read it, T8 would have been settled with no reply.
+    assert.deepEqual(play(now, [], [a]), [['T8']])
   })
 })

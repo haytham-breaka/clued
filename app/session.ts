@@ -4,7 +4,7 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { eachLine, eachLineBack, MAX_LINE, readText } from './jsonl.ts'
-import { emptyBoard, keyOf, reactionText, stripTag } from '../hooks/model.ts'
+import { emptyBoard, keyOf, reactionText, stripTag, tagIds } from '../hooks/model.ts'
 import type { Board } from '../types/index.d.ts'
 import type { ToolUse } from './claude.ts'
 import { deletedAsked, hasMarks, lostRepliesAsked } from './inbox.ts'
@@ -86,6 +86,8 @@ export type Turn = {
    * the final answer after all.
    */
   tail?: string
+  /** The topic ids the final answer's tag listed (the tag itself is stripped from `answer`): what its unmarked text answers. */
+  tagged?: string[]
   /** The answer as replies to your messages (app/inbox.ts). */
   parts?: Part[]
   /** A turn Claude started on its own (an agent came back): the messages (turn keys) it follows up on. */
@@ -374,7 +376,10 @@ function readRange(path: string, starts: readonly number[], start: number, to: n
     turns.push(t)
   }
   const finish = () => {
-    if (cur && !cur.answer && cur.pending) cur.answer = stripTag(cur.pending)
+    if (cur && !cur.answer && cur.pending) {
+      cur.answer = stripTag(cur.pending)
+      cur.tagged = tagIds(cur.pending)
+    }
     if (cur) {
       cur.pending = ''
       cur.isDone = true

@@ -44,6 +44,12 @@ export type Snapshot = {
   raiseTopic: typeof model.raiseTopic; settleTurn: typeof model.settleTurn
   hasMarks: typeof inboxMod.hasMarks; lostRepliesPrompt: typeof inboxMod.lostRepliesPrompt; preview: typeof inboxMod.preview
   questionsOf: typeof inboxMod.questionsOf; splitAnswer: typeof inboxMod.splitAnswer
+  /**
+   * Snapshots since the app fix of 2026-11-30: an answer's unmarked text replies to the messages its tag lists, else the
+   * latest, and a message merged into another topic needs a part of its own. Older ones have neither: their unmarked
+   * text replies to every message since, and a part naming the topic a message joined is its reply.
+   */
+  unmarkedTo?: typeof inboxMod.unmarkedTo; tagIds?: typeof model.tagIds
 }
 const FROZEN_DIR = join(HERE, 'frozen')
 
@@ -60,7 +66,42 @@ function snapshotOf(dir: string, m: any, ib: any, g: any): Snapshot {
     APP_GUIDE: guideOf(g), FLAT_GUIDE: m.FLAT_GUIDE, REPLY_GUIDE: ib.REPLY_GUIDE, busyNote: g.busyNote,
     chainNote: m.chainNote, emptyBoard: m.emptyBoard, flatBrief: m.flatBrief, keyOf: m.keyOf, raiseTopic: m.raiseTopic, settleTurn: m.settleTurn,
     hasMarks: ib.hasMarks, lostRepliesPrompt: ib.lostRepliesPrompt, preview: ib.preview, questionsOf: ib.questionsOf, splitAnswer: ib.splitAnswer,
+    ...(typeof ib.unmarkedTo === 'function' && typeof m.tagIds === 'function' ? { unmarkedTo: ib.unmarkedTo, tagIds: m.tagIds } : {}),
   }
+}
+
+/**
+ * Arm A's replies so far, as the app knows them: the topics some reply part names (`replied`), the messages asked
+ * for again, the messages since the last answer (`since`), and those of them Claude Code hasn't taken in (`unread`:
+ * sent while Claude worked, with no tool result since; the app has them as waiting, not answered).
+ */
+export type Replies = { replied: Set<string>; askedAgain: Set<string>; since: string[]; unread: string[] }
+export const newReplies = (): Replies => ({ replied: new Set(), askedAgain: new Set(), since: [], unread: [] })
+
+/**
+ * After one `result`, its board already settled: as app/main.ts finishTurn() files the answer's parts, then
+ * askForLost() picks the messages the tag settled with no reply naming them. Returns them (once each), to ask for again.
+ */
+export function afterResult(snap: Pick<Snapshot, 'splitAnswer' | 'keyOf' | 'unmarkedTo' | 'tagIds'>, board: Board, text: string, sent: readonly Pick<Sent, 'id' | 'topicId' | 'text'>[], st: Replies): Pick<Sent, 'id' | 'topicId' | 'text'>[] {
+  const strict = !!(snap.unmarkedTo && snap.tagIds)
+  // Unmarked text replies to the messages Claude has read that its tag lists, else the latest (older snapshots: all since).
+  const read = strict ? st.since.filter(id => !st.unread.includes(id)) : st.since
+  const to = strict ? snap.unmarkedTo!(read, snap.tagIds!(text)) : st.since
+  for (const p of snap.splitAnswer(text, to)) p.to.forEach(id => st.replied.add(id))
+  // A reaction-only reply to the latest message is its reply.
+  const reacted = /"react"\s*:/.test(text) ? sent.at(-1)?.id : undefined
+  const lost = sent.filter(s => {
+    if (!s.topicId || st.askedAgain.has(s.id) || s.id === reacted || st.replied.has(s.topicId)) return false
+    if (strict && st.unread.includes(s.topicId)) return false
+    const topic = board.topics.find(x => x.id === s.topicId) ?? board.topics.find(x => x.messageKeys.includes(snap.keyOf(s.text)))
+    // Older snapshots: a part naming the topic a message joined (same_as) is its reply too.
+    return !!topic && !topic.isProvisional && (strict || !st.replied.has(topic.id))
+  })
+  lost.forEach(s => st.askedAgain.add(s.id))
+  // What Claude Code hasn't taken in runs next: the first of them starts that turn, the rest wait for its next step.
+  st.since = strict ? [...st.unread] : []
+  st.unread = strict ? st.unread.slice(1) : []
+  return lost
 }
 /** The snapshot the scorer uses, and every arm without --arm-frozen. */
 const FROZEN_SNAP = snapshotOf(FROZEN_DIR, model, inboxMod, guideMod)
@@ -330,10 +371,9 @@ async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts
   const callsById = new Map<string, Call>()
   let board: Board = emptyBoard()
   let toolSinceSend = false
-  // Arm A: the topics some reply part names so far, and the messages already asked for again.
-  const replied = new Set<string>()
-  const askedAgain = new Set<string>()
-  let sinceResult: string[] = []
+  // Arm A: the topics some reply part names so far, the messages asked for again, the messages since the last answer.
+  const replies = newReplies()
+  const { replied } = replies
 
   const write = (obj: unknown) => proc.stdin.writable && proc.stdin.write(JSON.stringify(obj) + '\n')
   const addCall = (id: string, t: number, sub: boolean, u: Usage) => {
@@ -363,6 +403,10 @@ async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts
         }
         return
       }
+      case 'user':
+        // A tool result going back to Claude: Claude Code takes in the messages sent while it worked with it.
+        if (!sub) replies.unread = []
+        return
       case 'assistant': {
         for (const b of e.message?.content ?? []) {
           if (b.type === 'text' && b.text) {
@@ -391,19 +435,9 @@ async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts
         // As app/main.ts finishTurn(): the answer's tag settles the topics.
         if (isApp(arm) && r.text) {
           board = settleTurn(board, r.text, Date.now(), { flat: true }).board
-          // Its unmarked text replies to every message since the last answer.
-          for (const p of splitAnswer(r.text, sinceResult)) p.to.forEach(id => replied.add(id))
-          sinceResult = []
-          // As askForLost(): messages the tag settled with no reply naming them (or the topic they joined)
-          // are asked for again, once, at once. A reaction-only reply to the latest message is its reply.
-          const reacted = /"react"\s*:/.test(r.text) ? run.sent.at(-1)?.id : undefined
-          const lost = run.sent.filter(s => {
-            if (!s.topicId || askedAgain.has(s.id) || s.id === reacted || replied.has(s.topicId)) return false
-            const topic = board.topics.find(x => x.id === s.topicId) ?? board.topics.find(x => x.messageKeys.includes(keyOf(s.text)))
-            return !!topic && !topic.isProvisional && !replied.has(topic.id)
-          })
+          // As finishTurn() and askForLost(): messages the tag settled with no reply naming them are asked for again, once, at once.
+          const lost = afterResult(snap, board, r.text, run.sent, replies)
           if (lost.length) {
-            lost.forEach(s => askedAgain.add(s.id))
             const ids = lost.map(s => s.topicId!)
             const text = lostRepliesPrompt(ids)
             write({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: '' })
@@ -462,7 +496,7 @@ async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts
       note = flatBrief(raised.board, raised.topicId, q ? [{ who: m.quote!.who, text: q.text, ...(q.topics ? { topics: q.topics } : {}) }] : [])
       // As submit(): a message sent while Claude works says so. The app names the turns not done yet; Claude Code
       // has usually taken in the latest one (which ends the earlier ones), so that is the one named here.
-      if (midTurn && sinceResult.length) note = `${note}\n${busyNote(sinceResult.slice(-1), raised)}`
+      if (midTurn && replies.since.length) note = `${note}\n${busyNote(replies.since.slice(-1), raised)}`
       if (kindOf(arm) === 'chain' && m.quote && q) {
         const chain = chainFor(run, m.quote, q, snap.chainNote)
         if (chain) note = `${note}\n${chain}`
@@ -476,7 +510,10 @@ async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts
     const content = isApp(arm) ? (note ? [{ type: 'text', text: m.text }, { type: 'text', text: note }] : m.text) : shown
     write({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: '' })
     run.sent.push({ id: m.id, t: now - t0, text: m.text, shown, ...(note ? { note } : {}), ...(topicId ? { topicId } : {}), ...(q ? { quoted: q.text } : {}), midTurn })
-    if (topicId) sinceResult.push(topicId)
+    if (topicId) {
+      replies.since.push(topicId)
+      if (midTurn) replies.unread.push(topicId)
+    }
     lastType = 'sent'
     lastEventAt = Date.now()
     toolSinceSend = false
