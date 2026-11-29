@@ -52,7 +52,7 @@ describe('the game (Ctrl+G)', () => {
       // Space starts it: flying straight on, the comet gathers the spark ahead of it.
       app.keys('Space')
       s = await app.waitFor('score 1', 8000)
-      assert.match(s, /▓▓██|██▓▓/)
+      assert.match(s, /████/)
       // The game's frames keep the panel as it was, its spinner turned in them.
       // Read from the frames written, not the screen now and then (slow on a busy machine).
       const from = app.output().length

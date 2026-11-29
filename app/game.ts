@@ -205,6 +205,13 @@ export function gameBanner(g: Game | null): Span[] {
 /** A faint star in the sky's background, at fixed places. */
 const isBackStar = (x: number, y: number) => (((x * 73856093) ^ (y * 19349663)) >>> 0) % 19 === 0
 
+/**
+ * The tail's colours, from next to the head to its end (256-colour): it fades by colour, in full
+ * blocks like the head, since shade characters (▓▒░) are drawn thinner or as a pattern in some
+ * terminals' fonts (iTerm2 among them).
+ */
+export const TAIL_FG = [215, 209, 173, 137, 95, 59] as const
+
 /** One sky cell, two terminal cells wide. */
 function cell(g: Game, x: number, y: number, at: Map<number, number>): Span {
   const i = at.get(y * g.w + x)
@@ -212,8 +219,8 @@ function cell(g: Game, x: number, y: number, at: Map<number, number>): Span {
     const over = g.state === 'over'
     if (i === 0) return { text: '██', style: { fg: over ? C.red : C.yellow } }
     // The tail fades toward its end.
-    const f = i / g.body.length
-    return { text: f < 0.34 ? '▓▓' : f < 0.67 ? '▒▒' : '░░', style: { fg: over ? C.red : f < 0.34 ? C.claudeName : C.claude } }
+    const f = Math.min(TAIL_FG.length - 1, Math.floor(((i - 1) / Math.max(1, g.body.length - 1)) * TAIL_FG.length))
+    return { text: '██', style: { fg: over ? C.red : TAIL_FG[f] } }
   }
   if (g.star && g.star.at.x === x && g.star.at.y === y) return { text: '★ ', style: { fg: C.magenta, bold: true } }
   if (g.spark && g.spark.x === x && g.spark.y === y) return { text: '✦ ', style: { fg: C.cyan, bold: true } }

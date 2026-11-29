@@ -249,7 +249,8 @@ describe('Comet: drawing', () => {
     for (const l of ls) assert.ok(lineCells(l) <= cols, text(l))
     const s = all(ls)
     assert.match(s, /╭─+╮/)
-    assert.match(s, /██▓▓▒▒|▒▒▓▓██/)
+    assert.match(s, /██████/)
+    assert.doesNotMatch(s, /[▓▒░]/)
     assert.match(s, /✦/)
     assert.match(s, /Arrows or WASD to fly, Space to start/)
     assert.match(s, /←↑↓→ or WASD steer · Space pause · Esc back to the chat/)
@@ -263,7 +264,11 @@ describe('Comet: drawing', () => {
     g.body = Array.from({ length: 9 }, (_, i) => ({ x: 15 - i, y: 5 }))
     g.star = { at: { x: 2, y: 2 }, ttl: 25 }
     let s = all(gameLines(g, 70, 14))
-    assert.match(s, / ░░░░▒▒▒▒▒▒▓▓▓▓▓▓██ /)
+    assert.match(s, / (██){9} /)
+    assert.doesNotMatch(s, /[▓▒░]/)
+    // Full blocks like the head, fading by colour from next to the head to the tail's end.
+    const row = gameLines(g, 70, 14).find(l => text(l).includes('██'))!
+    assert.deepEqual(row.filter(sp => sp.text === '██').map(sp => sp.style?.fg), [59, 95, 137, 137, 173, 209, 215, 215, 221])
     assert.match(s, /★ worth 5 for 3 s/)
     g.state = 'over'
     g.score = 3
