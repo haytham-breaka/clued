@@ -194,9 +194,14 @@ function finish(m: Msg, text: string, status = 'done', extra: Record<string, unk
   result()
 }
 
+/** FAKE_USABILITY=1: the usability eval's scripted session (fake-usability.ts) answers every message. */
+const usability = process.env.FAKE_USABILITY ? await import('./fake-usability.ts') : undefined
+
 async function scenario(m: Msg) {
   const t = m.text.toLowerCase()
   const cwd = process.cwd()
+  if (usability)
+    return usability.usability(m, { dir, cwd, sessionId, out, say, tool, toolResult, result: () => result(), tag, release, topics, textOf })
   // A reply drafted only in thinking: the tag settles the message, but no text for it arrives.
   if (t.includes('think it only')) {
     say(tag([{ id: m.topic, status: 'done' }]))

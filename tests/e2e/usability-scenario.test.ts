@@ -1,0 +1,65 @@
+// The usability eval's prepared session (eval/usability/scenario.ts on tests/e2e/fake-usability.ts):
+// everything its tasks rely on is on screen and in the app's state, so a change to the app or the fake
+// that breaks a task's starting point fails here, in CI, and not only in a paid eval run.
+
+import { describe, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { prepare } from '../../eval/usability/scenario.ts'
+import { viewOf } from '../../eval/usability/core.ts'
+import { rowOf } from './harness.ts'
+
+describe('the usability scenario', () => {
+  test('history, an agent, a diff, a question, background work, a long turn and a queued message', async () => {
+    const { app } = await prepare({ width: 160, height: 45, variant: 'busy' })
+    try {
+      let s = app.screen()
+      // The panel: the question waiting on you is one of the messages; the agents; the background command.
+      assert.match(s, /James \(reviewer\)/)
+      assert.match(s, /Jake \(implementer\)/)
+      assert.match(s, /Background +1 running/)
+      assert.match(s, /⏳ Also rename the env… in queue/)
+      assert.match(rowOf(s, 'Also rename the env var to LOG_LEVL'), /LOG_LEVL/)
+      assert.match(s, /✎ edit/)
+      assert.equal(viewOf(s), 'chat')
+      // The review agent's view says what it changed; Esc goes back.
+      await app.click('James (reviewer)', { area: 'panel' })
+      s = await app.waitFor('Edited src/payments/refund.ts')
+      assert.equal(viewOf(s), 'view: James (reviewer)')
+      app.keys('Escape')
+      s = await app.waitFor(x => viewOf(x) === 'chat')
+      // The diff's headers count each file's lines: cache.ts changes the most.
+      await app.scrollTo('src/cache.ts')
+      s = app.screen()
+      assert.match(rowOf(s, 'src/cache.ts'), /\+19 −9/)
+      // The message that waited in queue goes once the long turn ends.
+      app.release('logger')
+      await app.waitFor(x => x.includes('○ idle') && !x.includes('in queue'))
+      await app.waitFor(() => app.sent().some(m => m.text === 'Also rename the env var to LOG_LEVL'))
+      const kept = JSON.parse(readFileSync(join(app.home, '.clued', 'sessions', 's1.json'), 'utf8'))
+      const cache = kept.board.topics.find((t: any) => /^Set up caching/.test(t.title))
+      assert.ok(cache, 'the cache question is a topic')
+      assert.ok(app.sent().some(m => m.text === 'Which port does staging use?'))
+    } finally {
+      await app.stop()
+    }
+  })
+
+  test('an answer to the cache question is taken up, and anything else gets a plain answer', async () => {
+    const { app } = await prepare({ width: 120, height: 40, variant: 'idle' })
+    try {
+      assert.match(app.screen(), /Waiting on you +1/)
+      await app.send('per user please')
+      await app.waitFor('Per user it is')
+      await app.send('hello there')
+      await app.waitFor('Got it: “hello there”')
+      await app.waitFor(() => {
+        const kept = JSON.parse(readFileSync(join(app.home, '.clued', 'sessions', 's1.json'), 'utf8'))
+        return kept.board.topics.find((t: any) => /^Set up caching/.test(t.title))?.status === 'claude'
+      })
+    } finally {
+      await app.stop()
+    }
+  })
+})

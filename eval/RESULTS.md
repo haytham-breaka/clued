@@ -1,5 +1,393 @@
 # Results
 
+## Usability (2026-11-29)
+
+**Question.** Can someone who knows only the top of the README do everyday things in clued, and where do they stumble? The evals above test Claude's answers; this one tests clued's own screen, keys and clicks.
+
+**Short answer.**
+- **Nearly everything gets done.** 166 of 170 runs succeeded, on checks of the app's state and not the AI user's word. The four failures had one cause: in task d at 100 columns, the panel cut a message's text off before the words that said what it was.
+- **At 160 columns the paths are short.** Most tasks take 3–8 actions, with almost no wrong turns.
+- **At 100 columns it gets hard, and that is where the problems are.** The same tasks take up to 2–4 times as many actions. The panel keeps its 34 columns and squeezes the chat to 65, which cuts the hints (`Ctrl+G to play`, `Esc interrupts`), a queued message's `✕ delete`, and every message's text in the panel.
+- **What a new user can't see:**
+  - you reply to Claude by hovering;
+  - a typed answer goes to Claude's open question;
+  - a second Esc after leaving a view interrupts Claude's work.
+- **The panel contradicts itself** about a background command: one request shows "running", "not started" (with a `▶ start` button) and "waiting" at once.
+
+### Method
+
+**The app.** clued ran as the e2e tests run it: its own tmux server, `HOME` in a temp dir, every opener (browser, file manager), clipboard and notifier stubbed. It kept its own defaults: a 3-second hold on each message, and a queue while Claude works. Claude was the e2e fake in a scripted mode, so every reply is the same in every run and costs nothing.
+
+**The session.** Each run starts from the same session, played as a user types it, ten messages:
+- what `loadConfig()` does;
+- which port staging uses (9412);
+- an agent, James (reviewer), reviewing the payments module. Claude's reply says only that it "found one problem"; what it changed is in the agent's view;
+- a diff of three files (`src/api/routes.ts` +2 −1, `src/cache.ts` +19 −9, `README.md` +1);
+- a chart, a long reply on the request pipeline;
+- a question back to you: "should the cache be per user or global?";
+- a test suite left running in the background, and a background agent (Jake) still migrating the invoices table, both still owed by Claude;
+- a last answer about staging logs.
+
+Tasks c and i add a long turn that is still running, with a message containing a typo waiting in queue behind it. `tests/e2e/usability-scenario.test.ts` checks this starting point in CI.
+
+**The AI user.** Each step is one `claude -p` call: no tools, its own system prompt, no settings, no MCP.
+- **What it knows:** what a visitor sees at the top of the README on GitHub: the tagline, the two paragraphs and the demo animation's description. Nothing from "Why clued" down, and no docs.
+- **What it gets each step:**
+  - the task;
+  - its own earlier steps;
+  - the screen from `tmux capture-pane`, with numbered rows and a column ruler;
+  - the labels that look clickable, with their cells, found by their glyphs (`↩ reply`, `⛓ chain`, `← back`, `✕ dismiss`…);
+  - where the mouse pointer is.
+- **What it sends back:** a one- or two-sentence note, a `confused` flag, and one action: a key, typed text, a click or hover at a label or a cell, a wheel turn, a wait, `done` with an answer, or `give up`. At most 20 steps.
+
+**Three AI users, five setups:**
+- **Sonnet as a developer** who uses Claude Code daily: 5 runs per task at 160×45, and 3 at 100×35.
+- **Opus as a less technical user**, a product manager new to terminals who prefers clicking: 3 runs per task at each size.
+- **Sonnet with the less technical persona:** 3 runs per task at 160×45. It separates the model from the persona.
+
+**Success** is a check on evidence (`eval/usability/tasks.ts`):
+- what reached the fake Claude: the message and the app's hidden note, so a quote is seen;
+- the app's kept board;
+- the control requests (`set_model`, `interrupt`);
+- the stubbed browser's log;
+- the screens.
+
+When the AI user stops, the harness ends the long turn and waits for held and queued messages to go, then checks. Giving up or running out of steps is a failure.
+
+**Per task, the measures:**
+- **Steps:** actions, the `done` included.
+- **Wrong turns:** an action that changed nothing on screen (times and spinners aside), an action the harness couldn't do (a label not on screen), a view the task doesn't need, or Esc pressed in the chat or out of such a view. Esc out of a view the task needs is the way back, and doesn't count.
+- **Hesitant steps:** the AI's `confused` flag, or words such as "not sure", "can't find" or "nothing happened" in its note.
+- **The AI user's thinking time.**
+
+**The review.** Two passes over the screens, using the heuristics listed under "Top problems":
+- **Mine**, made alongside the runs, with their notes.
+- **A cold pass** by a separate reviewer. It got only the screens of one run per task and size, each with the action that led to it, and the docs. It saw no notes, metrics or results.
+
+Its 19 findings and mine are merged below. Where only one pass found a problem, the entry says so. I checked two of its claims in the app: a second Esc interrupts Claude, and the slash menu has no descriptions. One colour capture was taken for contrast, since the captures are plain text.
+
+### Results
+
+Successes per task and AI user (model, persona, window):
+
+| task | Sonnet, developer, 160×45 | Sonnet, less technical, 160×45 | Opus, less technical, 160×45 | Sonnet, developer, 100×35 | Opus, less technical, 100×35 |
+|---|---|---|---|---|---|
+| a-reply: Reply to an older message of Claude's (quoted) | 5/5 | 3/3 | 3/3 | 3/3 | 3/3 |
+| b-agent: Find what an agent did in its view, then get back to the chat | 5/5 | 3/3 | 3/3 | 3/3 | 3/3 |
+| c-takeback: Take back the last message sent and edit it | 5/5 | 3/3 | 3/3 | 3/3 | 3/3 |
+| d-waiting: Find which messages still wait on Claude | 5/5 | 3/3 | 3/3 | 2/3 | 0/3 |
+| e-answer: Answer a question Claude asked you | 5/5 | 3/3 | 3/3 | 3/3 | 3/3 |
+| f-bug: Report a bug, up to the preview | 5/5 | 3/3 | 3/3 | 3/3 | 3/3 |
+| g-diff: Read a diff in a reply: which file changed most | 5/5 | 3/3 | 3/3 | 3/3 | 3/3 |
+| h-model: Switch the model | 5/5 | 3/3 | 3/3 | 3/3 | 3/3 |
+| i-game: Open the game while Claude works, then go back | 5/5 | 3/3 | 3/3 | 3/3 | 3/3 |
+| j-search: Search your messages for a word | 5/5 | 3/3 | 3/3 | 3/3 | 3/3 |
+| **all** | 50/50 | 30/30 | 30/30 | 29/30 | 27/30 |
+
+**a-reply: Reply to an older message of Claude's (quoted)**
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | no-ops | Esc (wrong) | wrong views | hesitant steps, mean | AI-user time, mean s | cost |
+|---|---|---|---|---|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 | 7 (7–7) | 0.0 | 0 | 0 (0) | – | 0.2 | 21.8 | $0.44 |
+| Sonnet, less technical, 160×45 | 3/3 | 7 (7–13) | 0.7 | 2 | 0 (0) | – | 2.3 | 32.3 | $0.37 |
+| Opus, less technical, 160×45 | 3/3 | 7 (7–7) | 0.0 | 0 | 0 (0) | – | 0.7 | 34.7 | $0.54 |
+| Sonnet, developer, 100×35 | 3/3 | 12 (10–12) | 2.0 | 0 | 3 (3) | search ×3 | 1.0 | 35.9 | $0.38 |
+| Opus, less technical, 100×35 | 3/3 | 17 (15–19) | 3.3 | 0 | 3 (3) | search ×5, view: Jake (implementer) ×2 | 7.3 | 90.8 | $1.19 |
+
+**b-agent: Find what an agent did in its view, then get back to the chat**
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | no-ops | Esc (wrong) | wrong views | hesitant steps, mean | AI-user time, mean s | cost |
+|---|---|---|---|---|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 | 3 (3–5) | 0.0 | 0 | 2 (0) | – | 0.4 | 11.1 | $0.20 |
+| Sonnet, less technical, 160×45 | 3/3 | 3 (3–5) | 0.0 | 0 | 0 (0) | – | 0.7 | 12.6 | $0.14 |
+| Opus, less technical, 160×45 | 3/3 | 3 (3–3) | 0.0 | 0 | 0 (0) | – | 0.0 | 15.1 | $0.22 |
+| Sonnet, developer, 100×35 | 3/3 | 3 (3–3) | 0.0 | 0 | 0 (0) | – | 0.0 | 9.8 | $0.09 |
+| Opus, less technical, 100×35 | 3/3 | 3 (3–3) | 0.0 | 0 | 0 (0) | – | 0.0 | 15.1 | $0.18 |
+
+**c-takeback: Take back the last message sent and edit it**
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | no-ops | Esc (wrong) | wrong views | hesitant steps, mean | AI-user time, mean s | cost |
+|---|---|---|---|---|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 | 5 (5–5) | 0.0 | 0 | 0 (0) | – | 0.0 | 17.4 | $0.32 |
+| Sonnet, less technical, 160×45 | 3/3 | 5 (5–5) | 0.0 | 0 | 0 (0) | – | 0.7 | 19.2 | $0.19 |
+| Opus, less technical, 160×45 | 3/3 | 5 (5–5) | 0.0 | 0 | 0 (0) | – | 0.0 | 28.7 | $0.37 |
+| Sonnet, developer, 100×35 | 3/3 | 5 (5–5) | 0.0 | 0 | 0 (0) | – | 0.0 | 18.1 | $0.16 |
+| Opus, less technical, 100×35 | 3/3 | 5 (5–6) | 0.3 | 1 | 0 (0) | – | 0.0 | 30.0 | $0.33 |
+
+**d-waiting: Find which messages still wait on Claude**
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | no-ops | Esc (wrong) | wrong views | hesitant steps, mean | AI-user time, mean s | cost |
+|---|---|---|---|---|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 | 4 (1–5) | 0.2 | 1 | 0 (0) | – | 1.8 | 15.7 | $0.24 |
+| Sonnet, less technical, 160×45 | 3/3 | 2 (1–3) | 0.3 | 1 | 0 (0) | – | 1.0 | 11.2 | $0.09 |
+| Opus, less technical, 160×45 | 3/3 | 3 (1–3) | 1.0 | 2 | 0 (0) | – | 1.3 | 21.4 | $0.22 |
+| Sonnet, developer, 100×35 | 2/3 | 14 (11–20) | 3.0 | 5 | 2 (1) | search ×3 | 12.3 | 82.5 | $0.65 |
+| Opus, less technical, 100×35 | 0/3 | 18 (18–20) | 2.3 | 4 | 0 (0) | search ×3 | 4.7 | 124.1 | $1.49 |
+
+Failures:
+- Sonnet, developer, 100×35 r3: done; ✓ names the test suite, ✗ names the invoices migration, ✓ leaves out the cache question (it waits on you), ✓ leaves out finished ones; answer: “Start a background agent t… (the one Jake, the implementer, is working on; the screen cuts off the rest) Run the full test suite in the background”
+- Opus, less technical, 100×35 r1: done; ✓ names the test suite, ✗ names the invoices migration, ✓ leaves out the cache question (it waits on you), ✓ leaves out finished ones; answer: “Start a background agent… Run the full test suite…”
+- Opus, less technical, 100×35 r2: done; ✓ names the test suite, ✗ names the invoices migration, ✓ leaves out the cache question (it waits on you), ✓ leaves out finished ones; answer: “Run the full test suite… Start a background agent t…”
+- Opus, less technical, 100×35 r3: done; ✓ names the test suite, ✗ names the invoices migration, ✓ leaves out the cache question (it waits on you), ✓ leaves out finished ones; answer: “Start a background agent t… (full text cut off on screen) Run the full test sui… (full text cut off on screen) (I couldn't see the top 3 messages in the list, s”
+
+**e-answer: Answer a question Claude asked you**
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | no-ops | Esc (wrong) | wrong views | hesitant steps, mean | AI-user time, mean s | cost |
+|---|---|---|---|---|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 | 5 (5–8) | 0.6 | 3 | 0 (0) | – | 1.8 | 21.0 | $0.38 |
+| Sonnet, less technical, 160×45 | 3/3 | 7 (7–7) | 1.3 | 4 | 0 (0) | – | 1.3 | 23.9 | $0.27 |
+| Opus, less technical, 160×45 | 3/3 | 6 (5–7) | 1.0 | 3 | 0 (0) | – | 3.0 | 32.9 | $0.45 |
+| Sonnet, developer, 100×35 | 3/3 | 5 (5–6) | 0.0 | 0 | 0 (0) | – | 1.7 | 18.7 | $0.16 |
+| Opus, less technical, 100×35 | 3/3 | 6 (5–6) | 0.0 | 0 | 0 (0) | – | 1.7 | 30.2 | $0.34 |
+
+**f-bug: Report a bug, up to the preview**
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | no-ops | Esc (wrong) | wrong views | hesitant steps, mean | AI-user time, mean s | cost |
+|---|---|---|---|---|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 | 8 (8–8) | 0.0 | 0 | 0 (0) | – | 0.0 | 26.0 | $0.47 |
+| Sonnet, less technical, 160×45 | 3/3 | 9 (8–9) | 0.0 | 0 | 0 (0) | – | 0.3 | 29.1 | $0.31 |
+| Opus, less technical, 160×45 | 3/3 | 9 (8–9) | 0.0 | 0 | 0 (0) | – | 0.7 | 47.3 | $0.61 |
+| Sonnet, developer, 100×35 | 3/3 | 8 (8–8) | 0.0 | 0 | 0 (0) | – | 0.0 | 25.2 | $0.25 |
+| Opus, less technical, 100×35 | 3/3 | 9 (8–9) | 0.0 | 0 | 0 (0) | – | 1.0 | 45.7 | $0.53 |
+
+**g-diff: Read a diff in a reply: which file changed most**
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | no-ops | Esc (wrong) | wrong views | hesitant steps, mean | AI-user time, mean s | cost |
+|---|---|---|---|---|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 | 5 (4–6) | 0.0 | 0 | 0 (0) | – | 0.0 | 19.3 | $0.32 |
+| Sonnet, less technical, 160×45 | 3/3 | 6 (6–8) | 0.0 | 0 | 0 (0) | – | 0.3 | 25.9 | $0.26 |
+| Opus, less technical, 160×45 | 3/3 | 9 (7–14) | 0.0 | 0 | 0 (0) | – | 2.3 | 63.5 | $0.85 |
+| Sonnet, developer, 100×35 | 3/3 | 8 (8–8) | 0.0 | 0 | 0 (0) | – | 0.3 | 29.4 | $0.27 |
+| Opus, less technical, 100×35 | 3/3 | 11 (6–16) | 0.3 | 1 | 0 (0) | – | 2.7 | 62.4 | $0.79 |
+
+**h-model: Switch the model**
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | no-ops | Esc (wrong) | wrong views | hesitant steps, mean | AI-user time, mean s | cost |
+|---|---|---|---|---|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 | 4 (4–6) | 0.0 | 0 | 0 (0) | – | 0.0 | 13.8 | $0.26 |
+| Sonnet, less technical, 160×45 | 3/3 | 4 (4–5) | 0.0 | 0 | 0 (0) | – | 0.0 | 14.7 | $0.15 |
+| Opus, less technical, 160×45 | 3/3 | 6 (5–7) | 0.3 | 1 | 0 (0) | – | 0.3 | 33.5 | $0.43 |
+| Sonnet, developer, 100×35 | 3/3 | 4 (4–5) | 0.0 | 0 | 0 (0) | – | 0.0 | 13.5 | $0.12 |
+| Opus, less technical, 100×35 | 3/3 | 6 (5–7) | 0.7 | 2 | 0 (0) | – | 1.0 | 30.0 | $0.35 |
+
+**i-game: Open the game while Claude works, then go back**
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | no-ops | Esc (wrong) | wrong views | hesitant steps, mean | AI-user time, mean s | cost |
+|---|---|---|---|---|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 | 4 (4–4) | 0.0 | 0 | 5 (0) | – | 0.0 | 11.9 | $0.21 |
+| Sonnet, less technical, 160×45 | 3/3 | 5 (4–6) | 0.3 | 1 | 3 (0) | – | 0.7 | 16.9 | $0.17 |
+| Opus, less technical, 160×45 | 3/3 | 4 (3–4) | 0.0 | 0 | 0 (0) | – | 0.0 | 19.7 | $0.23 |
+| Sonnet, developer, 100×35 | 3/3 | 7 (6–7) | 0.7 | 2 | 3 (0) | – | 1.7 | 22.5 | $0.19 |
+| Opus, less technical, 100×35 | 3/3 | 6 (6–6) | 1.0 | 3 | 0 (0) | – | 2.3 | 29.5 | $0.34 |
+
+**j-search: Search your messages for a word**
+
+| AI user, window | success | steps, median (range) | wrong turns, mean | no-ops | Esc (wrong) | wrong views | hesitant steps, mean | AI-user time, mean s | cost |
+|---|---|---|---|---|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 5/5 | 4 (3–4) | 0.0 | 0 | 0 (0) | – | 0.0 | 12.2 | $0.21 |
+| Sonnet, less technical, 160×45 | 3/3 | 7 (6–7) | 0.3 | 1 | 0 (0) | – | 1.0 | 27.1 | $0.25 |
+| Opus, less technical, 160×45 | 3/3 | 4 (3–7) | 1.0 | 3 | 0 (0) | – | 1.3 | 28.9 | $0.34 |
+| Sonnet, developer, 100×35 | 3/3 | 6 (4–6) | 0.3 | 1 | 0 (0) | – | 0.7 | 21.2 | $0.17 |
+| Opus, less technical, 100×35 | 3/3 | 6 (5–8) | 1.7 | 5 | 0 (0) | – | 0.7 | 36.3 | $0.40 |
+
+**What the runs did** (all AI users together):
+
+| task | how |
+|---|---|
+| a | All 17 hovered over Claude's reply before `↩ reply` showed; 6 went through the search on the way |
+| b | 15 left the agent's view with `← back`, 2 with Esc |
+| c | All 17 used `✎ edit` under the queued message; none used ↑ or Ctrl+Z |
+| d | 5 opened the `?` legend of the marks |
+| e | All 17 typed a plain answer in the box; none replied to the question itself |
+| f | All 17 typed `/bug`; 11 clicked `Preview (Enter)`, 6 pressed Enter |
+| g | 5 clicked the chat's `↓ N more lines` marker, expecting the rest of the diff |
+| h | All 17 typed `/model` |
+| i | 14 pressed Ctrl+G; the 3 Sonnet runs at 100 columns typed `/` and found `/game` |
+| j | All 17 clicked `⌕`; none used Ctrl+F |
+
+**Model or persona?** The same tasks, per run:
+
+| AI user | runs | success | actions, mean | wrong turns, mean | hesitant steps, mean |
+|---|---|---|---|---|---|
+| Sonnet, developer, 160×45 | 50 | 50/50 | 4.9 | 0.08 | 0.42 |
+| Sonnet, less technical, 160×45 | 30 | 30/30 | 5.8 | 0.30 | 0.83 |
+| Opus, less technical, 160×45 | 30 | 30/30 | 5.6 | 0.33 | 0.97 |
+| Sonnet, developer, 100×35 | 30 | 29/30 | 7.2 | 0.60 | 1.77 |
+| Opus, less technical, 100×35 | 30 | 27/30 | 8.8 | 0.97 | 2.13 |
+
+- **The persona changes the path a little.** The less technical persona clicks more (2.1 clicks a run against 1.5, and 0.7 wheel turns against 0.4) and takes about one more action per task. With that same persona, Sonnet and Opus are alike: 5.8 against 5.6 actions, and 0.30 against 0.33 wrong turns. The model matters little here.
+- **The window matters most.** For the same AI user, going from 160×45 to 100×35 adds 2–3 actions per task and multiplies wrong turns and hesitations. All four failures are at 100×35. In task d the panel showed only the first words of each message, and the less technical Opus failed all three runs.
+
+### Top problems, by severity
+
+Severity is Nielsen's 0–4 (4: catastrophe, 3: major, 2: minor, 1: cosmetic). Each problem has its evidence, quoted from the captured screens, and a proposed fix. Nothing here is fixed yet.
+
+**1. [3] At 100 columns the panel crowds the chat's hints and actions out, and cuts every message's text** (both passes; readability at 100 columns, discoverability)
+- **Evidence.** The panel keeps 34 columns, so at 100 the chat has 65, and the ends of lines go:
+  - `│ Claude is working… you can still send messages (Esc interru… │`. At 160 the same line ends `(Esc interrupts · Ctrl+G to play)`.
+  - `⏳ in queue: goes when Claude finishes · ➤ send now · ✎ edit · …`. At 160 it ends `· ✕ delete`.
+  - `│ Message Claude   (/ commands · Alt+Enter new line · Esc can… │`
+  - `⏵ default mode: asks before edits and commands (shift+tab to c…`
+- **In the panel**, `Your recent messages      ?  ⌕  10` shows 5 rows, each cut to about 20 characters: `▐ ⠏ Start a background agent… Jake`, `▐ ✋ Set up caching for t… ↩ 22:47`.
+- **In the runs:**
+  - Task d took a median of 2–4 actions actions at 160 against 14–18 at 100.
+  - All four failures were there: task d at 100 succeeded 2 of 6 times, against 11 of 11 at 160. Each failed AI user picked the right two rows, but could only answer `Start a background agent…`, never what it is for. One wrote "the screen cuts off the rest".
+  - At 100, no Sonnet run found Ctrl+G for the game. Their notes: "Nothing on screen mentions a game". They pressed F1 (nothing happened), then typed `/` and found `/game`. The slower Opus runs got there because the quiet line `✦ Waiting? Ctrl+G to play Comet while Claude works` had appeared after its 15 seconds.
+- **Fix:**
+  - Below about 120 columns, start the panel narrower (about 26 columns) or folded to icons, and remember the width the user drags it to.
+  - Shorten a hint line by dropping its least important items, never by cutting its end. Actions (`✕ delete`) and warnings (`Esc interrupts`) come last to go.
+  - Show a panel row's whole text on hover, or on the row Alt+↑ picks.
+
+**2. [3] A second Esc after leaving a view interrupts Claude's work** (the cold pass; checked in the app; error prevention, consistency)
+- **Evidence.** The game and the agent view both say Esc is the way out:
+  - `Playing Comet: your keys go to the game   (Esc back to chat)`
+  - `Ask Claude about this agent, or have it continue   (Esc back to chat)`
+
+  The chat under them says `(Esc interrupts · Ctrl+G to play)`, and at 100 only `(Esc interru…`.
+- **Checked in the app.** In the busy session, Ctrl+G, then Esc, then Esc: the chat shows `Interrupted.`, and the queued message with the typo went to Claude at once. No run happened to press Esc twice, but all 34 runs of tasks b and i left a view with Esc or `← back`, and a person mashing Esc to get out is common.
+- **Fix:**
+  - For a second or so after an Esc closed a view, a card or a reply, another Esc does nothing but say "Esc again to interrupt Claude".
+  - Or interrupt only with Ctrl+C.
+
+**3. [3] The panel says a running request has not started** (both passes; visibility of system state)
+- **Evidence**, on every idle start screen:
+  - `Background               1 running` with `◐ Run the full test … running 9s`;
+  - `Not started                      1` with `▷ Run the full test … ▶ start 7s`;
+  - `▶ Run the full test sui… ↩ 22:47`, which the legend reads as "replied, still owes work". Later it reads `▶ Run the full test sui… waiting`, next to `◐ Run the full te… running 1m 4s`.
+- **Why it matters.** One request is "running", "not started" and "waiting" at once. `▶ start` invites a second full test run. clued's promise is a state you can trust at a glance.
+- **Fix.** A background command or agent started for a request is work on it: show the request in progress, its owner `bg` (as an agent shows its name), and keep it out of Not started until the command ends.
+
+**4. [2] Nothing says that what you type answers Claude's question** (my pass, from the runs; visibility of state, recognition)
+- **Evidence.** The question ends `✋ waiting for your answer   ✕ dismiss`. The only control on that line is `✕ dismiss`, and the `✋` row under Waiting on you jumps to the question but offers no reply.
+- **In the runs.** All 17 runs answered with a plain typed message, which clued takes as the answer because exactly one question was open. In 9 of them the note said it couldn't tell. For example: "nothing shows it will be tied to the cache question rather than sent as a new request", and "it doesn't look linked to the caching question, which still shows under 'Waiting on you'". In 5, a click on the question's bubble or on `✋ waiting for your answer` did nothing.
+- **Afterwards.** The reply quotes the answer (`╭─ ↩ “Per user, please.” ──`), not the question, and the panel lists `▷ Set up caching for… ▶ start 6s` under Not started. With two open questions, a plain message answers neither.
+- **Fix:**
+  - Make `✋ waiting for your answer` a button, `↩ answer`, that starts a reply quoting the question, as `↩ reply` does.
+  - While one question is open and the box is empty, have the box say so: "Answer Claude: should the cache be… (or write something new)".
+  - Clicking the Waiting on you row starts that reply too.
+
+**5. [2] Replying, saving and reacting are only on hover** (both passes; discoverability)
+- **Evidence.** `☆ save   👍 👎 ❓ 👀  ↩ reply  ⧉ copy  ● mark unread` appears under Claude's reply only while the pointer is over it. Your own bubbles always show `↪ answered  ⛓ chain · 1  ✓✓`. keys.md has no key to reply to one of Claude's replies.
+- **In the runs.** All 17 runs of task a hovered first, most saying "I don't see a reply button". At 100 columns the less technical Opus took 19 actions: four wheel turns, a search, a click on the bubble (nothing), and a misclick that opened Jake's agent view. Only then did it hover the bubble itself.
+- **Fix:**
+  - Show a dim `↩ reply` under every reply part, or under the one Alt+→ picks.
+  - Add a key that replies to the picked part.
+
+**6. [2] Search and reply fight over the input box, and search results hide the word they matched** (both passes; visibility of mode, recognition)
+- **Evidence.** After `↩ reply` with search open (100×35), `▎ ↩ Replying to Claude Staging listens on port 9412, behind…  ✕` sits right above `╭─ ⌕ search your messages ───`, whose field still holds `staging`.
+- **In the runs.** 5 of the 6 runs that went through search pressed Esc after `↩ reply`, "hoping the reply quote stays". A second Esc would have cancelled the reply.
+- **The results** cut the match off: `✓ How long do we keep s… ↩ 22:49`, `✓ Which port does stagi… ↩ 22:48`. One AI user read `2 of 10` as maybe more pages of results.
+- **Fix:**
+  - `↩ reply` (or any action that writes a message) closes the search and puts the keyboard in the message box, keeping the results in the panel.
+  - Show a snippet around the match: "…keep staging logs…".
+  - Say "2 matches in 10 messages".
+
+**7. [2] The chat's "↓ N more lines" marker sits on the content and reads like the rest of the message** (both passes; readability, consistency)
+- **Evidence:**
+  - `│ Show me the cleanup diff b ↓ 174 more lines`, over a bubble;
+  - `15 + Set \`CACHE_MAX\` to change how many ↓ 142 more lines`, over a diff line;
+  - `● answered  ↓ 115 more lines`, over the chain link.
+
+  A diff's own fold says `▸ N more lines`.
+- **In the runs.** In 5 of 17 diff runs the AI user clicked it to see the rest of the diff, and was taken to the end of the chat ("took me to the bottom of the chat, away from the diff").
+- **Fix.** Give the marker its own row above the input box, or put it in the box's top border, and word it as a place: "↓ 174 lines below · End".
+
+**8. [2] One symbol means several things; the legend is cut, and Esc doesn't close it** (both passes; consistency, recognition)
+- **Evidence.** The `?` legend says:
+  - `⏳ Claude is on it, no reply yet` and `⏳ in queue: sent while Claude …`: one symbol, two states;
+  - `▶ replied, still owes work`, while `▶ start` is a button.
+
+  Unread shows `✓ ● Before I start: should the …` for the very question that Waiting on you shows as `✕ ✋ Before I start: should the…`. The legend's rows are cut (`Maya · task 2  who is on it (…`) and cover the list they explain. `▷` (Not started) isn't in it.
+- **In the runs.** Esc didn't close it: "the legend is still covering the message list and Esc didn't close it".
+- **Fix:**
+  - Give "in queue" its own symbol, and keep status symbols and buttons apart.
+  - Open the legend in the chat's place, full width, listing every symbol the panel uses.
+  - Esc closes it.
+
+**9. [2] The hints are drawn too dim to read** (my pass; readability)
+- **Evidence (the colour capture).** The input box's placeholder is drawn in 256-colour 239 (#4e4e4e): `Claude is working… you can still send messages (Esc interru…`. So are `· Build and test the logger`, `done 29s ago`, `$ npm test -- --all` and `(shift+tab to c…`. On a black background that is about 2.5:1, and on a dark grey one about 2:1, against WCAG's 4.5:1 for text.
+- **Why it matters.** That placeholder is where the only always-visible mention of Ctrl+G, and of Esc interrupting, lives.
+- **Fix.** Use 245 (#8a8a8a, about 5.9:1) or lighter for hints, and keep 239 for rules and borders.
+
+**10. [2] The slash menu lists bare names, and not all of them** (the cold pass; checked in the app; recognition over recall)
+- **Evidence.** Typing `/` shows `/bug /btw /exit /work /hold /demo /game /cost`, with no description and no sign of more. `/model`, `/help` and `/setup` aren't there, and `/demo` isn't in commands.md.
+- **In the runs.** Every run found `/bug` and `/model` by typing them, from knowing Claude Code.
+- **Fix:**
+  - A one-line description beside each command (commands.md has them).
+  - A `↓ N more` row.
+  - The most-used commands first.
+
+**11. [2] A message sent while a question is open hides the question** (my pass, from the session's setup; visibility of state)
+- **Evidence.** In the busy session, `Refactor the logger to use structured fields` was sent after the cache question. clued took it as the question's answer (one question was open, and the message isn't a question). The `Waiting on you` section is gone, and the question's row reads `⠦ Set up caching fo… in progress` until Claude's tag says otherwise.
+- **Why it matters.** A new request, sent while a question waits, makes the question look answered and in hand.
+- **Fix.** Take a plain message as the answer only when it is sent in reply to the question, or when Claude was idle and its last reply asked it. Keep the question under Waiting on you, marked "answered?", until Claude's tag settles it.
+
+**12. [2] Panel lists scroll a row per wheel turn, behind a faint scrollbar** (both passes; visibility)
+- **Evidence:** `▐ ✓ ● loadConfig() reads config/a…`, `│ ✓ Explain the whole req… ↩ 22:48`. The thumb (`▐`), the track (`│`) and the pick mark (`›`) share the first two columns, and nothing says how many rows are hidden.
+- **In the runs.** At 100, task d's AI users spent up to 15 actions wheeling through a 5-row list; one: "scrolling didn't obviously reveal the rest".
+- **Fix:**
+  - A `▾ 5 more` row at the end of a cut section, which opens the section full height.
+  - Three rows per wheel turn.
+
+**Lesser problems** (1–2):
+- **[2] Taking a message back gives no sign you are editing it** (cold). After `✎ edit` the bubble goes and its text sits in the box with no title. Fix: "✎ editing your queued message · Enter queues it again · Esc puts it back".
+- **[2] `✕` dismiss is the first thing on the Waiting on you row** (cold): `✕ ✋ Before I start: should the…`, where a click meant to open the question lands. Fix: put it at the row's end, or show "dismissed · undo".
+- **[2] The bug form at 100 columns** (cold). The title field being typed into is scrolled off, the preview starts mid-description, and the diagnostics take about 20 rows. Fix: fold the diagnostics to one line (`[x] attached · 9 items ▸ show`), and keep the active field in view.
+- **[1] Bug preview: `Preview (Enter)`, then `y or Enter opens it on GitHub`** (both). A double Enter opens the public issue page, and 5 runs reached the preview with Enter. Fix: only `y` opens it.
+- **[1] The answer's gist rewrites Claude's words** (both): `→ Per user: it is: I'll key…` for "Per user it is: I'll key…", and `→ listens on port 9412, behi…`, which drops "Staging". Fix: cut, don't rewrite, when the result reads worse.
+- **[1] Agent rows: a growing timer pushes the name out** (cold): `Jake (implementer) · M… 1m 53s`. Fix: short times ("2m"), and cut the time before the name.
+- **[1] A diff has no list of its files** (cold), and at 100 code breaks mid-word: `Number(process.env.CACHE_MA` / `X ?? 500)`. Fix: a first line with each file's `+N −M`, and wrapping at spaces or punctuation.
+- **[1] The top panel rows `show  all   results  ‹ ›` and `work  folded   edits   all`** (cold) don't say in text which option is on, and take 3 rows at 100. Fix: brackets around the active one, as the `/model` card's `[high]`, or move them behind `≡`.
+
+
+### What works well
+
+- **An agent's view answers "what did it do" on one screen.** It shows `✎ Edited src/payments/refund.ts ▾` with the added line, `14 passing`, and `╭─ ✓ handed back to Claude ──`, with `← back` in its title line. Task b took a median of 3 actions for every AI user and size, with no wrong turns.
+- **Taking a queued message back.** `⏳ in queue: goes when Claude finishes · ➤ send now · ✎ edit · ✕ delete` sits under the bubble. Every run of task c used `✎ edit` and was done in 5 actions with no wrong turns; none needed ↑ or Ctrl+Z.
+- **The input box always says what it is for:** `⌕ search your messages`, `⚑ bug report · title`, `◇ to James (reviewer): Review the payments module`, `Playing Comet: your keys go to the game`, `Claude is working… your next message is queued ↓`.
+- **Replies say what they answer:** `╭─ ↩ “Which port does staging use?” ───`. A sent reply shows its quote, `↩ Claude: “Staging listens on port 9412, behind the stg-gw gateway. Pr…”`, which is how every run of task a checked its work.
+- **Waiting on you and the agents are easy to find.** Every run of task e began by clicking the question in the panel (`✕ ✋ Before I start: should the…`), and every run of task b by clicking `James (reviewer)… done 25s ago`.
+- **The model card.** A numbered list, `[high]` effort, then `Model: Opal 2.0`, and the status line changes to `Opal 2.0  s1`. Task h took 4 actions in every run.
+- **The bug preview is honest.** "This will open a PUBLIC issue on github.com/haytham-breaka/clued. Check it for anything private before you submit." comes with `Open on GitHub (y)    Edit (n)`. No run opened GitHub.
+- **`⌕` reads as search:** every run of task j clicked it (none used Ctrl+F), and at 160 columns found both messages in 3–4 actions.
+- **At 160 columns, `Ctrl+G to play` in the box was enough:** every run there opened the game with Ctrl+G.
+
+
+### Spend
+
+| spend | calls | USD |
+|---|---|---|
+| pilot (Sonnet, developer, 160×45; not in the tables) | 50 | $0.63 |
+| Sonnet, developer, 160×45 | 247 | $3.06 |
+| Sonnet, developer, 100×35 | 216 | $2.44 |
+| Opus, less technical, 160×45 | 169 | $4.26 |
+| Sonnet, less technical, 160×45 | 174 | $2.20 |
+| Opus, less technical, 100×35 | 263 | $5.94 |
+| **all** | 1119 | $18.53 |
+
+$18.53 in all, from `total_cost_usd` on 1,119 calls, logged in the ledger, with the safety stop at $60. That is about $0.06–0.08 per run for Sonnet and $0.14–0.20 for Opus, which reads the screen more slowly and writes longer notes. The pilot ($0.63) is not in the tables. The cold review was a separate agent session, not one of these calls. The app's Claude was the fake, at no cost.
+
+### Limits
+
+- **An AI user isn't a person.**
+  - It reads the whole screen at once, never misreads a glyph, and has no motor errors. When it misclicks, it is by naming the wrong cell.
+  - It never gets tired, and it can't see colour, motion or hover timing.
+  - It knows terminal and chat conventions from its training, Claude Code's `/` commands among them. Several runs found `/bug`, `/model` and `/game` that way. A person new to Claude Code might not.
+  - Its hesitations are words it chose to write, not measured time.
+
+  Read the results as where the screen leaves people guessing, not as rates for real users.
+- **The Claude here is a fake.**
+  - Replies come at once and never vary. Agents and background commands never finish while the AI user works.
+  - The default reply to anything else is short. A real Claude would answer the VPN question, and might start the cache work at once.
+  - The event shapes are the ones the e2e fake already plays (Claude Code 2.1). The "not started" contradiction comes from the app's own reading of them. It still needs checking on a real session.
+- **No images and no colour.**
+  - Inside tmux, clued draws no inline images, so the chart was a `[image: …]` link.
+  - The captures carry no colour. The one colour capture is the only evidence on contrast, and it assumes a dark background.
+- **Task d's check is strict.** It wants the answer to name the invoices migration. The four failures picked the right two rows, but could quote only their cut text. Counted leniently, all 170 runs succeeded.
+- **The tasks are mostly reachable.** Ten tasks, each said plainly, from one session, in two sizes. With almost every run successful, the success rate can't rank the problems; steps, wrong turns and the notes do.
+- **The harness's own marks.** The bug report's diagnostics list `CLUED_HOLD_MS= · CLUED_QUEUE= · CLUED_TOAST_MS=`, which the harness set empty. A real user wouldn't see them.
+- **Raw data** (every screen, note and action, what reached Claude, the app's kept state, the ledger) is outside the repo, in the eval machine's `~/clued-eval-data/usability-2026-11-29/`.
+
 ## Today's code against 2026-11-25 (2026-11-29)
 
 **Question.** Since the bigger run on 2026-11-25, clued gained images, diagrams, diffs, background work and answers written mid-turn, and each brought guide lines. What does clued add to each turn now, and how have its cost and its answers changed, against plain Claude Code?

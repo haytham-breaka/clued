@@ -153,6 +153,28 @@ node --no-warnings eval/visibility.ts --in eval/results/burst --out eval/results
   - `--arms A` makes model calls for arm A only; `--only <file>` glances only the frames listed (lines `<scenario>-<arm>-r<rep> <label>`), such as the ones a change redrew.
 - **Inputs and outputs.** `--in` (default `results/hard`) and `--raw` say where the saved runs are; `--out` (default `results/visibility`) is where `results.json` and `summary.md` go. These hold ids, states and scores only, with no transcript text.
 
+## Usability: can a new user do things in clued?
+
+`usability/` drives the real app with an AI user. It asks a different question from the evals above: not how well Claude answers, but whether someone who knows only the top of the README can find their way around clued's screen. The results are in RESULTS.md, under "Usability (2026-11-29)".
+
+```sh
+node --no-warnings eval/usability/run.ts --tasks all --reps 5 --size 160x45 --model sonnet --persona developer --concurrency 4 --budget 60 --label sonnet-dev-160x45
+node --no-warnings eval/usability/run.ts --tasks b,i --reps 3 --size 100x35 --model opus --persona nontech --label opus-nontech-100x35
+node --no-warnings eval/usability/summary.ts                     # the tables, from results.jsonl
+```
+
+- **The app** runs as the e2e tests run it (`tests/e2e/harness.ts`): in its own tmux server, with `HOME` in a temp dir, and every opener, clipboard and notifier stubbed. Its Claude is the e2e fake in a scripted mode (`FAKE_USABILITY=1`, `tests/e2e/fake-usability.ts`): deterministic and free. The app keeps its own defaults (a 3-second hold on each message, and a queue while Claude works), as a new user has them.
+- **The scenario** (`scenario.ts`) plays ten messages first, as a user types them: a question about the code, the staging port, an agent that reviews the payments module (what it changed is only in its view), a diff of three files, a chart, a long reply, a question back to you (per user or global cache?), a test suite left running in the background, a background agent still migrating a table, and one more answer. The `busy` variant adds a long turn and a message with a typo waiting in queue. `tests/e2e/usability-scenario.test.ts` checks it in CI.
+- **The AI user** is `claude -p` (no tools, its own system prompt, no settings, no MCP, no session files), called once per step. It gets:
+  - what a visitor sees at the top of the README on GitHub (the tagline, the two paragraphs and the demo animation's description; nothing from "Why clued" down) and a persona: `developer` (uses Claude Code daily) or `nontech` (a product manager, new to terminals, prefers clicking);
+  - the task, its own earlier steps (its note, the action and what it did), and the screen from `tmux capture-pane`, with numbered rows, a column ruler, the labels that look clickable with their cells (by glyphs: `↩ reply`, `⛓ chain`, `← back`…), and where the pointer is.
+
+  It answers with one JSON object: a short note, whether it is unsure, and one action: a key, typed text, a click or hover at a label or a cell, a wheel turn, a wait, `done` with an answer, or `give_up`. Up to `--max-steps` (20).
+- **Success** is each task's check (`tasks.ts`) on evidence, not the AI's word: what reached the fake Claude (the message's text and the app's hidden note, so a quote is seen), the app's kept board (`~/.clued/sessions/s1.json` in the temp HOME), control requests (`set_model`, `interrupt`), the stubbed browser's log, and the screens. When the loop ends, the harness ends the long turn and waits for held and queued messages to go before it checks. A run that gives up or runs out of steps fails.
+- **Metrics** (`core.ts`, tested in `tests/unit/usability.test.ts`): steps; wrong turns (an action after which the screen didn't change, an action the harness couldn't do, a view opened that the task doesn't need, and Esc pressed in the chat or out of such a view; Esc out of a view the task needs is the way back and doesn't count); hesitant steps (the AI's `confused` flag, or words like "not sure", "can't find", "nothing happened" in its note); the AI user's time; cost.
+- **Budget.** Every call is logged with its `total_cost_usd` in `<data>/ledger.jsonl`, shared by all invocations on the same `--data`. A call is made only if the spend so far plus 1.5 × the dearest call yet stays under `--budget`.
+- **Raw data** goes to `--data` (default `~/clued-eval-data/usability-2026-11-29/`), never into the repo: each run's screens, steps (notes and actions), what reached Claude, the kept state, and `results.jsonl`.
+
 ## Caveats
 
 - **The interactive CLI isn't scripted.** B is the same headless `claude -p` stream-json process, standing in for normal Claude Code. The TUI may queue mid-turn messages a little differently.
