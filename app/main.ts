@@ -3454,6 +3454,7 @@ function paint() {
   const cw = W - cx
 
   if (S.picker) {
+    written = undefined
     const off = inlineImages.hide()
     if (off) out.write(off)
     return paintPicker(W, H)
@@ -3841,21 +3842,34 @@ function paint() {
     frame[r] += `${i === status.length - 1 ? modeRow(cw - 1, r + 1, cx) : s}${sgr()}\x1b[K`
   })
 
-  let buf = '\x1b[?2026h\x1b[?25l\x1b[H' + picsBefore
-  for (let r = 0; r < H; r++) buf += `\x1b[${r + 1};1H` + frame[r] + (frame[r]!.includes('\x1b[K') ? '' : '\x1b[K')
-  for (const o of overlays) buf += `\x1b[${o.row};${o.col}H${o.text}`
+  // Only the rows that changed since the last frame are written (with what is drawn over them): a
+  // frame of a long chat is 13 KB, and most frames change a few rows. All of them after anything else
+  // drew on the screen (a resize, the session picker), when images are drawn or taken off, and once
+  // a second whatever happens, so nothing stays wrong for long.
+  const rows = frame.map((f, r) => `\x1b[${r + 1};1H${f}${f.includes('\x1b[K') ? '' : '\x1b[K'}${overlays.filter(o => o.row === r + 1).map(o => `\x1b[${o.row};${o.col}H${o.text}`).join('')}`)
+  const strays = overlays.filter(o => o.row < 1 || o.row > H).map(o => `\x1b[${o.row};${o.col}H${o.text}`).join('')
   overlays.length = 0
-  buf += picsOut
+  const whole = !written || written.length !== H || picsBefore || picsOut || Date.now() - writtenAt > 1000
+  let buf = '\x1b[?2026h\x1b[?25l\x1b[H' + picsBefore
+  rows.forEach((r, i) => (whole || r !== written![i]) && (buf += r))
+  buf += strays + picsOut
+  written = rows
+  if (whole) writtenAt = Date.now()
   if (bottom.cursor && !S.permissions.length && !S.isGameOpen && !S.setupView && S.bugView?.step !== 'preview') {
     const cr = top + chatRows + bottom.cursor.row + 1
     const cc = cx + 1 + bottom.cursor.col + 1
     buf += `\x1b[${cr};${cc}H\x1b[?25h`
-  }
+    // No cursor to show: it rests on the last row, as after a frame that wrote every row (what a
+    // reader of the screen, tests among them, takes as a frame drawn whole).
+  } else buf += `\x1b[${H};1H`
   buf += '\x1b[?2026l'
   out.write(buf)
 }
 
 const overlays: { row: number; col: number; text: string }[] = []
+/** The rows the last frame wrote (see paint), and when it last wrote them all; none: write them all. */
+let written: string[] | undefined
+let writtenAt = 0
 
 function paintPicker(W: number, H: number) {
   const p = S.picker!
@@ -4833,6 +4847,7 @@ process.stdin.on('data', (d: string) => (swallow ? swallow(d) : input(d)))
 out.write('\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[?1004h\x1b[2J' + BIDI_SEQ.start)
 isTerminalOurs = true
 out.on('resize', () => {
+  written = undefined
   out.write(inlineImages.resized())
   refreshStatus()
   draw()

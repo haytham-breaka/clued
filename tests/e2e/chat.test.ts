@@ -149,6 +149,35 @@ describe('chat', () => {
       await app.waitFor('The slow work is done.')
     }))
 
+  test('a frame writes only the rows that changed; a resize writes them all', () =>
+    withApp({ unfocused: true }, async app => {
+      for (const m of ['one message', 'another message']) {
+        await app.send(m)
+        await app.waitIdle(`Echo: ${m}`)
+      }
+      await app.send('hold on')
+      await app.waitFor('Slow work')
+      const frames = () => app.output().split('\x1b[?2026h').slice(1)
+      // Only the spinner turns: its frames are a few rows, a whole screen once a second.
+      const from = frames().length
+      await new Promise(r => setTimeout(r, 1500))
+      const spun = frames().slice(from).map(f => f.length).sort((a, b) => a - b)
+      assert.ok(spun.length >= 6, `${spun.length} frames`)
+      const whole = spun.at(-1)!
+      assert.ok(spun[Math.floor(spun.length / 2)]! * 4 < whole, `frames of ${spun.join(', ')} bytes`)
+      // What the screen shows is the whole frame all the same.
+      let s = app.screen()
+      assert.ok(s.includes('one message') && s.includes('another message') && s.includes('Slow work'))
+      const before = frames().length
+      app.resize(100, 30)
+      // The frame the resize drew writes every row (spinner frames after it, a few again). tmux shows
+      // the smaller screen at once, the old frame cut: it is the app's frames that tell.
+      await app.waitFor(() => frames().slice(before).some(f => (f.match(/\x1b\[\d+;1H/g) ?? []).length >= 30))
+      s = await app.waitFor(x => x.includes('Slow work') && x.split('\n').length <= 31)
+      app.release('slow')
+      await app.waitFor('The slow work is done.')
+    }))
+
   test('tool steps fold into one line; Ctrl+O and a click open them', () =>
     withApp({}, async app => {
       await app.send('run a tool')

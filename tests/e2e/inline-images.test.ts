@@ -68,6 +68,33 @@ describe('inline images', () => {
       assert.match(opened(), /chart\.png/)
     }))
 
+  test('an image the chat moves: drawn again at its new cells, the old ones cleared, the words around it right (Sixel and kitty)', async () => {
+    for (const protocol of ['sixel', 'kitty']) {
+      await withApp({ env: env(protocol), setup }, async app => {
+        await app.send('show me a chart')
+        await app.waitIdle('[image: sales by month]')
+        // New messages push it up the chat: each frame that moves it writes it at its new place.
+        for (const m of ['one more']) {
+          await app.send(m)
+          await app.waitIdle(`Echo: ${m}`)
+        }
+        await app.settle()
+        const text = where(app, 'Here is the chart.')
+        const cap = where(app, '[image: sales by month]')
+        assert.equal(cap.row - text.row, 7, protocol)
+        const at = protocol === 'sixel' ? /\x1b\[(\d+);(\d+)H\x1bP0;1;0q/g : /\x1b\[(\d+);(\d+)H(?:\x1b_G[^\x1b]*\x1b\\)*\x1b_Ga=p,/g
+        const placed = [...app.output().matchAll(at)]
+        assert.ok(placed.length >= 2, `${protocol}: drawn ${placed.length} times`)
+        assert.deepEqual([Number(placed.at(-1)![1]), Number(placed.at(-1)![2])], [text.row + 2, text.col], protocol)
+        // Where it was: cleared (Sixel's cells written over with spaces, kitty's placement deleted).
+        if (protocol === 'kitty') assert.match(app.output(), /\x1b_Ga=d/)
+        // The rows around it read as they should: its rows empty in the bubble, the words above and below.
+        for (let r = text.row; r < cap.row - 1; r++) assert.match(app.lines()[r]!, /│\s+│\s*$/, protocol)
+        assert.match(app.screen(), /Echo: one more/)
+      })
+    }
+  })
+
   test('iTerm2: OSC 1337 File at its cells, 20 × 5', () =>
     withApp({ env: env('iterm'), setup }, async app => {
       await app.send('show me a chart')
