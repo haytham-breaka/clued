@@ -16,6 +16,10 @@ import {
   emptyBoard,
   firstLine,
   flatBrief,
+  QUOTE_MAX,
+  QUOTE_MIN,
+  QUOTES_BUDGET,
+  QUOTES_SHOWN,
   guessStatus,
   isAsking,
   keyOf,
@@ -301,6 +305,17 @@ describe('notes for Claude', () => {
     const two = flatBrief(emptyBoard(), 'T1', [{ who: 'me', text: 'a', topics: ['T3'] }, { who: 'claude', text: 'b' }])
     assert.match(two, /answering 2 of these messages at once/)
     assert.match(two, /\(your reply to T3\)\n> a/)
+  })
+  test('flatBrief keeps many long quotes short: one shared budget, at most 8 written out', () => {
+    const one = flatBrief(emptyBoard(), 'T1', [{ who: 'claude', text: 'x'.repeat(700) }])
+    assert.equal(one.match(/x/g)!.length, QUOTE_MAX)
+    const many = flatBrief(emptyBoard(), 'T1', Array.from({ length: 20 }, (_, i) => ({ who: 'claude' as const, text: `${i}:` + 'y'.repeat(5000) })))
+    assert.match(many, /answering 20 of these messages at once/)
+    assert.match(many, /\(and 12 more, not quoted here\)$/)
+    assert.equal(many.match(/^> \d+:/gm)!.length, QUOTES_SHOWN)
+    assert.ok(many.length < QUOTES_SHOWN * QUOTE_MIN + 1000, `note is ${many.length} characters`)
+    const four = flatBrief(emptyBoard(), 'T1', Array.from({ length: 4 }, () => ({ who: 'me' as const, text: 'z'.repeat(5000) })))
+    assert.equal(four.match(/z/g)!.length, 4 * Math.min(QUOTE_MAX, QUOTES_BUDGET / 4))
   })
   test('chainNote: the request\'s first message, then its last few, in order, trimmed; why it is there', () => {
     assert.equal(chainNote([], 'far'), '')

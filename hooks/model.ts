@@ -490,16 +490,25 @@ export const FLAT_GUIDE = [
   'which the app sends you as a go-ahead.',
 ].join(' ')
 
+/** A quoted message is cut at QUOTE_MAX characters; several share QUOTES_BUDGET, each keeping QUOTE_MIN. */
+export const QUOTE_MAX = 600
+export const QUOTE_MIN = 200
+export const QUOTES_BUDGET = 2400
+/** At most this many quotes are written out; the rest are counted. */
+export const QUOTES_SHOWN = 8
+
 /** The app's note on a message: its topic, what it replies to, and the topics still open. */
 export function flatBrief(board: Board, topicId: string, quotes: { who: 'me' | 'claude'; text: string; topics?: string[] }[] = []): string {
   const lines = [`[clued] This message is topic ${topicId}.`]
+  // Quotes share one budget, so answering many messages at once can't make the note huge.
+  const each = Math.max(QUOTE_MIN, Math.min(QUOTE_MAX, Math.floor(QUOTES_BUDGET / Math.max(1, quotes.length))))
   const quoted = (q: (typeof quotes)[number]) => {
-    const text = (q.text.length > 600 ? `${q.text.slice(0, 600)}…` : q.text).replace(/^/gm, '> ')
+    const text = (q.text.length > each ? `${q.text.slice(0, each)}…` : q.text).replace(/^/gm, '> ')
     return q.topics?.length ? `(your reply to ${q.topics.join(', ')})\n${text}` : text
   }
   if (quotes.length === 1) lines.push(`The user is replying to ${quotes[0]!.who === 'claude' ? 'your' : 'their own'} message:\n${quoted(quotes[0]!)}`)
   else if (quotes.length > 1)
-    lines.push(`The user is answering ${quotes.length} of these messages at once; answer each where it belongs:\n${quotes.map(quoted).join('\n\n')}`)
+    lines.push(`The user is answering ${quotes.length} of these messages at once; answer each where it belongs:\n${quotes.slice(0, QUOTES_SHOWN).map(quoted).join('\n\n')}${quotes.length > QUOTES_SHOWN ? `\n\n(and ${quotes.length - QUOTES_SHOWN} more, not quoted here)` : ''}`)
   const open = board.topics.filter(t => t.id !== topicId && t.status !== 'done').slice(-8)
   if (open.length) lines.push(`Still open: ${open.map(t => `${t.id} "${t.title}" (${WAITS[t.status]})`).join('; ')}.`)
   return lines.join('\n')

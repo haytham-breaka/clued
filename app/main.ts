@@ -1999,6 +1999,9 @@ function autoLink(json: string) {
  * The chain of the request a quoted message belongs to, for the note, when that message is from before
  * Claude Code's last compaction or more than CHAIN_FAR of your messages back. Empty otherwise.
  */
+/** The most agents the note names. */
+const AGENTS_NAMED = 8
+
 function chainFor(q: Quote): string {
   const at = S.turns.findLastIndex(t => t.key === q.key)
   if (at < 0) return ''
@@ -2094,7 +2097,8 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
       hidden = `${hidden}\nThe user wrote this from inside the view of your agent ${who(inside, S.agents.values())}, "${inside.name}" (${inside.state}; Agent tool use ${inside.id}${inside.taskId ? `, agent id ${inside.taskId}` : ''}): it is about that agent's work. If they want the agent itself to go on, continue it (SendMessage to it, when you can); otherwise answer or do it yourself.`
     }
     // The names the panel gives your agents, so "ask Jake" means something.
-    const named = [...S.agents.values()].filter(a => a.state === 'running' || Date.now() - (a.endedAt ?? 0) < 30 * 60_000)
+    // At most the AGENTS_NAMED newest, so a session with many agents keeps the note short.
+    const named = [...S.agents.values()].filter(a => a.state === 'running' || Date.now() - (a.endedAt ?? 0) < 30 * 60_000).slice(-AGENTS_NAMED)
     if (named.length && !inside) hidden = `${hidden}\nThe app shows your agents by these names: ${named.map(a => `${who(a, S.agents.values())} = "${preview(a.name, 50)}" (${a.state}; Agent tool use ${a.id}${a.taskId ? `, agent id ${a.taskId}` : ''})`).join('; ')}.`
     S.kept.board = raised.board
     const first = reply?.quotes[0]
