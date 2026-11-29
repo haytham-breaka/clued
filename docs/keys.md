@@ -5,7 +5,7 @@ Back to the [README](../README.md) · [Using clued](usage.md) · [Commands](comm
 | Key | Does |
 |---|---|
 | Enter / Alt+Enter | send / new line |
-| Esc | back to the chat from an agent's, request's, job's, command's or the game's view (also `← back` at the start of its title line); else cancel a reply, dismiss Claude's question, or interrupt Claude |
+| Esc | back to the chat from an agent's, request's, job's, command's or the game's view, `/setup` or `/bug` (also `← back` at the start of its title line); else end a search, cancel a reply, close the `?` legend, dismiss Claude's question, or interrupt Claude. An Esc right after one of these closed (within a second, or when the Esc before it closed something) never interrupts Claude: it says "Esc again to interrupt Claude", and the next Esc does |
 | Ctrl+C | clear the input or interrupt; twice to quit |
 | Alt+↑ / Alt+↓ | go through your recent messages; the chat scrolls to each |
 | Alt+→ / Alt+← | from a message to its reply, and back |

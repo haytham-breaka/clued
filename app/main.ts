@@ -228,6 +228,9 @@ const S = {
   inView: new Set<string>(),
   /** The last reply Ctrl+N went to, so the next press goes on from it. */
   lastJump: '',
+  /** When a view, the game, /setup, /bug or the search last closed, and whether the last Esc closed something. */
+  closedAt: 0,
+  isEscClosed: false,
   /** The message of yours Alt+↑/↓ is on ('' for none). */
   picked: '',
   /** The panel's Unread box shows the replies you read last. */
@@ -694,6 +697,7 @@ const agentOf = (parent: string) => S.agents.get(parent) ?? [...S.agents.values(
 /** Back to the main chat from an agent's, a request's, the game's, /setup's or /bug's view. */
 function closeAgent() {
   if (!S.agentView && !S.requestView && !S.jobView && !S.isGameOpen && !S.setupView && !S.bugView) return
+  S.closedAt = Date.now()
   leaveGame()
   S.agentView = ''
   S.requestView = ''
@@ -1399,6 +1403,7 @@ function startSearch() {
 
 function endSearch() {
   if (!S.search) return
+  S.closedAt = Date.now()
   S.text = S.search.text
   S.cursor = S.search.cursor
   S.search = null
@@ -3541,7 +3546,11 @@ function paint() {
         query: S.search ? S.text : null,
         search: startSearch,
         isLegend: S.isLegend,
-        legend: () => { S.isLegend = !S.isLegend; draw() },
+        legend: () => {
+          S.isLegend = !S.isLegend
+          if (!S.isLegend) S.closedAt = Date.now()
+          draw()
+        },
         jumpTo,
         next: nextUnread,
         topicTitle: id => S.kept.board.topics.find(t => t.id === id)?.title,
@@ -4283,7 +4292,22 @@ function enter() {
   sendTyped(text)
 }
 
+/** What an Esc can close, as one string: an Esc that changes it closed something (see key). */
+const closable = () => JSON.stringify([S.isGameOpen, !!S.setupView, S.bugView?.step ?? '', S.agentView, S.requestView, S.jobView, !!S.search, !!S.replyTo, S.isLegend, S.asks.length, S.picked, S.text, local.cards.list.length, btw.asides.length, !!S.modelPicker, !!S.picker, !!S.sel])
+
+/** After something closed, Esc waits this long before it can interrupt Claude again. */
+const ESC_GUARD_MS = 1000
+
+/** A key: Esc remembers whether it closed something (so the next one won't interrupt Claude). */
 function key(k: string) {
+  if (k !== '\x1b') return keyIn(k)
+  const before = closable()
+  keyIn(k)
+  S.isEscClosed = closable() !== before
+  if (S.isEscClosed) S.closedAt = Date.now()
+}
+
+function keyIn(k: string) {
   // The window gained or lost focus (unread replies only count as read while you are looking).
   if (k === '\x1b[I' || k === '\x1b[O') {
     S.isFocused = k === '\x1b[I'
@@ -4547,12 +4571,18 @@ function key(k: string) {
       } else if (S.replyTo) S.replyTo = null
       // A view (agent, request, job, command) closes before anything else: Esc is how you get back.
       else if (S.agentView || S.requestView || S.jobView) closeAgent()
+      else if (S.isLegend) S.isLegend = false
       else if (asking) dismissAsk()
       else if (S.picked) S.picked = ''
       else if (local.cards.dismissLast() || btw.dismissLast()) {}
       else if (S.isWorking) {
-        S.claude?.interrupt()
-        toast('Interrupted.')
+        // Just after something closed (by Esc, ← back or Ctrl+G), or when the last Esc closed
+        // something: an Esc more, to get out, mustn't stop Claude's work (nor send what waits in queue).
+        if (Date.now() - S.closedAt < ESC_GUARD_MS || S.isEscClosed) toast('Esc again to interrupt Claude')
+        else {
+          S.claude?.interrupt()
+          toast('Interrupted.')
+        }
       }
       break
     case '\x03':
