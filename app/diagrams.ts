@@ -37,23 +37,28 @@ const runDefault: Run = (cmd, args, done) => {
 }
 
 /**
- * The look diagrams are drawn in, on a clear background: dark boxes with rounded corners and teal
+ * The look diagrams are drawn in, on DIAGRAM_BG: dark boxes with rounded corners and teal
  * edges (clued's cyan), soft blue curved arrows, and Lato or another clean sans-serif font.
  */
+/**
+ * A diagram's own background: solid and dark, so it reads the same in the chat and when opened in an
+ * image viewer (on a clear background its light arrows vanished on a viewer's white).
+ */
+export const DIAGRAM_BG = '#10171d'
 export const MERMAID_CONFIG = {
   theme: 'base',
   fontFamily: 'Lato, "Segoe UI", "Helvetica Neue", "DejaVu Sans", sans-serif',
   flowchart: { curve: 'basis', padding: 18, nodeSpacing: 40, rankSpacing: 55 },
   themeVariables: {
-    darkMode: true, background: 'transparent', fontSize: '17px',
-    primaryColor: '#16232c', primaryBorderColor: '#4fc3d0', primaryTextColor: '#e8eef2', lineColor: '#6f8fa8',
-    secondaryColor: '#1d1830', tertiaryColor: '#1b2620', edgeLabelBackground: 'transparent',
+    darkMode: true, background: DIAGRAM_BG, fontSize: '17px',
+    primaryColor: '#16232c', primaryBorderColor: '#4fc3d0', primaryTextColor: '#e8eef2', lineColor: '#8aa9c2',
+    secondaryColor: '#1d1830', tertiaryColor: '#1b2620', edgeLabelBackground: DIAGRAM_BG,
     clusterBkg: '#141b22', clusterBorder: '#33505f',
   },
 }
-/** What the config can't say: rounded boxes, and arrow labels with no box behind them. */
-export const MERMAID_CSS = '.node rect,.node polygon{rx:10px;ry:10px} .edgeLabel,.edgeLabel p,.labelBkg{background-color:transparent !important;color:#9fb3c3} .edgeLabel rect{opacity:0}'
-const MERMAID_ARGS = ['-b', 'transparent', '-s', '2', '-q']
+/** What the config can't say: rounded boxes, and arrow labels on the diagram's background, which hides the line under them. */
+export const MERMAID_CSS = '.node rect,.node polygon{rx:10px;ry:10px} .edgeLabel,.edgeLabel p,.labelBkg{background-color:#10171d !important;color:#b4c6d4}'
+const MERMAID_ARGS = ['-b', DIAGRAM_BG, '-s', '2', '-q']
 /** Everything that changes how a diagram looks, so a new look draws diagrams anew rather than reusing old ones. */
 const MERMAID_LOOK = JSON.stringify(MERMAID_CONFIG) + '\0' + MERMAID_CSS + '\0' + MERMAID_ARGS.join(' ')
 

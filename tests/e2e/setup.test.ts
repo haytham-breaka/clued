@@ -65,7 +65,7 @@ describe('/setup', () => {
       s = await app.waitFor('setup · Diagrams: installed')
       assert.ok(!s.includes('⚙ Setup'))
       await app.waitFor("⚠ couldn't draw the diagram: it made no image")
-      assert.match(app.read('mmdc.log'), /-b transparent/)
+      assert.match(app.read('mmdc.log'), /-b #10171d/)
     }))
 
   test('a hint shown before is not shown again', () =>

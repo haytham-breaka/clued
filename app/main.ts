@@ -117,7 +117,8 @@ const APP_GUIDE = [
   'To show an image, chart or diagram, write a PNG and put ![what it is](/absolute/path.png) on its own line: the app',
   'draws it (render charts to PNG, e.g. with matplotlib if available); a ```mermaid block is drawn as a diagram.',
   'Use them on your own, unasked, when a picture explains better than text: a flow, an architecture, a comparison, a',
-  'chart of numbers; keep plain text for the rest.',
+  'chart of numbers; keep plain text for the rest. Give a picture you make a solid background and strong contrast (dark',
+  'text and lines on light, or light on dark; never light lines on a clear background): it is also opened in image viewers.',
 ].join(' ')
 
 // ---- State -----------------------------------------------------------------------
