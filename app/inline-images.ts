@@ -201,6 +201,11 @@ export class InlineImages {
     return (this.fixedCell ? '' : '\x1b[16t\x1b[14t') + (this.protocol === 'iterm' && !this.fixedCell ? '\x1b]1337;ReportCellSize\x07' : '') + (this.asking ? '\x1b[c' : '')
   }
 
+  /** Whether the app still waits for the terminal to say if it draws Sixel. */
+  get isAsking() {
+    return this.asking
+  }
+
   /** No answer to the device attributes: no images. */
   giveUp() {
     this.asking = false

@@ -65,7 +65,7 @@ import { FOLDED, MIN_FULL, RECENT_ROWS, ago, panelLines, who } from './panel.ts'
 import type { PanelList } from './panel.ts'
 import type { Pulse } from './tasks.ts'
 import { agentFor, agentIdOf, agentsFromTurns, canContinue, continueText, endRun, firstTask, handingBack, isQuiet, notifiedFor, nudgeText, pulseOf, QUIET_MS, resume as resumeRun, sendFailed, sendTask, taskArrived, touch, workingFor } from './tasks.ts'
-import { firedKey, followKey, lastCwd, lastUsage, readAgentFile, listSessions, loadHistory, loadKept, newTurn, saveKept, toggleSaved } from './session.ts'
+import { firedKey, followKey, lastCwd, lastUsage, readAgentFile, listSessions, loadKept, newTurn, readHistory, saveKept, toggleSaved } from './session.ts'
 import type { Work } from './session.ts'
 import type { Agent, AgentEntry } from './panel.ts'
 import type { Kept, SessionInfo, Turn } from './session.ts'
@@ -154,6 +154,8 @@ const S = {
   commands: [] as string[],
   permissionMode: '',
   turns: [] as Turn[],
+  /** Bytes of the session file before the turns loaded: a big session opens on its last part (0: all of it is loaded). */
+  historyFrom: 0,
   kept: { board: emptyBoard(), reactions: {}, links: {} } as Kept,
   heard: [] as string[],
   isResultsOnly: false,
@@ -1421,7 +1423,9 @@ function start(resume?: string) {
   if (resume) {
     S.sessionId = resume
     S.kept = loadKept(resume, cwd)
-    S.turns = loadHistory(cwd, resume, S.kept.starts)
+    const history = readHistory(cwd, resume, S.kept.starts)
+    S.turns = history.turns
+    S.historyFrom = history.from
     // The context as the session left it, so the status line isn't empty until the next reply.
     S.usage = lastUsage(cwd, resume) ?? S.usage
     S.kept.board = prune(S.kept.board, Date.now())
@@ -1429,14 +1433,7 @@ function start(resume?: string) {
     // own, as it does live (see loadHistory).
     S.kept.starts = [...(S.kept.starts ?? []), Date.now()].slice(-200)
     keep()
-    // Mid-turn replies the transcript lost, from the app's own copy.
-    for (const [key, texts] of Object.entries(S.kept.early ?? {})) {
-      const t = S.turns.findLast(x => x.key === key)
-      if (!t) continue
-      // In the order they came live, so each keeps its place (and its id).
-      const missing = texts.filter(x => !(t.early ?? []).includes(x))
-      if (missing.length) t.early = [...texts, ...(t.early ?? []).filter(x => !texts.includes(x))]
-    }
+    restoreEarly(S.turns)
     assignParts(S.turns, S.kept.board)
     // The jobs the session file shows (the Claude Code that ran them has stopped).
     S.jobs = jobsFromTurns(S.turns, Date.now())
@@ -1451,6 +1448,7 @@ function start(resume?: string) {
     S.shells = newShells()
     S.sessionId = ''
     S.turns = []
+    S.historyFrom = 0
     S.kept = { board: emptyBoard(), reactions: {}, links: {} }
   }
   S.chatScroll = 0
@@ -1468,6 +1466,44 @@ function start(resume?: string) {
   })
   S.claude = claude
   refreshStatus()
+  draw()
+}
+
+/** Mid-turn replies the transcript lost, from the app's own copy. */
+function restoreEarly(turns: Turn[]) {
+  for (const [key, texts] of Object.entries(S.kept.early ?? {})) {
+    const t = turns.findLast(x => x.key === key)
+    if (!t) continue
+    // In the order they came live, so each keeps its place (and its id).
+    const missing = texts.filter(x => !(t.early ?? []).includes(x))
+    if (missing.length) t.early = [...texts, ...(t.early ?? []).filter(x => !texts.includes(x))]
+  }
+}
+
+/**
+ * A big session opened on its last part (readHistory): the part before it, as much again, goes above
+ * the chat. Its replies count as read (it is old), behind what you read since, which kept.read keeps
+ * first; a later part whose id moved with it (the same words again) is found by its fingerprint.
+ */
+function loadEarlier() {
+  if (!S.sessionId || !S.historyFrom) return
+  const h = readHistory(cwd, S.sessionId, S.kept.starts, { to: S.historyFrom })
+  S.historyFrom = h.from
+  if (h.turns.length) {
+    restoreEarly(h.turns)
+    S.turns = [...h.turns, ...S.turns]
+    assignParts(S.turns, S.kept.board)
+    const prints = partPrints(S.turns)
+    const old = h.turns.flatMap(t => (t.parts ?? []).map((_, i) => partId(t, i)))
+    S.read = new Set([...old, ...S.read])
+    for (const id of old) {
+      const p = prints.get(id)
+      if (p) S.readPrints.add(p)
+    }
+    for (const [id, p] of prints) if (S.readPrints.has(p)) S.read.add(id)
+    // Its agents, before the ones known (long done by now).
+    S.agents = new Map([...agentsFromTurns(h.turns).filter(a => !S.agents.has(a.id)).map(a => [a.id, a] as const), ...S.agents])
+  }
   draw()
 }
 
@@ -3473,7 +3509,7 @@ function paint() {
           }, { ...ctx, turns: S.turns.filter(t => t.aboutJob === job.toolId) }, cw - 2)
         : req && reqInfo
         ? requestLines(req, reqInfo, { ...ctx, askStatus: () => submit('What is the status of this request?') }, cw - 2)
-        : inside ? agentLines(inside, S.turns.filter(t => t.aboutAgent === inside.id), ctx, cw - 2) : chatLines(ctx, cw - 2),
+        : inside ? agentLines(inside, S.turns.filter(t => t.aboutAgent === inside.id), ctx, cw - 2) : chatLines(S.historyFrom ? { ...ctx, earlier: { bytes: S.historyFrom, more: loadEarlier } } : ctx, cw - 2),
     }
   // Side answers (/btw) sit in the chat itself, after the message that was last when asked.
   const setupView = S.setupView
@@ -4457,6 +4493,7 @@ function input(data: string) {
 
 let quitting = false
 function quit(code = 0) {
+  if (quitting) return
   quitting = true
   keepBest()
   // Held messages: what would go now is written to Claude Code before it closes (as a message sent
@@ -4465,17 +4502,82 @@ function quit(code = 0) {
   S.claude?.close()
   btw.close()
   if (IS_WT && tabMark.startsWith('✋')) out.write('\x1b]9;4;0;0\x07')
-  out.write(inlineImages.hide(true) + BIDI_SEQ.end + '\x1b[?1004l\x1b[?2004l\x1b[?1003l\x1b[?1002l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l')
-  if (process.stdin.isTTY) process.stdin.setRawMode(false)
   if (S.sessionId) {
     // Agents still running go with this Claude Code: on resume they say they were stopped, and how.
     const running = [...S.agents.values()].filter(a => a.state === 'running')
     if (running.length) S.kept.stopped = Object.fromEntries([...Object.entries(S.kept.stopped ?? {}), ...running.map(a => [a.id, code === 75 ? 'reload' : 'exit'] as const)].slice(-200))
     saveKept(S.sessionId, S.kept, true)
     if (code === 75) writeFileSync(`${homedir()}/.clued/reload`, S.sessionId)
-    else out.write(`Resume this conversation with: clued --resume ${S.sessionId}\n`)
   }
-  setTimeout(() => process.exit(code), 300)
+  leave(() => {
+    if (S.sessionId && code !== 75) out.write(`Resume this conversation with: clued --resume ${S.sessionId}\n`)
+    setTimeout(() => process.exit(code), 300)
+  })
+}
+
+/** The terminal modes the app turned on, in force: raw input, the alternate screen, the mouse. */
+let isTerminalOurs = false
+/** While leaving: what the terminal still sends is taken in here, not read as keys. */
+let swallow: ((d: string) => void) | undefined
+/** What to do once the terminal is given back (a quit, then an error while it waits: both). */
+let afterLeave: (() => void)[] = []
+/** How long to wait for the terminal's last answer when leaving. */
+const LEAVE_MS = 500
+
+/**
+ * Gives the terminal back as it was. First, what it still has to answer (the questions about its cell
+ * size and Sixel, asked as the app starts and on a resize) is taken in, so none of it lands in the
+ * shell after the app is gone (iTerm2's ";824;1512t1337;ReportCellSize=…"). A terminal answers in
+ * order: so it is asked one more thing (device attributes, which every terminal answers), and once
+ * that answer is in, so are all the others; at most LEAVE_MS. Then its modes go off, and `then`.
+ */
+function leave(then: () => void) {
+  afterLeave.push(then)
+  if (swallow) return
+  const restore = () => {
+    if (isTerminalOurs) {
+      out.write(inlineImages.hide(true) + BIDI_SEQ.end + '\x1b[?1004l\x1b[?2004l\x1b[?1003l\x1b[?1002l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l')
+      if (process.stdin.isTTY) process.stdin.setRawMode(false)
+      isTerminalOurs = false
+    }
+    process.stdin.pause()
+    const all = afterLeave
+    afterLeave = []
+    for (const f of all) f()
+  }
+  swallow = () => {}
+  if (!isTerminalOurs || !process.stdin.isTTY) return restore()
+  // The Sixel question asked at the start may not be answered yet: its answer comes first.
+  let left = inlineImages.isAsking ? 2 : 1
+  let got = ''
+  const timer = setTimeout(restore, LEAVE_MS)
+  swallow = d => {
+    got += d
+    for (let m = got.match(/\x1b\[\?[\d;]*c/); m; m = got.match(/\x1b\[\?[\d;]*c/)) {
+      got = got.slice(m.index! + m[0].length)
+      if (--left === 0) {
+        clearTimeout(timer)
+        return restore()
+      }
+    }
+  }
+  out.write('\x1b[c')
+}
+
+/**
+ * The app can't go on: the terminal as it was (leave), then one clear line. The stack only with
+ * CLUED_DEBUG set, unless `withStack` (an error in the app itself: what a bug report needs).
+ */
+function fail(what: string, err: unknown, withStack = false) {
+  quitting = true
+  S.claude?.close()
+  const e = err as { message?: unknown; stack?: unknown } | undefined
+  const reason = (e && typeof e.message === 'string' && e.message) || String(err)
+  leave(() => {
+    process.stderr.write(`${what}: ${reason}\n`)
+    if (withStack || process.env.CLUED_DEBUG) process.stderr.write(`${typeof e?.stack === 'string' ? e.stack : String(err)}\n`)
+    process.exit(1)
+  })
 }
 
 /** The app reorders right-to-left text itself: VTE is told not to (bidi.ts). */
@@ -4486,10 +4588,9 @@ if (!process.stdin.isTTY) {
 }
 process.stdin.setRawMode(true)
 process.stdin.setEncoding('utf8')
-process.stdin.on('data', (d: string) => input(d))
-out.write('\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[?1004h\x1b[2J' + BIDI_SEQ.start + inlineImages.queries())
-// A terminal that doesn't answer whether it draws Sixel in 2 s: no images.
-setTimeout(() => inlineImages.giveUp(), 2000).unref()
+process.stdin.on('data', (d: string) => (swallow ? swallow(d) : input(d)))
+out.write('\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[?1004h\x1b[2J' + BIDI_SEQ.start)
+isTerminalOurs = true
 out.on('resize', () => {
   out.write(inlineImages.resized())
   refreshStatus()
@@ -4498,12 +4599,7 @@ out.on('resize', () => {
 // Not quit itself: a listener gets the signal's name, which is no exit code.
 process.on('SIGTERM', () => quit())
 process.on('SIGHUP', () => quit())
-process.on('uncaughtException', err => {
-  quitting = true
-  out.write(inlineImages.hide(true) + BIDI_SEQ.end + '\x1b[?1004l\x1b[?2004l\x1b[?1003l\x1b[?1002l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l')
-  console.error(err)
-  process.exit(1)
-})
+process.on('uncaughtException', err => fail('clued stopped on an error', err, true))
 
 // The spinner, the turn timer and a slow status refresh.
 setInterval(() => {
@@ -4576,9 +4672,20 @@ setInterval(() => {
 // The Windows click handler is set up (when it isn't yet) as the app starts, apart from any toast.
 if (notifyMode !== 'off') void clickHandler()
 
-if (wantPicker) {
-  const sessions = listSessions(cwd)
-  if (sessions.length) S.picker = { sessions, at: 0 }
-  else start()
-  draw()
-} else start(resumeId)
+try {
+  if (wantPicker) {
+    const sessions = listSessions(cwd)
+    if (sessions.length) S.picker = { sessions, at: 0 }
+    else start()
+    draw()
+  } else start(resumeId)
+} catch (err) {
+  fail(resumeId ? 'clued couldn\'t open this session' : 'clued couldn\'t start', err)
+}
+// Only now, past what can fail as the app starts, is the terminal asked about itself (its cell
+// size, and whether it draws Sixel): its answers are read as the app runs, or taken in as it leaves.
+if (!quitting) {
+  out.write(inlineImages.queries())
+  // A terminal that doesn't answer whether it draws Sixel in 2 s: no images.
+  setTimeout(() => inlineImages.giveUp(), 2000).unref()
+}

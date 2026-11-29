@@ -440,3 +440,108 @@ describe('deleted messages', () => {
     ])
   })
 })
+
+describe('a very big session file', () => {
+  const at = (i: number) => new Date(Date.parse('2026-01-01T10:00:00Z') + i * 1000).toISOString()
+  /** One turn: your message, a Bash call with `out` as its output (twice on its line, as Claude Code writes it), Claude's answer. */
+  const turn = (i: number, out = `out ${i}`) => [
+    user(`question ${i}`, { timestamp: at(i) }),
+    assistant([{ type: 'tool_use', id: `b${i}`, name: 'Bash', input: { command: `make ${i}` } }], { timestamp: at(i) }),
+    user([{ type: 'tool_result', tool_use_id: `b${i}`, content: out }], { timestamp: at(i), toolUseResult: { stdout: out, stderr: '', backgroundTaskId: `t${i}` } }),
+    assistant([{ type: 'text', text: `answer ${i}` }], { timestamp: at(i), message: { content: [{ type: 'text', text: `answer ${i}` }], stop_reason: 'end_turn', usage: { input_tokens: i } } }),
+  ]
+  const path = (id: string) => join(S.projectDir(CWD), `${id}.jsonl`)
+
+  test('a giant output is cut to its start (and says how much is left out); the rest of its line is kept', () => {
+    const giant = 'log line\n'.repeat(400_000) // 3.6 MB, past MAX_LINE
+    write('giant', [...turn(1), ...turn(2, giant), ...turn(3)])
+    const turns = S.loadHistory(CWD, 'giant')
+    assert.deepEqual(turns.map(t => t.answer), ['answer 1', 'answer 2', 'answer 3'])
+    const step = turns[1]!.steps[0]!
+    assert.equal(step.tool.input.command, 'make 2')
+    assert.ok(step.result!.startsWith('log line\nlog line\n'))
+    assert.match(step.result!, /… \[3\.\d MB not loaded\]$/)
+    assert.ok(step.result!.length < 200_000)
+    assert.equal((step.data as any).backgroundTaskId, 't2')
+    assert.match((step.data as any).stdout, /not loaded\]$/)
+  })
+
+  test('past its budget, only the last part opens, from a turn\'s start; the part before loads on its own after', () => {
+    const lines = Array.from({ length: 30 }, (_, i) => turn(i + 1, `${'o'.repeat(2000)} ${i + 1}`)).flat()
+    write('long', lines)
+    const all = S.loadHistory(CWD, 'long')
+    assert.equal(all.length, 30)
+    const last = S.readHistory(CWD, 'long', [], { budget: 20_000 })
+    assert.ok(last.from > 0)
+    assert.ok(last.turns.length > 1 && last.turns.length < 30)
+    assert.deepEqual(last.turns.map(t => t.key), all.slice(-last.turns.length).map(t => t.key))
+    // It starts at your message's line: the part before ends with whole turns.
+    const fd = readFileSync(path('long'))
+    assert.match(fd.subarray(last.from, last.from + 200).toString(), /^\{"type":"user"[^\n]*"content":"question \d+"/)
+    // Each part before, as much again, until the file's start: together, the same turns as reading it whole.
+    let turns = last.turns
+    let from = last.from
+    while (from) {
+      const h = S.readHistory(CWD, 'long', [], { budget: 20_000, to: from })
+      assert.ok(h.from < from)
+      turns = [...h.turns, ...turns]
+      from = h.from
+    }
+    assert.deepEqual(turns, all)
+    // Within its budget: all of it, as before.
+    assert.deepEqual(S.readHistory(CWD, 'long', [], { budget: 1e9 }), { turns: all, from: 0, to: statSync(path('long')).size })
+    assert.deepEqual(S.readHistory(CWD, 'none'), { turns: [], from: 0, to: 0 })
+  })
+
+  test('lines before the first turn at the file\'s start (a summary) are not "earlier messages"', () => {
+    write('summary', [{ type: 'summary', summary: 'x'.repeat(5000) }, { type: 'file-history-snapshot' }, ...turn(1), ...turn(2)])
+    const h = S.readHistory(CWD, 'summary', [], { budget: 1e9 })
+    assert.deepEqual([h.from, h.turns.length], [0, 2])
+    // Read from the end: the part before the turns is only the summary, which holds none.
+    const last = S.readHistory(CWD, 'summary', [], { budget: 1000 })
+    assert.ok(last.from > 0)
+    let from = last.from
+    let n = last.turns.length
+    while (from) {
+      const e = S.readHistory(CWD, 'summary', [], { budget: 1000, to: from })
+      n += e.turns.length
+      from = e.from
+    }
+    assert.equal(n, 2)
+  })
+
+  test('a last turn bigger than the budget still opens: as much is read as it takes to reach its message', () => {
+    const big = Array.from({ length: 5 }, (_, i) => turn(i + 1, 'g'.repeat(1_500_000))).flat()
+    write('heavy', big)
+    const h = S.readHistory(CWD, 'heavy', [], { budget: 1000 })
+    assert.equal(h.turns.at(-1)!.text, 'question 5')
+    assert.ok(h.turns.length < 5 && h.from > 0)
+    assert.equal(S.historyStart(path('heavy'), 1000) > 0, true)
+    assert.equal(S.historyStart(path('heavy'), 1e12), 0)
+  })
+
+  test('lastUsage steps over a huge last line; listSessions finds the title past one', () => {
+    write('tail', [...turn(1), ...turn(2), user([{ type: 'tool_result', tool_use_id: 'x', content: 'h'.repeat(1_200_000) }]), { type: 'ai-title', title: 'Big work' }])
+    assert.deepEqual(S.lastUsage(CWD, 'tail'), { input_tokens: 2 })
+    assert.deepEqual(S.lastUsage(CWD, 'tail', 64), { input_tokens: 2 })
+    assert.equal(S.lastUsage(CWD, 'none'), undefined)
+    write('broken', [...turn(1), '{"type":"assistant","usage" not json'])
+    assert.deepEqual(S.lastUsage(CWD, 'broken'), { input_tokens: 1 })
+    const list = S.listSessions(CWD)
+    assert.equal(list.find(s => s.id === 'tail')!.title, 'Big work')
+    assert.equal(list.find(s => s.id === 'heavy')!.title, 'question 1')
+  })
+
+  test('readAgentFile: an agent\'s giant output is cut, and a line still being written waits', () => {
+    const d = join(S.projectDir(CWD), 'sess', 'subagents')
+    mkdirSync(d, { recursive: true })
+    const f = join(d, 'agent-huge.jsonl')
+    const lines = [user('Do it.'), assistant([{ type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: '/tmp/x' } }]), user([{ type: 'tool_result', tool_use_id: 'r1', content: 'r'.repeat(2_000_000) }])]
+    writeFileSync(f, lines.map(l => JSON.stringify(l)).join('\n') + '\n' + '{"type":"assistant","mess')
+    const { entries, next } = S.readAgentFile(CWD, 'sess', 'huge', 0)
+    assert.deepEqual(entries.map(e => e.kind), ['step', 'result'])
+    assert.match((entries[1] as any).text, /^r+… \[1\.9 MB not loaded\]$/)
+    assert.equal(next, statSync(f).size - '{"type":"assistant","mess'.length)
+    assert.deepEqual(S.readAgentFile(CWD, 'sess', 'huge', next).entries, [])
+  })
+})

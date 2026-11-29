@@ -168,8 +168,9 @@ describe('/bug', () => {
       assert.match(s, /Description see \[image 1\]/)
       // The chat's image: in the images field, Space picks it.
       app.keys('Tab')
-      s = await app.waitFor('From this chat (Space picks):')
-      assert.match(s, /▸ \[ \] image 1 of “look at this”/)
+      // The list shows before the Tab lands: wait for the field to be picked, not just for the list.
+      s = await app.waitFor('▸ [ ] image 1 of “look at this”')
+      assert.match(s, /From this chat \(Space picks\):/)
       app.type(' ')
       s = await app.waitFor('▸ [x] image 1 of “look at this”')
       assert.match(s, /1\. shot\.png · 1 KB {2}✕ remove/)

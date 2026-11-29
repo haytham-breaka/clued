@@ -29,6 +29,12 @@ export type LaunchOpts = {
    * installed next to node, say) or Windows' (WSL's /mnt/c/…).
    */
   isolatePath?: boolean
+  /**
+   * After the app exits, the shell it would leave the terminal to reads what the terminal still sends
+   * for a moment (raw, as a shell's line editor would get it): leftover() has it. The pane's exit
+   * status stays the app's.
+   */
+  leftover?: boolean
 }
 
 export type App = Awaited<ReturnType<typeof launch>>
@@ -102,7 +108,10 @@ export async function launch(opts: LaunchOpts = {}) {
   }
   const envArgs = Object.entries(env).map(([k, v]) => `${k}=${q(v)}`).join(' ')
   const args = (opts.args ?? []).map(q).join(' ')
-  const cmd = `cd ${q(work)} && exec env -u TERM_PROGRAM -u KITTY_WINDOW_ID -u WT_SESSION ${envArgs} node --no-warnings ${q(join(REPO, 'app', 'main.ts'))} ${args}`
+  const reader = join(dir, 'leftover.mjs')
+  if (opts.leftover) writeFileSync(reader, `import { writeFileSync } from 'node:fs'\nlet got = ''\nprocess.stdin.setRawMode(true)\nprocess.stdin.on('data', d => { got += d })\nsetTimeout(() => { writeFileSync(${JSON.stringify(join(dir, 'leftover.log'))}, got); process.exit(0) }, 800)\n`)
+  const then = opts.leftover ? `; s=$?; ${q(process.execPath)} ${q(reader)}; exit $s` : ''
+  const cmd = `cd ${q(work)} && ${then ? '' : 'exec '}env -u TERM_PROGRAM -u KITTY_WINDOW_ID -u WT_SESSION ${envArgs} node --no-warnings ${q(join(REPO, 'app', 'main.ts'))} ${args}${then}`
   const tmuxEnv = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', TERM: 'xterm-256color', SHELL: '/bin/sh' }
   const tmux = (...a: string[]) => execFileSync('tmux', ['-u', '-S', join(dir, 'tmux.sock'), '-f', '/dev/null', ...a], { encoding: 'utf8', env: tmuxEnv })
   // remain-on-exit keeps the pane (and its exit status) once the app quits; set-clipboard on puts
@@ -240,6 +249,8 @@ export async function launch(opts: LaunchOpts = {}) {
       writeFileSync(join(dir, `release-${name}`), '')
     },
     read: (rel: string) => readIf(join(dir, rel)),
+    /** What the terminal sent after the app exited (LaunchOpts.leftover); undefined until it was read. */
+    leftover: () => (existsSync(join(dir, 'leftover.log')) ? readIf(join(dir, 'leftover.log')) : undefined),
     /** The column of the panel's divider (0 when there is no panel). */
     divider(): number {
       const first = lines()[0] ?? ''

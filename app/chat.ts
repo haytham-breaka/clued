@@ -21,6 +21,7 @@ import type { Output, Shell } from './shells.ts'
 import type { Part } from './inbox.ts'
 import { C, cells, clip, lineCells, pad, wrap } from './text.ts'
 import { isRtl } from './bidi.ts'
+import { sizeText } from './jsonl.ts'
 import type { Line, Span, Style } from './text.ts'
 
 export type ChatCtx = {
@@ -89,6 +90,8 @@ export type ChatCtx = {
   heldBelow?: boolean
   /** Images and diagrams in Claude's replies, drawn in them (inline-images.ts). */
   media?: Media
+  /** A big session opened on its last part: how many bytes of its file come before, and loading more of them. */
+  earlier?: { bytes: number; more: () => void }
 }
 
 /** Elsewhere (a reply still being written, an agent's view) an image is a link that opens it. */
@@ -430,6 +433,13 @@ export function chatLines(ctx: ChatCtx, width: number): { lines: Line[]; anchors
   }
 
   const { earlier, foldedInto } = foldedUpdates(ctx.turns)
+
+  // A big session: only its last part is loaded. A click loads as much again before it.
+  if (ctx.earlier) {
+    const more = '↑ load earlier'
+    const text = clip(`⋯ earlier messages not loaded (${sizeText(ctx.earlier.bytes)}) · `, Math.max(4, width - 2 - cells(more)))
+    out.push([pad(2), { text, style: { fg: C.gray, italic: true } }, { text: more, style: { fg: C.cyan, underline: true }, action: ctx.earlier.more }])
+  }
 
   for (const turn of ctx.turns) {
     owned = out.length

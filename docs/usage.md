@@ -4,6 +4,8 @@ How the screen works and what each part does. For the keys see [keys.md](keys.md
 
 Like `claude`, clued works on the folder you start it in, and sessions are Claude Code's own, kept per folder. `/reload` restarts the app on the same session, for example after a `git pull`.
 
+A very big session (hundreds of megabytes, from long tool outputs and screenshots) opens on its last part, about 64 MB of it: a line at the top of the chat says how much came before, and `↑ load earlier` there loads as much again each time. A huge tool output or image in it shows its start and how much was left out. Set `CLUED_HISTORY_MB` to load more or less at first. If clued can't open a session, it says why in one line; `CLUED_DEBUG=1` also prints where it failed.
+
 ## The screen
 
 Your messages are on the right and Claude's replies on the left, with Markdown drawn properly. A reply streams into its bubble as Claude writes it, and each part shows which message it answers from its first words. Claude's work between replies folds into one line (`⚙ 8 steps · edited 3 files · ran 4 commands ▸ show`); click it, or press Ctrl+O, to see each step.

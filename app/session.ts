@@ -3,6 +3,7 @@
 
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { eachLine, eachLineBack, MAX_LINE, readText } from './jsonl.ts'
 import { emptyBoard, keyOf, reactionText, stripTag } from '../hooks/model.ts'
 import type { Board } from '../types/index.d.ts'
 import type { ToolUse } from './claude.ts'
@@ -275,21 +276,21 @@ export function listSessions(cwd: string): SessionInfo[] {
     const mtime = statSync(path).mtimeMs
     let title = ''
     try {
-      // The title Claude Code gave it, else the first thing you said.
-      const text = readFileSync(path, 'utf8')
-      const ai = [...text.matchAll(/"type":"ai-title"[^\n]*?"title":"((?:[^"\\]|\\.)*)"/g)].at(-1)
-      if (ai) title = JSON.parse(`"${ai[1]}"`)
+      // The title Claude Code gave it (its last), else the first thing you said. Read a piece at a
+      // time, and only the lines that can say: a session file can be bigger than a string can hold.
+      eachLine(path, l => {
+        const ai = l.match(/"type":"ai-title"[^\n]*?"title":"((?:[^"\\]|\\.)*)"/)
+        if (ai) title = JSON.parse(`"${ai[1]}"`)
+      }, { has: '"type":"ai-title"' })
       if (!title) {
-        for (const l of text.split('\n')) {
-          if (!l.includes('"type":"user"')) continue
+        eachLine(path, l => {
           const e = JSON.parse(l)
           const c = e.message?.content
           const t = typeof c === 'string' ? c : Array.isArray(c) ? c.find((b: any) => b.type === 'text')?.text : ''
-          if (t && !e.isMeta && !t.startsWith('<')) {
-            title = t.split('\n')[0]!.slice(0, 80)
-            break
-          }
-        }
+          if (!(t && !e.isMeta && !t.startsWith('<'))) return false
+          title = t.split('\n')[0]!.slice(0, 80)
+          return true
+        }, { has: '"type":"user"' })
       }
     } catch {}
     out.push({ id: f.slice(0, -6), mtime, title: title || '(untitled)' })
@@ -304,12 +305,61 @@ const isNoise = (t: string) =>
 const briefTopic = (raw: string) => raw.match(/\[(?:clued|threadline)\] This message is (?:provisional )?topic (T\d+)/)?.[1]
 
 /**
+ * How much of a session file the chat loads at first, and each time you ask for more: about this many
+ * bytes from its end (a line cut short counts as what is kept of it). Past it, a resume would take
+ * seconds and hundreds of megabytes; the earlier part waits for "load earlier messages".
+ */
+export const HISTORY_BYTES = (Number(process.env.CLUED_HISTORY_MB) || 64) * 1e6
+
+/** What a session file's history read gave: its turns, from byte `from` (0: the start) up to `to`. */
+export type History = { turns: Turn[]; from: number; to: number }
+
+/**
+ * Where to start reading a session file so that about `budget` bytes of it come before `end` (all of
+ * it: 0). Found from the end backwards, by its newlines only: a huge line costs as much as it keeps.
+ */
+export function historyStart(path: string, budget = HISTORY_BYTES, end?: number): number {
+  const size = end ?? statSync(path).size
+  if (size <= budget) return 0
+  let cost = 0
+  let from = 0
+  eachLineBack(path, (s, e) => {
+    cost += Math.min(e - s, MAX_LINE)
+    // At least one line, however long.
+    if (cost <= budget || e >= size - 1) return false
+    from = e + 1
+    return true
+  }, undefined, size)
+  return Math.min(from, size)
+}
+
+/**
  * Turns from a Claude Code session file, for showing history on resume. `starts`: when the app started
  * Claude Code on this session (Kept.starts): a turn the one before was on when it stopped is over.
  */
 export function loadHistory(cwd: string, sessionId: string, starts: readonly number[] = []): Turn[] {
+  return readHistory(cwd, sessionId, starts, { budget: Infinity }).turns
+}
+
+/**
+ * The turns of a session file's last `budget` bytes (or of bytes [from, to)), and where they start: at
+ * the first turn's line, so the part before ends with whole turns too (and loads on its own later).
+ * Lines are read one at a time and long outputs and images are cut (jsonl.ts), so a file of any size
+ * opens in bounded time and memory.
+ */
+export function readHistory(cwd: string, sessionId: string, starts: readonly number[] = [], range: { budget?: number; from?: number; to?: number } = {}): History {
   const path = `${projectDir(cwd)}/${sessionId}.jsonl`
-  if (!existsSync(path)) return []
+  if (!existsSync(path)) return { turns: [], from: 0, to: 0 }
+  const size = statSync(path).size
+  const to = Math.min(range.to ?? size, size)
+  // A part with no message in it (one huge turn's end) shows nothing: more is read, until one starts.
+  for (let budget = range.budget ?? HISTORY_BYTES; ; budget *= 4) {
+    const h = readRange(path, starts, range.from ?? historyStart(path, budget, to), to)
+    if (h.turns.length || !h.from || range.from != null) return h
+  }
+}
+
+function readRange(path: string, starts: readonly number[], start: number, to: number): History {
   const turns: Turn[] = []
   let cur: Turn | undefined
   const byId = new Map<string, { turn: Turn; step: Step }>()
@@ -317,6 +367,12 @@ export function loadHistory(cwd: string, sessionId: string, starts: readonly num
   let ended = false
   const restarts = [...starts].sort((a, b) => a - b)
   let restart = 0
+  // Where the first turn's line starts (a read from the middle drops the end of the turn before it).
+  let first = start
+  const push = (t: Turn, at: number) => {
+    if (!turns.length) first = at
+    turns.push(t)
+  }
   const finish = () => {
     if (cur && !cur.answer && cur.pending) cur.answer = stripTag(cur.pending)
     if (cur) {
@@ -324,19 +380,19 @@ export function loadHistory(cwd: string, sessionId: string, starts: readonly num
       cur.isDone = true
     }
   }
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    if (!line) continue
+  eachLine(path, (line, info) => {
     let e: any
     try {
       e = JSON.parse(line)
     } catch {
-      continue
+      return
     }
-    if (e.isSidechain) continue
+    const pos = info.at
+    if (e.isSidechain) return
     // Claude Code compacted the conversation here: what came before is only in its summary now.
     if (e.type === 'system' && e.subtype === 'compact_boundary') {
       if (cur) cur.compacted = true
-      continue
+      return
     }
     const at = Date.parse(e.timestamp ?? '') || 0
     // Claude Code was started again before this (a /reload, /model): what it is told now starts a turn
@@ -366,9 +422,9 @@ export function loadHistory(cwd: string, sessionId: string, starts: readonly num
           cur = newTurn('', at)
           cur.key = followKey(turns, id)
           cur.followUp = told ?? (from ? (from.followUp ?? [from.key]) : turns.filter(x => !x.reaction && !x.followUp).slice(-1).map(x => x.key))
-          turns.push(cur)
+          push(cur, pos)
           ended = false
-          continue
+          return
         }
       }
     }
@@ -377,7 +433,7 @@ export function loadHistory(cwd: string, sessionId: string, starts: readonly num
     if (e.type === 'attachment' && e.attachment?.type === 'queued_command') {
       const pr = e.attachment.prompt
       const text = typeof pr === 'string' ? pr.split(/\n\[(?:clued|threadline)\]/)[0]! : Array.isArray(pr) ? pr.filter((b: any) => b.type === 'text').map((b: any) => b.text).filter((t: string) => !isNoise(t)).join('\n') : ''
-      if (isNoise(text)) continue
+      if (isNoise(text)) return
       const tid = briefTopic(JSON.stringify(pr))
       // The work goes on under the newest message, as it does live: unfinished words move with it.
       const carry = cur?.pending ?? ''
@@ -392,8 +448,8 @@ export function loadHistory(cwd: string, sessionId: string, starts: readonly num
       cur.queued = true
       cur.pending = carry
       markDeleted(cur, turns)
-      turns.push(cur)
-      continue
+      push(cur, pos)
+      return
     }
     // A scheduled job firing: Claude Code wrote its prompt as a hidden message, and Claude answers it.
     if (e.type === 'user' && e.isMeta && (e.turnOrigin === 'scheduled' || e.wakeupSource)) {
@@ -406,8 +462,8 @@ export function loadHistory(cwd: string, sessionId: string, starts: readonly num
       cur.fired = { prompt, ...(e.wakeupSource ? { source: String(e.wakeupSource) } : {}) }
       const ask = turns.findLast(t => !t.reaction && !t.followUp)
       cur.followUp = ask ? [ask.key] : []
-      turns.push(cur)
-      continue
+      push(cur, pos)
+      return
     }
     if (e.type === 'user' && !e.isMeta) {
       const c = e.message?.content
@@ -421,10 +477,10 @@ export function loadHistory(cwd: string, sessionId: string, starts: readonly num
           hit.step.isError = !!b.is_error
           if (one && e.toolUseResult != null && typeof e.toolUseResult === 'object') hit.step.data = e.toolUseResult
         }
-        continue
+        return
       }
       const text = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b: any) => b.type === 'text').map((b: any) => b.text).filter((t: string) => !isNoise(t)).join('\n') : ''
-      if (isNoise(text)) continue
+      if (isNoise(text)) return
       finish()
       ended = false
       cur = newTurn(text, at)
@@ -439,8 +495,8 @@ export function loadHistory(cwd: string, sessionId: string, starts: readonly num
         cur.retry = retry
       }
       markDeleted(cur, turns)
-      turns.push(cur)
-      continue
+      push(cur, pos)
+      return
     }
     if (e.type === 'assistant' && cur) {
       for (const b of e.message?.content ?? []) {
@@ -458,12 +514,12 @@ export function loadHistory(cwd: string, sessionId: string, starts: readonly num
         }
       }
     }
-  }
+  }, { from: start, to })
   finish()
-  return turns
+  // From the file's start: nothing comes before (a first line that is no turn, a summary, is not "earlier").
+  return { turns, from: turns.length && start ? first : start, to }
 }
 
-/** The token usage of a session's last main-agent reply (what its context holds), from its file. */
 /**
  * The folder Claude Code is working in now (it moves with cd in its shell): the cwd of the
  * session file's last entry. Only the file's tail is read.
@@ -527,38 +583,34 @@ const isInterruption = (t: string) => /^\[Request interrupted by user[^\]]*\]$/.
  */
 export function readAgentFile(cwd: string, sessionId: string, agentId: string, from: number): { entries: AgentFileEntry[]; next: number } {
   const entries: AgentFileEntry[] = []
-  let fd: number | undefined
   try {
-    fd = openSync(`${projectDir(cwd)}/${sessionId}/subagents/agent-${agentId}.jsonl`, 'r')
-    const { size, mtimeMs } = fstatSync(fd)
+    const path = `${projectDir(cwd)}/${sessionId}/subagents/agent-${agentId}.jsonl`
+    const { size, mtimeMs } = statSync(path)
     if (size <= from) return { entries, next: from }
-    const buf = Buffer.alloc(size - from)
-    readSync(fd, buf, 0, buf.length, from)
-    const end = buf.lastIndexOf(0x0a)
-    if (end < 0) return { entries, next: from }
     let isPrompted = from > 0
     // A fork's: the next entry is Claude's Agent call that started it, and its result.
     let isForkStart = false
     const inherited = new Set<string>()
-    for (const line of buf.subarray(0, end).toString('utf8').split('\n')) {
+    // A piece at a time, long outputs cut (jsonl.ts): an agent's file can be as big as a session's.
+    const next = eachLine(path, line => {
       let e: any
       try {
         e = JSON.parse(line)
       } catch {
-        continue
+        return
       }
       const content = e.message?.content
       const at = Date.parse(e.timestamp ?? '') || mtimeMs
       if (e.type === 'fork-context-ref') {
         isPrompted = true
         isForkStart = true
-        continue
+        return
       }
       if (isForkStart && e.type === 'assistant') {
         isForkStart = false
         const calls = (Array.isArray(content) ? content : []).filter((b: any) => b.type === 'tool_use' && (b.name === 'Agent' || b.name === 'Task'))
         for (const b of calls) inherited.add(String(b.id))
-        if (calls.length) continue
+        if (calls.length) return
       }
       const isResult = Array.isArray(content) && content.some((b: any) => b.type === 'tool_result')
       // A task notification given to it: mid-turn (an attachment), or waking it (a hidden message).
@@ -567,7 +619,7 @@ export function readAgentFile(cwd: string, sessionId: string, agentId: string, f
       const noteText = typeof note === 'string' ? note : Array.isArray(note) ? note.filter((b: any) => b.type === 'text').map((b: any) => String(b.text)).join('\n') : ''
       if (noteText.includes('<task-notification>')) {
         for (const end of agentEndsIn(noteText, at, 0)) entries.push({ kind: 'task-end', end, at })
-        continue
+        return
       }
       if (e.type === 'user' && !isResult && (typeof content === 'string' || Array.isArray(content))) {
         const text = typeof content === 'string' ? content : content.filter((b: any) => b.type === 'text').map((b: any) => String(b.text)).join('\n')
@@ -575,15 +627,15 @@ export function readAgentFile(cwd: string, sessionId: string, agentId: string, f
         if (e.origin?.kind === 'coordinator' || text.startsWith(SENT)) {
           const sent = sentMessage(text)
           if (sent.trim()) entries.push({ kind: 'prompt', text: sent, at })
-          continue
+          return
         }
-        if (e.isMeta || e.isCompactSummary || e.isVisibleInTranscriptOnly || isInterruption(text) || text.startsWith('This session is being continued')) continue
+        if (e.isMeta || e.isCompactSummary || e.isVisibleInTranscriptOnly || isInterruption(text) || text.startsWith('This session is being continued')) return
         // A message to the agent: the first is Claude's prompt (the app has it from the Agent call).
         if (!isPrompted) isPrompted = true
         else if (text.trim()) entries.push({ kind: 'prompt', text, at })
-        continue
+        return
       }
-      if (!Array.isArray(content)) continue
+      if (!Array.isArray(content)) return
       for (const b of content) {
         if (e.type === 'assistant' && b.type === 'tool_use') entries.push({ kind: 'step', tool: { id: String(b.id), name: String(b.name), input: b.input ?? {} }, at })
         else if (e.type === 'assistant' && b.type === 'text' && b.text) entries.push({ kind: 'text', text: String(b.text), at })
@@ -592,23 +644,34 @@ export function readAgentFile(cwd: string, sessionId: string, agentId: string, f
           entries.push({ kind: 'result', id: String(b.tool_use_id), text, isError: !!b.is_error, at })
         }
       }
-    }
-    return { entries, next: from + end + 1 }
+    }, { from, wholeOnly: true })
+    return { entries, next }
   } catch {
     return { entries, next: from }
-  } finally {
-    if (fd != null) closeSync(fd)
   }
 }
 
-export function lastUsage(cwd: string, sessionId: string): Record<string, number> | undefined {
+/**
+ * The token usage of a session's last main-agent reply (what its context holds): read from the end of
+ * its file a line at a time, so only the last lines are read (a huge one is stepped over).
+ */
+export function lastUsage(cwd: string, sessionId: string, chunk = 256 * 1024): Record<string, number> | undefined {
+  let usage: Record<string, number> | undefined
   try {
-    const lines = readFileSync(`${projectDir(cwd)}/${sessionId}.jsonl`, 'utf8').trimEnd().split('\n')
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (!lines[i]!.includes('"usage"')) continue
-      const e = JSON.parse(lines[i]!)
-      if (e.type === 'assistant' && !e.isSidechain && e.message?.usage) return e.message.usage
-    }
+    eachLineBack(`${projectDir(cwd)}/${sessionId}.jsonl`, (s, e, fd) => {
+      if (e - s > MAX_LINE) return false
+      const line = readText(fd, s, e)
+      if (!line.includes('"usage"')) return false
+      let m: any
+      try {
+        m = JSON.parse(line)
+      } catch {
+        return false
+      }
+      if (m.type !== 'assistant' || m.isSidechain || !m.message?.usage) return false
+      usage = m.message.usage
+      return true
+    }, chunk)
   } catch {}
-  return undefined
+  return usage
 }
