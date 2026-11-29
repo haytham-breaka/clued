@@ -59,6 +59,14 @@ function sessions({ home, work }: { home: string; work: string }) {
 }
 
 describe('app', () => {
+  test("bin/clued's compile cache stays the app's: Claude Code is started without it, but with one of your own", async () => {
+    await withApp({ env: { NODE_COMPILE_CACHE: '/tmp/clued-e2e-cc', CLUED_COMPILE_CACHE: '1' } }, async app => {
+      assert.equal(app.claudeLog()[0].compileCache, undefined)
+    })
+    await withApp({ env: { NODE_COMPILE_CACHE: '/tmp/clued-e2e-cc-own' } }, async app => {
+      assert.equal(app.claudeLog()[0].compileCache, '/tmp/clued-e2e-cc-own')
+    })
+  })
   test('a permission prompt: y allows, a click on Deny denies, and Claude Code gets the answer', () =>
     withApp({}, async app => {
       await app.send('need permission')

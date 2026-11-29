@@ -15,7 +15,7 @@ const BASH = process.env.CLUED_TEST_BASH || (process.platform === 'darwin' ? '/b
 /**
  * A temp dir whose bin/ comes first on PATH, with `bash` (so the scripts' `#!/usr/bin/env bash` is
  * BASH), a fake `node` and `claude`, and links/<name> → ../real/<name> → bin/<name> in the repo.
- * The fake node logs its arguments; the first FAKE_RELOADS runs ask for a /reload (exit 75 with
+ * The fake node logs its arguments (and its compile cache variables, to env.log); the first FAKE_RELOADS runs ask for a /reload (exit 75 with
  * ~/.clued/reload holding s<n>), then it exits FAKE_EXIT (0).
  */
 function sandbox() {
@@ -30,6 +30,7 @@ function sandbox() {
     chmodSync(join(bin, name), 0o755)
   }
   fake('node', [
+    `echo "\${NODE_COMPILE_CACHE:-}|\${CLUED_COMPILE_CACHE:-}" >> '${dir}/env.log'`,
     `n=$(grep -c '^node' '${log}')`,
     'if [ "$n" -le "${FAKE_RELOADS:-0}" ]; then mkdir -p "$HOME/.clued"; printf "s%s" "$n" > "$HOME/.clued/reload"; exit 75; fi',
     'exit "${FAKE_EXIT:-0}"',
@@ -46,7 +47,8 @@ function sandbox() {
     rmSync(log, { force: true })
     return { status: r.status, stderr: r.stderr, calls }
   }
-  return { dir, home, run, done: () => rmSync(dir, { recursive: true, force: true }) }
+  const envs = () => readFileSync(join(dir, 'env.log'), 'utf8').trim().split('\n')
+  return { dir, home, run, envs, done: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
 const MAIN = `node [--no-warnings] [${REPO}/app/main.ts]`
@@ -66,6 +68,21 @@ describe(`launchers (${execFileSync(BASH, ['-c', 'echo "bash $BASH_VERSION"'], {
       r = s.run('clued', [], { FAKE_EXIT: '75' })
       assert.equal(r.status, 75)
       assert.deepEqual(r.calls, [MAIN])
+    } finally {
+      s.done()
+    }
+  })
+
+  test("clued turns on Node's compile cache for the app, in ~/.cache or XDG_CACHE_HOME; one of your own is kept", () => {
+    const s = sandbox()
+    try {
+      // On each start, the /reload one too.
+      assert.equal(s.run('clued', [], { FAKE_RELOADS: '1' }).status, 0)
+      assert.deepEqual(s.envs(), [`${s.home}/.cache/clued/node|1`, `${s.home}/.cache/clued/node|1`])
+      rmSync(join(s.dir, 'env.log'))
+      s.run('clued', [], { XDG_CACHE_HOME: '/tmp/xdg' })
+      s.run('clued', [], { NODE_COMPILE_CACHE: '/tmp/mine' })
+      assert.deepEqual(s.envs(), ['/tmp/xdg/clued/node|1', '/tmp/mine|'])
     } finally {
       s.done()
     }

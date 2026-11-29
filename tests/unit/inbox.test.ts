@@ -60,6 +60,13 @@ describe('the gist of an answer', () => {
     // Everything restated: the last word stays.
     assert.equal(answerGist('workers is 8?', 'workers is 8.', 20), '8.')
   })
+  test('kept per message, reply and width: a change to any of them gives its own gist', () => {
+    assert.equal(answerGist('What port?', 'The port is 8137. More.', 30), '8137.')
+    assert.equal(answerGist('What port?', 'The port is 8137. More.', 30), '8137.')
+    assert.equal(answerGist('What port?', 'The port is 9000. More.', 30), '9000.')
+    assert.equal(answerGist('What host?', 'The port is 8137. More.', 30), 'The port is 8137.')
+    assert.equal(answerGist('What port?', 'The port is 8137 on every machine here.', 10), '8137 on e…')
+  })
 })
 
 describe('questions', () => {

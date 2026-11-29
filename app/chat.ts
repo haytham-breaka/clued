@@ -741,7 +741,8 @@ export function chatLines(ctx: ChatCtx, width: number): { lines: Line[]; anchors
     if (liveParts.length) {
       liveParts.forEach((part, i) => {
         if (i) out.push([])
-        const body = markdown(part.text, claudeMax, ctx.copy, links(ctx))
+        // The part being written changes with each word Claude sends: not kept in the markdown cache.
+        const body = markdown(part.text, claudeMax, ctx.copy, links(ctx), i === liveParts.length - 1 && !!turn.live)
         // A caret at the end of the part being written.
         if (i === liveParts.length - 1) {
           const last = body.at(-1)

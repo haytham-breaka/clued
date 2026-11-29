@@ -84,7 +84,7 @@ const modelOf = (name: string) => MODELS.find(m => m.value === name || m.resolve
 const flag = (name: string) => (args.includes(name) ? args[args.lastIndexOf(name) + 1] : undefined)
 let model = modelOf(flag('--model') ?? 'default') ?? flag('--model')!
 let effort = flag('--effort') ?? 'high'
-log({ args, cwd: process.cwd() })
+log({ args, cwd: process.cwd(), ...(process.env.NODE_COMPILE_CACHE ? { compileCache: process.env.NODE_COMPILE_CACHE } : {}) })
 // A side question's Claude Code says when it ends (the app closes it once it has answered).
 if (isSide) process.on('exit', code => log({ exit: code }))
 
@@ -223,6 +223,16 @@ async function scenario(m: Msg) {
   if (t.includes('please split')) {
     say(`<<reply ${previous}>>\nMore about your first message: part one.\n\n<<reply ${m.topic}>>\nAnd this part answers the split request.\n${tag([{ id: previous, status: 'done' }, { id: m.topic, status: 'done' }])}`)
     return result()
+  }
+  // Many small deltas in a row (a fast model): the app paints them at its own pace, not one frame each.
+  if (t.includes('flood of words')) {
+    for (let i = 0; i < 300; i++) {
+      out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: `w${i} ` } } })
+      await sleep(2)
+    }
+    out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'last-word' } } })
+    await release('flood')
+    return finish(m, 'The flood is over.')
   }
   if (t.includes('stream')) {
     for (const piece of ['Streaming ', 'the answer ', 'slowly']) {

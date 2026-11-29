@@ -74,6 +74,28 @@ describe('session files', () => {
     assert.deepEqual(S.loadHistory(CWD, 'missing'), [])
     assert.equal(S.lastUsage(CWD, 'missing'), undefined)
   })
+  test('lastUsage reads the end of the file, and further back when the end holds no reply', () => {
+    const big = 'x'.repeat(2000)
+    write('usage-tail', [
+      assistant([{ type: 'text', text: 'old' }], { message: { content: [], usage: { input_tokens: 1 } } }),
+      { type: 'assistant', isSidechain: true, message: { content: [], usage: { input_tokens: 99 } } },
+      assistant([{ type: 'text', text: 'new' }], { message: { content: [], usage: { input_tokens: 2 } } }),
+      ...Array.from({ length: 5 }, () => user([{ type: 'tool_result', tool_use_id: 't', content: big }])),
+      // A line that only mentions "usage": no reply of Claude's.
+      user('what is my "usage"?'),
+    ])
+    // The whole file at once, and in pieces far smaller than it (the reply is 10 KB back).
+    assert.deepEqual(S.lastUsage(CWD, 'usage-tail'), { input_tokens: 2 })
+    assert.deepEqual(S.lastUsage(CWD, 'usage-tail', 100), { input_tokens: 2 })
+    assert.deepEqual(S.lastUsage(CWD, 'usage-tail', 1), { input_tokens: 2 })
+    // A piece that starts inside the reply's line: that line is read whole later, not parsed cut.
+    const size = statSync(join(S.projectDir(CWD), 'usage-tail.jsonl')).size
+    assert.deepEqual(S.lastUsage(CWD, 'usage-tail', size - 20), { input_tokens: 2 })
+    write('nousage', [user('hi'), user('there')])
+    assert.equal(S.lastUsage(CWD, 'nousage', 4), undefined)
+    write('empty', [])
+    assert.equal(S.lastUsage(CWD, 'empty'), undefined)
+  })
   test('loadHistory: a scheduled job firing is a turn of its own, and a structured tool result is kept', () => {
     write('sched', [
       user('ping me every minute', { timestamp: '2026-11-25T10:45:23.000Z' }),

@@ -266,6 +266,14 @@ const LINKS = new Set(['is', 'are', 'was', 'were', 'uses', 'use', 'has', 'have',
  * request, the thing it changed stays as a label: "workers in server.toml is now 6" to "workers: now 6".
  */
 export function answerGist(message: string, reply: string, max: number): string {
+  // The panel asks for every message's gist on every frame.
+  const key = `${max}\0${message}\0${reply}`
+  let g = gists.get(key)
+  if (g == null) remember(gists, key, (g = gistOnce(message, reply, max)))
+  return g
+}
+const gists = new Map<string, string>()
+function gistOnce(message: string, reply: string, max: number): string {
   // "Done:" says nothing the ✓ doesn't.
   const first = (preview(reply, 2000).replace(/^done[:.]\s+/i, '').split(/(?<=[.!?])\s+(?=[\p{Lu}\p{N}"“(])/u)[0] ?? '')
   const asked = new Set(preview(message, 2000).toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])

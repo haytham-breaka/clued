@@ -68,6 +68,19 @@ describe('markdown', () => {
     // No copy function: no button.
     assert.ok(!plain(markdown('```\nx\n```', 30)[0]!).includes('copy'))
   })
+  test('text still streaming is rendered the same, but not kept: the next call renders it again', () => {
+    const src = '```sh\nnpm run stream-cache-test\n```'
+    const first: string[] = []
+    const second: string[] = []
+    const live = markdown(src, 30, t => first.push(t), undefined, true)
+    assert.deepEqual(live.map(plain), markdown(src, 31 - 1, t => second.push(t)).map(plain))
+    // A kept render would hand back the streaming call's lines, its copy action with them.
+    markdown(src, 30, () => {})[0]!.find(s => s.action)!.action!()
+    assert.deepEqual(first, [])
+    assert.deepEqual(second, ['npm run stream-cache-test'])
+    live[0]!.find(s => s.action)!.action!()
+    assert.deepEqual(first, ['npm run stream-cache-test'])
+  })
   test('long code lines wrap rather than being cut', () => {
     const l = markdown('~~~\n' + 'x'.repeat(50) + '\n~~~', 20)
     const body = l.slice(1).map(plain).join('').replace(/\s/g, '')

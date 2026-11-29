@@ -25,8 +25,15 @@ if [ "${1:-}" = bug ]; then
   exec node --no-warnings "$here/app/bug-cli.ts" "$@"
 fi
 args=("$@")
+# Node's compile cache keeps the app type-stripped and compiled: about 150 ms off each start and
+# /reload. A cache of your own is kept as it is. Only for the app: it takes ours out of the
+# environment of what it runs (Claude Code, the status line, hooks).
+cache=()
+if [ -z "${NODE_COMPILE_CACHE:-}" ]; then
+  cache=(NODE_COMPILE_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/clued/node" CLUED_COMPILE_CACHE=1)
+fi
 while true; do
-  node --no-warnings "$here/app/main.ts" ${args[@]+"${args[@]}"}
+  env ${cache[@]+"${cache[@]}"} node --no-warnings "$here/app/main.ts" ${args[@]+"${args[@]}"}
   code=$?
   [ "$code" -eq 75 ] && [ -s "$HOME/.clued/reload" ] || exit "$code"
   # Same session, same other flags.

@@ -96,6 +96,25 @@ describe('chat', () => {
       assert.ok(!s.includes('▍'), 'no caret once it is done')
     }))
 
+  test('a fast stream paints at most about 30 frames a second; its last words and your typing show at once', () =>
+    withApp({}, async app => {
+      const frames = () => app.output().split('\x1b[?2026h').length
+      await app.waitFor('○ idle')
+      const f0 = frames()
+      const t0 = Date.now()
+      await app.send('flood of words')
+      app.type('typed meanwhile')
+      // The last delta, with no event after it (Claude still at work): drawn, not left for later.
+      const s = await app.waitFor(x => x.includes('last-word▍') && x.includes('typed meanwhile'), 10_000)
+      assert.match(s, /w299 last-word▍/)
+      const ms = Date.now() - t0
+      const n = frames() - f0
+      // 301 deltas: one frame each would be ~300. Capped at 33 ms, with room for the other frames.
+      assert.ok(n <= (ms / 33) * 1.5 + 15, `${n} frames in ${ms} ms`)
+      app.release('flood')
+      await app.waitFor(x => x.includes('The flood is over.') && x.includes('○ idle'))
+    }))
+
   test('tool steps fold into one line; Ctrl+O and a click open them', () =>
     withApp({}, async app => {
       await app.send('run a tool')

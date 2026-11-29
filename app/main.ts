@@ -76,6 +76,11 @@ import type { Line, Span } from './text.ts'
 
 // ---- Options ---------------------------------------------------------------------
 
+// bin/clued's compile cache is the app's alone: not Claude Code's, nor that of anything it runs.
+if (process.env.CLUED_COMPILE_CACHE) {
+  delete process.env.NODE_COMPILE_CACHE
+  delete process.env.CLUED_COMPILE_CACHE
+}
 const cwd = process.cwd()
 const argv = process.argv.slice(2)
 let resumeId: string | undefined
@@ -1877,7 +1882,8 @@ function onEvent(e: ClaudeEvent) {
   }
   // A turn ended (or Claude Code stopped): the next held message may go.
   if (S.held.length) pump()
-  draw()
+  if (e.kind === 'text-delta') drawStreamed()
+  else draw()
 }
 
 const TAG = /<(?:clued|threadline)>[\s\S]*?<\/(?:clued|threadline)>/
@@ -2688,8 +2694,12 @@ function refreshStatus() {
   }
   const child = execFile('sh', ['-c', statusCommand], { env: { ...process.env, COLUMNS: String(chatWidth()) }, timeout: 5000 }, (err, stdout) => {
     statusBusy = false
-    if (!err) S.statusRows = stdout.replace(/\n+$/, '').split('\n').slice(0, 6)
-    draw()
+    // Most runs print what they printed before: no frame for that.
+    const rows = stdout.replace(/\n+$/, '').split('\n').slice(0, 6)
+    if (!err && JSON.stringify(rows) !== JSON.stringify(S.statusRows)) {
+      S.statusRows = rows
+      draw()
+    }
     if (statusAgain) {
       statusAgain = false
       statusSoon()
@@ -3232,6 +3242,25 @@ function draw() {
   setImmediate(paint)
 }
 
+/**
+ * A frame for the words Claude streams: at most every STREAM_FRAME_MS. Deltas can come 100 times a
+ * second, and each frame lays the chat out again. Any other draw (a key, Claude's next event, the end
+ * of its turn) paints at once, these words with it.
+ */
+const STREAM_FRAME_MS = 33
+let paintedAt = 0
+let streamTimer: NodeJS.Timeout | undefined
+function drawStreamed() {
+  if (drawQueued) return draw()
+  if (streamTimer) return
+  const wait = STREAM_FRAME_MS - (performance.now() - paintedAt)
+  if (wait <= 0) return draw()
+  streamTimer = setTimeout(() => {
+    streamTimer = undefined
+    draw()
+  }, wait)
+}
+
 function lineText(line: Line, w: number, row: number, x: number): string {
   let s = ''
   let used = 0
@@ -3249,6 +3278,12 @@ function lineText(line: Line, w: number, row: number, x: number): string {
 function paint() {
   drawQueued = false
   if (quitting) return
+  paintedAt = performance.now()
+  // A full frame shows the streamed words too (a spinner-only one keeps the last chat layout).
+  if (streamTimer && !spinOnly) {
+    clearTimeout(streamTimer)
+    streamTimer = undefined
+  }
   const W = width()
   const H = height()
   regions = []
@@ -4614,7 +4649,6 @@ setInterval(() => {
     }
   }
 }, 120)
-setInterval(refreshStatus, 15000)
 // The game's steps, while it is open and played.
 setInterval(() => {
   if (!S.isGameOpen || game?.state !== 'playing') return

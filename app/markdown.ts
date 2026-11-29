@@ -103,10 +103,14 @@ function table(rows: string[], width: number): Line[] {
   return out
 }
 
-/** Renders markdown into lines of at most `width` cells. */
+/**
+ * Renders markdown into lines of at most `width` cells. `streaming`: the text of a reply still being
+ * written, which is new on every frame. It is rendered but not kept: kept, each of its partial versions
+ * stayed in the cache, up to 5000 of them (hundreds of MB after one long reply).
+ */
 const rendered = new Map<string, Line[]>()
 
-export function markdown(src: string, width: number, copy?: (text: string) => void, media?: Media): Line[] {
+export function markdown(src: string, width: number, copy?: (text: string) => void, media?: Media, streaming = false): Line[] {
   // The chat draws every reply on every frame: each text is rendered once per width. (A cached line's
   // copy action holds an earlier frame's copy function, which does the same.)
   const key = `${width}${copy ? 'c' : ''}${bidiMode()}${arabicMode()}${media ? `|${media.key}` : ''}\0${src}`
@@ -118,6 +122,7 @@ export function markdown(src: string, width: number, copy?: (text: string) => vo
   openNow = media?.open
   try {
     const lines = render(src, width, copy, media)
+    if (streaming) return lines
     remember(rendered, key, lines)
     return lines.map(l => [...l])
   } finally {
