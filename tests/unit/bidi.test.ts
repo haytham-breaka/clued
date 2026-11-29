@@ -26,8 +26,11 @@ describe('the mode', () => {
     assert.equal(detectMode({ TERM_PROGRAM: 'Apple_Terminal' }), 'terminal')
     assert.equal(detectMode({ KONSOLE_VERSION: '240802' }), 'terminal')
     assert.equal(detectMode({ MLTERM: '3.9.3' }), 'terminal')
-    // Windows Terminal, VTE (told by the app to leave it), iTerm2, kitty, WezTerm, an unknown value.
-    for (const env of [{ WT_SESSION: 'x' }, { VTE_VERSION: '7600' }, { TERM_PROGRAM: 'iTerm.app' }, { KITTY_WINDOW_ID: '1' }, { CLUED_BIDI: 'maybe' }, {}]) assert.equal(detectMode(env), 'app')
+    assert.equal(detectMode({ TERM_PROGRAM: 'iTerm.app' }), 'terminal')
+    assert.equal(detectMode({ TERM_PROGRAM: 'tmux', LC_TERMINAL: 'iTerm2' }), 'terminal')
+    assert.equal(detectMode({ CLUED_BIDI: 'app', TERM_PROGRAM: 'iTerm.app' }), 'app')
+    // Windows Terminal, VTE (told by the app to leave it), kitty, WezTerm, an unknown value.
+    for (const env of [{ WT_SESSION: 'x' }, { VTE_VERSION: '7600' }, { TERM_PROGRAM: 'WezTerm' }, { KITTY_WINDOW_ID: '1' }, { CLUED_BIDI: 'maybe' }, {}]) assert.equal(detectMode(env), 'app')
   })
   test('in app mode VTE is told the app reorders (BDSM explicit), and set back on the way out; through tmux too', () => {
     assert.deepEqual(modeSequences({}), { start: '\x1b[8l', end: '\x1b[8h' })

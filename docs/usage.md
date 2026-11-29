@@ -205,11 +205,11 @@ Most terminals draw each row left to right, in the order they get the characters
 
 What each terminal does, and what clued does there:
 
-- **Windows Terminal (and WSL), VS Code, WezTerm, Alacritty, foot, xterm and iTerm2** don't reorder, so clued does it (`app`, the default).
+- **Windows Terminal (and WSL), VS Code, WezTerm, Alacritty, foot and xterm** don't reorder, so clued does it (`app`, the default).
 - **GNOME Terminal, Tilix and other VTE terminals** reorder by themselves. clued tells them not to (the BiDi mode escape, `CSI 8 l`) and does it itself. Inside tmux that escape may not reach the terminal: if Arabic looks backwards there, use `terminal`.
-- **macOS Terminal, Konsole and mlterm** reorder by themselves and can't be told not to, so clued sends them the text as written (`terminal`). They put each row in order; clued still puts right-to-left paragraphs on the right.
+- **iTerm2, macOS Terminal, Konsole and mlterm** reorder by themselves and can't be told not to, so clued sends them the text as written (`terminal`), and they join the Arabic letters too. They put each row in order; clued still puts right-to-left paragraphs on the right.
 - **kitty** turns each right-to-left word round by itself: set `force_ltr yes` in `kitty.conf`.
-- **iTerm2 with its right-to-left support turned on, or WezTerm with `bidi_enabled = true`:** use `terminal`.
+- **WezTerm with `bidi_enabled = true`:** use `terminal`. **iTerm2 with its right-to-left support turned off:** use `app`.
 
 To choose, set `CLUED_BIDI` before you start clued, for example `export CLUED_BIDI=terminal` in `~/.zshrc`: `app` (clued reorders), `terminal` (the terminal does) or `off` (text is drawn as it comes, and nothing goes on the right).
 

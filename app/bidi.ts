@@ -28,12 +28,13 @@ export type Dir = 'ltr' | 'rtl'
 
 /**
  * How right-to-left text is drawn. CLUED_BIDI=app|terminal|off wins; else `terminal` where the
- * terminal is known to reorder on its own, and `app` everywhere else.
+ * terminal is known to reorder on its own (iTerm2 among them: it reorders and joins Arabic, and
+ * reordered again a line clued had already put in order), and `app` everywhere else.
  */
 export function detectMode(env: Record<string, string | undefined> = process.env): BidiMode {
   const set = env.CLUED_BIDI?.trim().toLowerCase()
   if (set === 'app' || set === 'terminal' || set === 'off') return set
-  if (env.TERM_PROGRAM === 'Apple_Terminal' || env.KONSOLE_VERSION || env.MLTERM) return 'terminal'
+  if (env.TERM_PROGRAM === 'Apple_Terminal' || env.TERM_PROGRAM === 'iTerm.app' || env.LC_TERMINAL === 'iTerm2' || env.KONSOLE_VERSION || env.MLTERM) return 'terminal'
   return 'app'
 }
 
