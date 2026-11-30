@@ -10,7 +10,8 @@ import { DIFF, SETUP, writeChart } from '../../tests/e2e/fake-usability.ts'
 
 export { SETUP, DIFF }
 
-export type Variant = 'idle' | 'busy'
+/** idle: the setup played; busy: a long turn too, with a message in queue; proposal: idle, then a change Claude asks whether to make. */
+export type Variant = 'idle' | 'busy' | 'proposal'
 
 /** A word of each setup message's reply, to wait for (one word, so no wrapping splits it). */
 const DONE: [keyof typeof SETUP, string][] = [
@@ -49,6 +50,10 @@ export async function prepare(opts: { width: number; height: number; variant: Va
       await app.waitFor(s => s.includes('○ idle'), 30_000)
       await app.send(SETUP[key])
       await app.waitFor(s => s.includes(done) && s.includes('○ idle'), 30_000)
+    }
+    if (opts.variant === 'proposal') {
+      await app.send(SETUP.proposal)
+      await app.waitFor(s => s.includes('Shall I go ahead?') && s.includes('○ idle'), 30_000)
     }
     if (opts.variant === 'busy') {
       await app.send(SETUP.logger)

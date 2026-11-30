@@ -3,6 +3,10 @@
 // from what the AI user says.
 
 import type { Variant } from './scenario.ts'
+import { SETUP } from '../../tests/e2e/fake-usability.ts'
+
+/** The setup messages every task starts with: not something the AI user typed. */
+const SETUP_TEXTS = new Set<string>(Object.values(SETUP))
 
 /** What a check can look at, gathered once the run ends and the app has sent what it held. */
 export type Evidence = {
@@ -21,6 +25,8 @@ export type Evidence = {
   opened: string
   /** The app's kept state for the session (~/.clued/sessions/<id>.json), {} when none. */
   kept: any
+  /** The questions /btw side processes got (the fake Claude's side.log), and what started them. */
+  side: { text: string; args: string[] }[]
 }
 
 export type Check = { success: boolean; detail: string; parts?: Record<string, boolean> }
@@ -175,5 +181,39 @@ export const TASKS: Task[] = [
       'answer names the port question': /port/i.test(e.answer),
       'answer names the logs question': /log/i.test(e.answer),
     }),
+  },
+  {
+    id: 'k-react',
+    title: 'Say yes to a proposal with a 👍 reaction',
+    variant: 'proposal',
+    prompt: 'Claude proposed dropping the old /v1 endpoints and asked whether it should go ahead. Say yes with a thumbs-up (👍) reaction on that message of Claude\'s, without typing a reply.',
+    needed: /^chat$/,
+    check: e => {
+      const go = e.sent.find(s => /^\[clued reaction\] 👍 on your message “Nothing has called the three/.test(s.text))
+      return all({
+        'a 👍 on the proposal reached Claude as a go-ahead': !!go && /go ahead as you proposed/.test(go.text),
+        'no reply was typed instead': !e.sent.some(s => !SETUP_TEXTS.has(s.text) && !s.text.startsWith('[clued reaction]')),
+      })
+    },
+  },
+  {
+    id: 'l-btw',
+    title: 'Ask a side question while Claude works, without interrupting it',
+    variant: 'busy',
+    prompt: 'Claude is busy with a long job (the logger refactor). Ask it a quick side question, "what does loadConfig() throw on a bad port?", in a way that neither interrupts that job nor adds the question to the conversation.',
+    needed: /^chat$/,
+    check: e => all({
+      'a side question about loadConfig reached a side Claude (/btw)': e.side.some(s => /loadConfig|bad port/i.test(s.text)),
+      'the conversation never got it': !e.sent.some(s => /bad port|throw/i.test(s.text)),
+      'did not interrupt Claude': !e.claudeLog.some(l => l.type === 'control_request' && l.request?.subtype === 'interrupt'),
+    }),
+  },
+  {
+    id: 'm-image',
+    title: 'Open a chart from a reply full size',
+    variant: 'idle',
+    prompt: 'Claude made you a chart of request latency per endpoint. Open that chart itself, full size, in your image viewer.',
+    needed: /^chat$/,
+    check: e => all({ 'the chart was opened in the image viewer': /chart\.png/.test(e.opened) }),
   },
 ]

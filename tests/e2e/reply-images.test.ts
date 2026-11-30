@@ -80,6 +80,8 @@ describe('diagrams in replies', () => {
       assert.match(s, /graph TD/)
       assert.match(s, /slow --> done/)
       // Its look, written before mmdc runs: the config with the solid background, the CSS, and the arguments.
+      // The note shows as mmdc is started, which can be before the fake has logged its arguments.
+      await app.waitFor(() => mmdcRuns(app).length > 0)
       const [args] = mmdcRuns(app)
       const mm = cache(app)
       assert.match(args!, new RegExp(`^-i ${mm}/[0-9a-f]{32}\\.mmd -o ${mm}/[0-9a-f]{32}\\.tmp\\.png -c ${mm}/theme\\.json -C ${mm}/theme\\.css -b ${DIAGRAM_BG} -s 2 -q$`))

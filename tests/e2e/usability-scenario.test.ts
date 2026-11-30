@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { prepare } from '../../eval/usability/scenario.ts'
 import { viewOf } from '../../eval/usability/core.ts'
+import { sideQuestions } from '../../eval/usability/run.ts'
 import { rowOf } from './harness.ts'
 
 describe('the usability scenario', () => {
@@ -104,6 +105,40 @@ describe('the usability scenario', () => {
         const kept = JSON.parse(readFileSync(join(app.home, '.clued', 'sessions', 's1.json'), 'utf8'))
         return kept.board.topics.find((t: any) => /^Set up caching/.test(t.title))?.status === 'claude'
       })
+    } finally {
+      await app.stop()
+    }
+  })
+
+  test('the tasks of 2026-11-30: a 👍 on the proposal goes ahead; /btw while busy goes to a side Claude; the chart opens', async () => {
+    const { app } = await prepare({ width: 160, height: 45, variant: 'proposal' })
+    try {
+      // k-react: the proposal waits on you, and 👍 under it reaches Claude as a go-ahead.
+      let s = await app.waitFor('Shall I go ahead?')
+      assert.match(s, /Waiting on you +2/)
+      await app.hover('Shall I go ahead?', { area: 'chat' })
+      await app.click('👍', { area: 'chat' })
+      const go = await app.waitLog(e => e.type === 'user' && JSON.stringify(e).includes('[clued reaction] 👍'))
+      assert.match(JSON.stringify(go), /on your message “Nothing has called the three \/v1 routes since March\.[^”]*”\. The user is saying yes: go ahead as you proposed\./)
+      // m-image: the chart's caption opens the file in the (stubbed) viewer.
+      await app.scrollTo('[image: p95 latency per endpoint]')
+      await app.click('[image: p95 latency per endpoint]', { area: 'chat' })
+      await app.waitFor(() => /chart\.png/.test(app.read('open.log') + app.read('notify.log')))
+    } finally {
+      await app.stop()
+    }
+  })
+
+  test('l-btw: a side question while the long turn runs reaches a side Claude, not the conversation', async () => {
+    const { app } = await prepare({ width: 120, height: 40, variant: 'busy' })
+    try {
+      await app.send('/btw what does loadConfig() throw on a bad port?')
+      // The fake keeps no transcript, so the side Claude starts fresh (with one, it forks the session).
+      await app.waitFor('Side answer to “what does loadConfig() throw on a bad port?”')
+      const side = sideQuestions(app.read('side.log'))
+      assert.deepEqual(side.map(x => x.text), ['what does loadConfig() throw on a bad port?'])
+      assert.ok(side[0]!.args.includes('--no-session-persistence'))
+      assert.ok(!app.sent().some(m => /bad port/.test(m.text)))
     } finally {
       await app.stop()
     }

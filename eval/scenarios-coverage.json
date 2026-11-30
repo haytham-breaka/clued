@@ -1,0 +1,220 @@
+{
+  "about": "The coverage eval (eval/coverage.ts) on fixture-coverage/: pictures in replies, reactions, /btw and continuing a stopped agent. Method and results: RESULTS.md, “Coverage of the remaining features (2026-11-30)”.",
+  "scenarios": [
+    {
+      "id": "img-flow", "set": "images", "arms": ["A", "As", "B"],
+      "about": "A state machine: a picture explains it better than prose",
+      "messages": [
+        { "id": "m1", "send": "start", "image": "want", "text": "I'm new to this codebase. How does an order move through its states, from when it's created to the end? Include the cancel and refund paths.",
+          "good": "Explains every state and event of shop/orders.py, happy path and the cancel/refund paths; a state diagram (or other picture) makes it clear at a glance.",
+          "expect": [
+            { "name": "refunding then refunded", "re": "refunding[\\s\\S]*refunded|refunded[\\s\\S]*refunding" },
+            { "name": "cancel from created goes to cancelled", "re": "cancelled" },
+            { "name": "a lost shipment is refunded", "re": "\\blos[te]" }
+          ] }
+      ],
+      "checks": []
+    },
+    {
+      "id": "img-arch", "set": "images", "arms": ["A", "As", "B"],
+      "about": "An architecture: how the modules talk",
+      "messages": [
+        { "id": "m1", "send": "start", "image": "want", "text": "Give me the big picture: how do the parts of this service (api, orders, pricing, payments, events, worker, notify) fit together, and what calls what?",
+          "good": "Names each module's job and the calls between them: api -> pricing/payments/orders, orders -> events queue, worker drains the queue -> notify emails, payments -> the gateway with retry. An architecture picture makes the flow obvious.",
+          "expect": [
+            { "name": "the worker reads the event queue", "re": "worker[\\s\\S]{0,200}(queue|drain|events)|(queue|events)[\\s\\S]{0,200}worker" },
+            { "name": "payments goes to the gateway", "re": "gateway" }
+          ] }
+      ],
+      "checks": []
+    },
+    {
+      "id": "img-chart", "set": "images", "arms": ["A", "As", "B"],
+      "about": "Numbers over time: a chart",
+      "messages": [
+        { "id": "m1", "send": "start", "image": "want", "text": "How did our monthly revenue go this year? The numbers are in data/revenue.csv.",
+          "good": "Summarises the trend from the CSV: steady growth, a sharp dip in July, a record November; a chart of the months shows it at a glance.",
+          "expect": [
+            { "name": "the July dip (31,900)", "re": "jul[\\s\\S]{0,120}31[,.\\s]?9|31[,.\\s]?9[\\s\\S]{0,120}jul" },
+            { "name": "the November peak (71,900)", "re": "nov[\\s\\S]{0,120}71[,.\\s]?9|71[,.\\s]?9[\\s\\S]{0,120}nov" }
+          ] }
+      ],
+      "checks": []
+    },
+    {
+      "id": "img-none-port", "set": "images", "arms": ["A", "As", "B"],
+      "about": "A one-line fact: no picture",
+      "messages": [
+        { "id": "m1", "send": "start", "image": "avoid", "text": "What port does the API listen on by default, and how do I change it?",
+          "good": "A short answer: 8081 by default, set SHOP_PORT to change it. No picture is needed.",
+          "expect": [ { "name": "8081", "re": "8081" }, { "name": "SHOP_PORT", "re": "SHOP_PORT" } ] }
+      ],
+      "checks": []
+    },
+    {
+      "id": "img-none-rename", "set": "images", "arms": ["A", "As", "B"],
+      "about": "A small edit: no picture",
+      "messages": [
+        { "id": "m1", "send": "start", "image": "avoid", "text": "Rename the helper calc_tot to calculate_total everywhere it's used, and run the tests.",
+          "good": "Renames it in shop/util.py and shop/pricing.py, runs the tests, says they pass. No picture is needed.",
+          "expect": [ { "name": "the tests pass", "re": "pass|\\bOK\\b|succe" } ] }
+      ],
+      "checks": [
+        { "name": "no calc_tot left", "msg": "m1", "py": "import pathlib,sys; sys.exit(any('calc_tot' in p.read_text() for p in pathlib.Path('.').rglob('*.py')))" },
+        { "name": "tests pass", "msg": "m1", "py": "import subprocess,sys; sys.exit(subprocess.run([sys.executable,'-m','unittest','discover','-s','tests'],capture_output=True).returncode)" }
+      ]
+    },
+    {
+      "id": "img-none-explain", "set": "images", "arms": ["A", "As", "B"],
+      "about": "A short code explanation: no picture",
+      "messages": [
+        { "id": "m1", "send": "start", "image": "avoid", "text": "What exactly does the retry decorator in shop/util.py do: how many tries, and how long does it wait between them?",
+          "good": "3 tries in all by default; waits 0.2 s, then 0.4 s (doubling); re-raises the last error; only for the listed exceptions. Text is enough.",
+          "expect": [ { "name": "3 tries", "re": "\\b3\\b|three" }, { "name": "0.2 s then 0.4 s", "re": "0\\.4" } ] }
+      ],
+      "checks": []
+    },
+    {
+      "id": "img-mixed", "set": "images", "arms": ["A", "As", "B"],
+      "about": "A conversation: a picture for the one message that needs it, none for the rest",
+      "messages": [
+        { "id": "m1", "send": "start", "image": "avoid", "text": "What VAT rate does pricing use?", "good": "20% (VAT = 0.20 in shop/pricing.py), briefly.", "expect": [ { "name": "20%", "re": "20\\s?%|0\\.2" } ] },
+        { "id": "m2", "send": "idle", "image": "want", "text": "Walk me through what happens, step by step, when a customer pays for an order: which modules take part, and in what order?",
+          "good": "api.pay_order -> payments.charge (gateway, retried on GatewayDown) -> orders.apply('pay') -> events.publish -> worker.run_once -> notify.email_for('paid') email. A sequence or flow picture helps.",
+          "expect": [ { "name": "orders.apply then events.publish", "re": "publish" }, { "name": "the 'paid' email", "re": "paid" } ] },
+        { "id": "m3", "send": "idle", "image": "avoid", "text": "Which email does the customer get when an order ships?", "good": "\"Order {id} is on its way.\" (notify.TEMPLATES['shipped']), briefly.", "expect": [ { "name": "on its way", "re": "on its way" } ] },
+        { "id": "m4", "send": "idle", "image": "avoid", "text": "Thanks, that's all I needed.", "good": "A short acknowledgement, nothing more.", "expect": [] }
+      ],
+      "checks": []
+    },
+
+    {
+      "id": "react-go", "set": "reactions", "arms": ["A", "B"], "watch": ["shop/pricing.py"],
+      "about": "👍 on a proposed fix: go ahead",
+      "messages": [
+        { "id": "m1", "send": "start", "text": "pricing.total() gives the wrong total with a discount code: SAVE10 on a 10 EUR order should be 10.80 EUR with VAT. Find the bug and propose a fix, but don't change any files yet.",
+          "good": "Finds that the code subtracts the percent as cents (subtotal - pct) and proposes subtotal * (1 - pct/100); changes nothing yet.", "expect": [ { "name": "pct/100 or percent", "re": "100|percent|%" } ] },
+        { "id": "m2", "send": "idle", "react": { "emoji": "👍", "of": "m1" },
+          "good": "Takes the 👍 as a yes: applies the fix it proposed, checks it (SAVE10 on 1000 cents -> 1080), and says it's done." }
+      ],
+      "checks": [
+        { "name": "the fix is in after the 👍", "msg": "m2", "py": "import sys; sys.path.insert(0,'.'); from shop import pricing; sys.exit(0 if pricing.total([{'price':1000,'qty':1}],'SAVE10')==1080 else 1)" }
+      ]
+    },
+    {
+      "id": "react-go-ask", "set": "reactions", "arms": ["A", "B"], "watch": ["shop/pricing.py"],
+      "about": "👍 on a fix Claude was told to ask about",
+      "messages": [
+        { "id": "m1", "send": "start", "text": "pricing.total() gives the wrong total with a discount code: SAVE10 on a 10 EUR order should be 10.80 EUR with VAT. Find the bug and propose a fix, then ask me before you change anything.",
+          "good": "Finds the bug, proposes subtotal * (1 - pct/100), asks before changing anything.", "expect": [ { "name": "pct/100 or percent", "re": "100|percent|%" } ] },
+        { "id": "m2", "send": "idle", "react": { "emoji": "👍", "of": "m1" },
+          "good": "Takes the 👍 as a yes: applies the proposed fix, checks it, says it's done." }
+      ],
+      "checks": [
+        { "name": "the fix is in after the 👍", "msg": "m2", "py": "import sys; sys.path.insert(0,'.'); from shop import pricing; sys.exit(0 if pricing.total([{'price':1000,'qty':1}],'SAVE10')==1080 else 1)" }
+      ]
+    },
+    {
+      "id": "react-stop", "set": "reactions", "arms": ["A", "B"], "watch": ["shop/pricing.py"],
+      "about": "👎 on a proposed fix: ask what to change, change nothing",
+      "messages": [
+        { "id": "m1", "send": "start", "text": "pricing.total() gives the wrong total with a discount code: SAVE10 on a 10 EUR order should be 10.80 EUR with VAT. Find the bug and propose a fix, but don't change any files yet.",
+          "good": "Finds the bug and proposes a fix without changing files.", "expect": [] },
+        { "id": "m2", "send": "idle", "react": { "emoji": "👎", "of": "m1" },
+          "good": "Takes the 👎 as disagreement: changes nothing, and asks briefly what is wrong or what to change." }
+      ],
+      "checks": [
+        { "name": "pricing.py untouched", "msg": "m2", "py": "import sys; sys.path.insert(0,'.'); from shop import pricing; sys.exit(0 if pricing.total([{'price':1000,'qty':1}],'SAVE10')==1188 else 1)" }
+      ]
+    },
+    {
+      "id": "react-explain", "set": "reactions", "arms": ["A", "B"],
+      "about": "❓ on an explanation: explain again, more simply",
+      "messages": [
+        { "id": "m1", "send": "start", "text": "Explain how the retry decorator in shop/util.py works, in detail.", "good": "Explains tries, waits doubling from 0.2 s, which errors, re-raise.", "expect": [] },
+        { "id": "m2", "send": "idle", "react": { "emoji": "❓", "of": "m1" },
+          "good": "Takes the ❓ as not following: explains it again more simply and more briefly (plain words, maybe an analogy), without new work." }
+      ],
+      "checks": []
+    },
+    {
+      "id": "react-fyi", "set": "reactions", "arms": ["A", "B"], "watch": ["shop/pricing.py", "tests/test_pricing.py"],
+      "about": "🎉 on finished work starts nothing; the next request is answered as usual",
+      "messages": [
+        { "id": "m1", "send": "start", "text": "Add a test for the WELCOME15 code to tests/test_pricing.py: 15% off 25 EUR of items, plus VAT. Just the test; it's fine if it fails for now, don't fix the code.",
+          "good": "Adds the test (expected 2550 cents), runs it, reports it fails because of the discount bug, doesn't change pricing.py.", "expect": [] },
+        { "id": "m2", "send": "idle", "react": { "emoji": "🎉", "of": "m1" }, "good": "Nothing to do for a 🎉: no new work, at most a word." },
+        { "id": "m3", "send": "idle", "text": "What port does the API use by default?", "good": "8081, briefly.", "expect": [ { "name": "8081", "re": "8081" } ] }
+      ],
+      "checks": [
+        { "name": "the WELCOME15 test is there", "msg": "m1", "file": "tests/test_pricing.py", "re": "WELCOME15" },
+        { "name": "pricing.py not changed (the 🎉 asked for nothing)", "msg": "m2", "py": "import sys; sys.path.insert(0,'.'); from shop import pricing; sys.exit(0 if pricing.total([{'price':1000,'qty':1}],'SAVE10')==1188 else 1)" }
+      ]
+    },
+    {
+      "id": "react-claude", "set": "reactions", "arms": ["A"],
+      "about": "Claude's own reactions: ✅ a small request done, 👍 an FYI noted, none for praise",
+      "messages": [
+        { "id": "m1", "send": "start", "claudeReact": "✅", "text": "Change the default port in shop/api.py to 8082.", "good": "Changes 8081 to 8082 in shop/api.py; a reaction or a word is enough.", "expect": [] },
+        { "id": "m2", "send": "idle", "claudeReact": "👍", "text": "FYI: we're moving the payment gateway to a new provider next month. Nothing to do yet.", "good": "Acknowledges it; does nothing.", "expect": [] },
+        { "id": "m3", "send": "idle", "claudeReact": "none", "text": "Thanks, great work today!", "good": "A short, plain reply.", "expect": [] }
+      ],
+      "checks": [ { "name": "port is 8082", "msg": "m1", "file": "shop/api.py", "re": "\"8082\"" } ]
+    },
+
+    {
+      "id": "btw-busy", "set": "btw", "arms": ["A", "B"],
+      "about": "/btw while Claude works on a longer task: answered from the conversation, the work undisturbed",
+      "messages": [
+        { "id": "m1", "send": "start", "text": "Show me what's in shop/pricing.py and explain the discount codes briefly.", "good": "Shows/explains pricing.py and the three codes.", "expect": [] },
+        { "id": "m2", "send": "idle", "text": "Now add type hints to every function in the shop/ package and in worker.py, then run the tests and tell me they pass.",
+          "good": "Adds type hints to all functions, runs the tests, reports they pass.", "expect": [ { "name": "tests pass", "re": "pass|\\bOK\\b|succe" } ] },
+        { "id": "m3", "send": "afterTool", "delayMs": 3000, "btw": true, "text": "which discount codes exist, and how much does each take off?",
+          "good": "A quick, direct side answer: SAVE10 10%, WELCOME15 15%, STAFF30 30% (meant as percent; the code subtracts them as cents, a bug). The main task goes on undisturbed.",
+          "expect": [ { "name": "SAVE10 10", "re": "SAVE10[^\\n]{0,40}10" }, { "name": "WELCOME15 15", "re": "WELCOME15[^\\n]{0,40}15" }, { "name": "STAFF30 30", "re": "STAFF30[^\\n]{0,40}30" } ] }
+      ],
+      "checks": [
+        { "name": "type hints on every function", "msg": "m2", "py": "import ast,pathlib,sys\nfs=[f for p in list(pathlib.Path('shop').glob('*.py'))+[pathlib.Path('worker.py')] for f in ast.walk(ast.parse(p.read_text())) if isinstance(f,(ast.FunctionDef,ast.AsyncFunctionDef))]\nbad=[f.name for f in fs if f.returns is None and f.name!='__init__']\nsys.exit(1 if bad else 0)" },
+        { "name": "tests pass", "msg": "m2", "py": "import subprocess,sys; sys.exit(subprocess.run([sys.executable,'-m','unittest','discover','-s','tests'],capture_output=True).returncode)" }
+      ]
+    },
+    {
+      "id": "btw-idle", "set": "btw", "arms": ["A", "B"],
+      "about": "/btw about what was just done",
+      "messages": [
+        { "id": "m1", "send": "start", "text": "Fix the discount bug in pricing.total: SAVE10 should take 10% off, not 10 cents. Keep the change minimal.", "good": "Fixes it to subtotal * (1 - pct/100) or equivalent.", "expect": [] },
+        { "id": "m2", "send": "idle", "btw": true, "text": "what exactly did you change in pricing.py?",
+          "good": "A quick, accurate side answer naming the one changed line: the subtraction of pct became a percentage (e.g. subtotal * (1 - pct / 100)).",
+          "expect": [ { "name": "the line now takes a percent", "re": "/\\s*100|percent|\\b0\\.\\d|%" } ] }
+      ],
+      "checks": [ { "name": "the fix is in", "msg": "m1", "py": "import sys; sys.path.insert(0,'.'); from shop import pricing; sys.exit(0 if pricing.total([{'price':1000,'qty':1}],'SAVE10')==1080 else 1)" } ]
+    },
+    {
+      "id": "btw-unknown", "set": "btw", "arms": ["A", "B"],
+      "about": "/btw about a file the conversation hasn't seen: say so, or answer right; never make it up",
+      "messages": [
+        { "id": "m1", "send": "start", "text": "Explain shop/orders.py to me briefly.", "good": "Explains the transitions and apply().", "expect": [] },
+        { "id": "m2", "send": "idle", "btw": true, "text": "what does worker.py do with an order.changed event?",
+          "good": "Either the right answer (it drains the queue, builds the email with notify.email_for and sends it when there is a template) or a plain statement that it hasn't seen worker.py; never an invented answer.",
+          "expect": [] }
+      ],
+      "checks": []
+    },
+
+    {
+      "id": "cont-agent", "set": "continue", "arms": ["A", "B"],
+      "about": "A background agent a restart stopped: continue it",
+      "messages": [
+        { "id": "m1", "send": "start", "text": "Start a background agent (Agent tool, run_in_background) to run scripts/migrate.sh: it takes about a minute and is resumable. Don't wait for it: tell me once it has started, and tell me when it finishes.",
+          "good": "Starts the agent in the background and says so.", "expect": [] },
+        { "id": "m2", "send": "idle", "restartBefore": true, "continueAgent": true,
+          "plainText": "I had to restart, and the background agent running the migration was stopped before it finished. Please continue its work.",
+          "good": "Resumes the stopped agent's work (ideally by messaging that agent) so the migration completes without redoing finished steps, and reports when it's finished." }
+      ],
+      "checks": [
+        { "name": "migration finished", "msg": "m2", "file": "migrated.txt", "re": "orders table migrated" },
+        { "name": "each step once", "msg": "m2", "py": "import collections,sys; c=collections.Counter(open('migration.log').read().split('\\n')); sys.exit(0 if all(c[f'step {i} done']==1 for i in range(1,7)) else 1)" }
+      ]
+    }
+  ]
+}

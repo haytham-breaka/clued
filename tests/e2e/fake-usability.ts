@@ -38,6 +38,8 @@ export const SETUP = {
   logs: 'How long do we keep staging logs compared to prod?',
   logger: 'Refactor the logger to use structured fields',
   typo: 'Also rename the env var to LOG_LEVL',
+  // The `proposal` variant only: a change Claude asks whether to go ahead with.
+  proposal: 'Can we drop the old /v1 endpoints?',
 } as const
 
 export const DIFF = [
@@ -210,6 +212,8 @@ export async function usability(m: Msg, k: Kit): Promise<void> {
     }
     case SETUP.logs:
       return finish(m, 'Staging keeps logs for 7 days; production keeps them for 30 days, then moves them to cold storage.')
+    case SETUP.proposal:
+      return finish(m, 'Nothing has called the three `/v1` routes since March. I\'d delete them from `src/api/routes.ts`, with their tests. Shall I go ahead?', 'me')
     case SETUP.logger: {
       say('Starting on the logger: first the call sites.')
       tool('lg-1', 'Grep', { pattern: 'logger\\.', path: 'src' })

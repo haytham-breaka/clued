@@ -5,6 +5,8 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { dividerOf, findAll, firstJson, labels, metrics, normalize, parseReply, showScreen, split, tmuxKey, viewOf, type Step } from '../../eval/usability/core.ts'
 import { TASKS, type Evidence } from '../../eval/usability/tasks.ts'
+import { sideQuestions } from '../../eval/usability/run.ts'
+import { SETUP } from '../e2e/fake-usability.ts'
 
 const panelRow = (left: string, right: string) => `${left.padEnd(20)}│${right}`
 const CHAT = [
@@ -143,11 +145,11 @@ describe('metrics', () => {
 })
 
 describe('task checks', () => {
-  const ev = (over: Partial<Evidence>): Evidence => ({ answer: '', finished: true, screens: [], views: ['chat'], finalView: 'chat', sent: [], claudeLog: [], opened: '', kept: {}, ...over })
+  const ev = (over: Partial<Evidence>): Evidence => ({ answer: '', finished: true, screens: [], views: ['chat'], finalView: 'chat', sent: [], claudeLog: [], opened: '', kept: {}, side: [], ...over })
   const task = (id: string) => TASKS.find(t => t.id === id)!
-  test('ten tasks, each with its own id', () => {
-    assert.equal(TASKS.length, 10)
-    assert.equal(new Set(TASKS.map(t => t.id)).size, 10)
+  test('thirteen tasks, each with its own id', () => {
+    assert.equal(TASKS.length, 13)
+    assert.equal(new Set(TASKS.map(t => t.id)).size, 13)
   })
   test('a: the VPN question must quote the staging-port reply', () => {
     const quoted = { text: 'Is that port open to the office VPN?', note: '[clued] This message is topic T11.\nThe user is replying to your message:\n> Staging listens on port **9412**' }
@@ -198,5 +200,26 @@ describe('task checks', () => {
     const search = 'x\n ╭─ ⌕ search your messages ─╮\n panel │ │ staging │'
     assert.equal(task('j-search').check(ev({ screens: [search], answer: 'The port question and the logs one' })).success, true)
     assert.equal(task('j-search').check(ev({ screens: ['chat'], answer: 'The port question and the logs one' })).success, false)
+  })
+
+  test('the tasks of 2026-11-30: a 👍 go-ahead, a /btw side question, the chart opened', () => {
+    const setup = Object.values(SETUP).map(text => ({ text, note: '' }))
+    const go = { text: '[clued reaction] 👍 on your message “Nothing has called the three /v1 routes since March. I\'d delete them…”. The user is saying yes: go ahead as you proposed. Topics: T11.', note: '' }
+    assert.equal(task('k-react').check(ev({ sent: [...setup, go] })).success, true)
+    assert.equal(task('k-react').check(ev({ sent: [...setup, go, { text: 'yes go ahead', note: '' }] })).success, false)
+    assert.equal(task('k-react').check(ev({ sent: [...setup, { text: '[clued reaction] 👍 on your message “Staging keeps logs…”. The user …', note: '' }] })).success, false)
+    const side = [{ text: 'what does loadConfig() throw on a bad port?', args: ['--fork-session'] }]
+    assert.equal(task('l-btw').check(ev({ side })).success, true)
+    assert.equal(task('l-btw').check(ev({ side, sent: [{ text: 'what does loadConfig() throw on a bad port?', note: '' }] })).success, false)
+    assert.equal(task('l-btw').check(ev({ side, claudeLog: [{ type: 'control_request', request: { subtype: 'interrupt' } }] })).success, false)
+    assert.equal(task('l-btw').check(ev({})).success, false)
+    assert.equal(task('m-image').check(ev({ opened: '/tmp/x/chart.png\n' })).success, true)
+    assert.equal(task('m-image').check(ev({ opened: '' })).success, false)
+  })
+
+  test('the /btw questions from the fake side.log', () => {
+    const log = [JSON.stringify({ args: ['-p', '--fork-session'] }), JSON.stringify({ type: 'control_request' }), JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'q1' }, { type: 'text', text: 'note' }] } }), JSON.stringify({ args: ['-p'] }), JSON.stringify({ type: 'user', message: { content: 'q2' } }), JSON.stringify({ exit: 0 })].join('\n')
+    assert.deepEqual(sideQuestions(log), [{ text: 'q1', args: ['-p', '--fork-session'] }, { text: 'q2', args: ['-p'] }])
+    assert.deepEqual(sideQuestions(''), [])
   })
 })

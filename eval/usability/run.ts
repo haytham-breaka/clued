@@ -21,6 +21,21 @@ import { TASKS, type Evidence, type Task } from './tasks.ts'
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 
+/** The /btw side Claudes' questions, from the fake's side.log: each one's start line (its args), then the message it got. */
+export function sideQuestions(log: string): Evidence['side'] {
+  const out: Evidence['side'] = []
+  let args: string[] = []
+  for (const l of log.split('\n').filter(Boolean)) {
+    const e = JSON.parse(l)
+    if (Array.isArray(e.args)) args = e.args
+    else if (e.type === 'user') {
+      const c = e.message?.content
+      out.push({ text: Array.isArray(c) ? String(c[0]?.text ?? '') : String(c ?? ''), args })
+    }
+  }
+  return out
+}
+
 type Opts = {
   tasks: Task[]
   reps: number
@@ -332,10 +347,12 @@ async function runOne(o: Opts, task: Task, rep: number, budget: Budget): Promise
       finalView,
       sent: app.sent(),
       claudeLog: app.claudeLog(),
-      opened: app.read('open.log'),
+      // On WSL a file opens through powershell.exe Start-Process, which the harness logs in notify.log.
+      opened: app.read('open.log') + app.read('notify.log'),
       kept: existsSync(keptFile) ? JSON.parse(readFileSync(keptFile, 'utf8')) : {},
+      side: sideQuestions(app.read('side.log')),
     }
-    for (const f of ['claude.log', 'open.log', 'notify.log']) if (existsSync(join(app.dir, f))) copyFileSync(join(app.dir, f), join(dir, f))
+    for (const f of ['claude.log', 'side.log', 'open.log', 'notify.log']) if (existsSync(join(app.dir, f))) copyFileSync(join(app.dir, f), join(dir, f))
     if (existsSync(keptFile)) copyFileSync(keptFile, join(dir, 'kept.json'))
     writeFileSync(join(dir, 'after-drain.txt'), app.screen())
     const check = task.check(ev)
