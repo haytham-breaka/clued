@@ -222,8 +222,15 @@ export function jobName(j: Job, max = 60): string {
 /** Recurring (⏰) or once (⏲). */
 export const jobMark = (j: Job) => (j.recurring ? '⏰' : '⏲')
 
-/** The jobs a panel shows: the live ones, and finished ones for a while. */
-export const shownJobs = (jobs: Jobs, now: number) => jobs.list.filter(j => isActive(j) || now - (j.endedAt ?? now) < JOB_KEEP_MS)
+/**
+ * The jobs a panel shows: the live ones first, in the order they were made, then the finished ones
+ * (done, deleted, expired, failed) for a while, the most recently ended first.
+ */
+export const shownJobs = (jobs: Jobs, now: number) => {
+  const live = jobs.list.filter(isActive)
+  const ended = jobs.list.filter(j => !isActive(j) && now - (j.endedAt ?? now) < JOB_KEEP_MS)
+  return [...live, ...ended.sort((a, b) => (b.endedAt ?? now) - (a.endedAt ?? now))]
+}
 
 // ---- From the tool calls ------------------------------------------------------------------
 

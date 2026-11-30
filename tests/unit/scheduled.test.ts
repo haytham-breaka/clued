@@ -113,6 +113,18 @@ describe('a row in words', () => {
     jobs.list.push(job({}), job({ id: 'old', state: 'deleted', endedAt: now - JOB_KEEP_MS - 1 }), job({ id: 'new', state: 'deleted', endedAt: now - 1000 }))
     assert.deepEqual(shownJobs(jobs, now).map(j => j.id), ['j1', 'new'])
   })
+  test('finished jobs always go below the live ones, the most recently ended first', () => {
+    const jobs = newJobs()
+    jobs.list.push(
+      job({ id: 'expired', state: 'expired', endedAt: now - 5000 }),
+      job({ id: 'live1' }),
+      job({ id: 'failed', state: 'failed', endedAt: now - 1000 }),
+      job({ id: 'maybe', state: 'unknown' }),
+      job({ id: 'done', state: 'done', endedAt: now - 3000 }),
+      job({ id: 'setup', state: 'setting up' }),
+    )
+    assert.deepEqual(shownJobs(jobs, now).map(j => j.id), ['live1', 'maybe', 'setup', 'failed', 'done', 'expired'])
+  })
 })
 
 describe('jobs from the calls, in the shapes Claude Code streams', () => {

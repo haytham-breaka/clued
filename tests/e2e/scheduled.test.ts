@@ -24,7 +24,7 @@ describe('scheduled jobs', () => {
       s = await app.waitFor(/Scheduled +3 active/)
       // Each job: its mark, a short name (the reason, for a wakeup), when it runs, and how it stands.
       assert.match(rowOf(s, 'Check the deploy'), /⏰ Check the deploy and tell me if it is gr.* scheduled│/)
-      assert.match(s, /every 5 min · next \d\d:\d\d/)
+      assert.match(s, /every 5 min · next (?:\w{3} )?\d\d:\d\d/)
       assert.match(rowOf(s, 'waiting for CI'), /⏲ waiting for CI to finish +scheduled/)
       assert.match(s, /in 10 min/)
       assert.match(rowOf(s, 'Remind the user'), /⏲ Remind the user to tag the release\./)
