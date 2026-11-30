@@ -460,3 +460,35 @@ describe('a cut row shown whole grows in place', () => {
   })
 
 })
+
+describe("an agent Claude Code's exit stopped", () => {
+  const stopped = (cut: 'exit' | 'reload'): Agent => ({
+    id: 'a', taskId: 'lj-9', name: 'Long job', type: 'general-purpose', isBackground: true, for: [], startedAt: Date.now() - 60_000, endedAt: Date.now() - 20_000,
+    state: 'stopped', cut, steps: 3, last: '', prompt: '', log: [], tasks: [], person: 'Maya',
+  })
+
+  test('▶ continue stays whole at the default widths: the words before it shorten first (#108), and it works', () => {
+    for (const width of [PANEL_WIDE, PANEL_NARROW, 60])
+      for (const cut of ['exit', 'reload'] as const) {
+        const asked: string[] = []
+        const p = ctx([], { agents: [stopped(cut)], continueAgent: id => asked.push(id) })
+        const line = panelLines(p, width).lines.find(l => l.some(s => s.text === '▶ continue'))
+        assert.ok(line, `${cut} at ${width}: ${text(p, width).join('\n')}`)
+        const t = line.map(s => s.text).join('')
+        assert.ok(t.trimEnd().endsWith('▶ continue'), t)
+        // Wide enough: the whole of it; else only what stopped it, with no … left.
+        const cause = cut === 'exit' ? 'Claude Code exited' : 'the app reloaded'
+        if (width >= 60) assert.match(t, new RegExp(`stopped when ${cause} +▶ continue`))
+        else if (width === PANEL_WIDE) assert.match(t, new RegExp(`^ +${cause} +▶ continue`))
+        line.find(s => s.text === '▶ continue')!.action!()
+        assert.deepEqual(asked, ['a'])
+      }
+  })
+
+  test('one that cannot be continued (no id) says what stopped it, whole, with no button', () => {
+    const p = ctx([], { agents: [{ ...stopped('exit'), taskId: undefined }], continueAgent: noop })
+    assert.ok(text(p, PANEL_WIDE).some(l => /^ +Claude Code exited +$/.test(l)), text(p, PANEL_WIDE).join('\n'))
+    assert.ok(text(p, 60).some(l => /stopped when Claude Code exited +$/.test(l)))
+    assert.ok(!text(p, PANEL_WIDE).some(l => l.includes('▶ continue')))
+  })
+})

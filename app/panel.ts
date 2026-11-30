@@ -11,7 +11,7 @@ import type { SysEntry } from './system-jobs.ts'
 import { canRerun, shellName, shellState } from './shells.ts'
 import type { Shell } from './shells.ts'
 import type { Saved, Step, Turn, Work } from './session.ts'
-import { canContinue, currentTask, cutLabel, pulseOf, workingFor } from './tasks.ts'
+import { canContinue, currentTask, cutCause, cutLabel, pulseOf, workingFor } from './tasks.ts'
 import type { AgentTask, Pulse } from './tasks.ts'
 import { C, cells, charCells, clip } from './text.ts'
 import type { Line, Span } from './text.ts'
@@ -242,6 +242,8 @@ export type PanelCtx = {
 
 /** The button on a stopped or failed background command's row. */
 const RERUN = '↻ run again'
+/** The button on the row of an agent Claude Code's exit stopped. */
+const CONTINUE = '▶ continue'
 
 /** Your recent messages show at most this many rows; each section scrolls inside its own box. */
 export const RECENT_ROWS = 20
@@ -616,13 +618,15 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
         rows.push(row(iw, [{ text: '   ' }, { text: slide(`↳ task ${n + 1} of ${tasks}: ${a.tasks[n]!.title}`, p.hscroll), style: { fg: C.gray, dim: a.state !== 'running' }, action: open }]))
         about(rows, [], last, false, open)
       } else about(rows, a.for, last, a.state !== 'running', open)
-      // Stopped by Claude Code's exit (a /reload): say so, and offer to go on.
-      if (a.state === 'stopped' && a.cut)
-        rows.push(row(iw, [
-          { text: '   ' },
-          { text: cutLabel(a), style: { fg: C.gray }, action: open },
-          ...(canContinue(a) && p.continueAgent ? [{ text: '  ▶ continue', style: { fg: C.cyan, bold: true }, action: () => p.continueAgent!(a.id) }] : []),
-        ]))
+      // Stopped by Claude Code's exit (a /reload): say so, and offer to go on. ▶ continue is on the
+      // right, so it stays whole when the row is cut; where the words don't fit beside it, only what
+      // stopped it (the ■ above says stopped), and a row cut even so shows whole under the pointer.
+      if (a.state === 'stopped' && a.cut) {
+        const go = canContinue(a) && p.continueAgent ? [{ text: CONTINUE, style: { fg: C.cyan, bold: true }, action: () => p.continueAgent!(a.id) }] : []
+        const room = iw - 3 - (go.length ? cells(CONTINUE) + 1 : 0)
+        const label = cells(cutLabel(a)) <= room ? cutLabel(a) : cutCause(a)
+        rows.push(row(iw, [{ text: '   ' }, { text: label, style: { fg: C.gray }, action: open }], go))
+      }
     }
     const stopped = shownAgents.filter(a => a.state === 'stopped' && a.cut).length
     sections.push({

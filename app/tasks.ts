@@ -134,7 +134,9 @@ export function sendTask(a: Agent, input: Record<string, unknown>, at: number, f
 }
 
 /** What stopped an agent mid-run: the Claude Code it ran in exited, by /reload or otherwise. */
-export const cutLabel = (a: Agent) => (a.cut === 'reload' ? 'stopped when the app reloaded' : 'stopped when Claude Code exited')
+export const cutCause = (a: Agent) => (a.cut === 'reload' ? 'the app reloaded' : 'Claude Code exited')
+/** The same, said whole. */
+export const cutLabel = (a: Agent) => `stopped when ${cutCause(a)}`
 
 /** Only a background agent with an id can be continued: Claude sends it a message (SendMessage). */
 export const canContinue = (a: Agent) => a.state === 'stopped' && !!a.cut && a.isBackground && !!a.taskId

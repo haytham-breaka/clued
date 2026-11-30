@@ -161,16 +161,14 @@ describe('continuing a stopped agent', () => {
       assert.ok(!s.includes('▶ continue'))
     }))
 
-  test('at the panel\'s default width the stopped row is cut before ▶ continue: pointing at it grows it in place, and its ▶ continue works', () =>
+  test('at the panel\'s default width the stopped row keeps ▶ continue in sight (what stopped it shortens first), and it works', () =>
     withApp({ unfocused: true, width: 150, height: 44 }, async app => {
       await app.send('background agent')
       await app.waitFor(/Agents +1 working/)
       killClaude(app)
-      let s = await app.waitFor(/Agents +1 stopped/)
-      assert.match(s, /stopped when Claude Code exit…│/)
-      assert.ok(!app.find('▶ continue'))
-      await app.hover('stopped when', { area: 'panel' })
-      s = await app.waitFor(/exited +▶ continue/)
+      const s = await app.waitFor(/Agents +1 stopped/)
+      // No pointer on it: the button shows, whole, beside what stopped the agent (its ■ says stopped).
+      assert.match(s, /^ +Claude Code exited +▶ continue│/m)
       await app.click('▶ continue', { area: 'panel' })
       await app.waitFor('Resumed bg-42.')
       assert.match(app.sent().at(-1)!.text, /^Continue \w+'s work \(agent bg-42\)/)

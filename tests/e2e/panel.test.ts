@@ -318,7 +318,7 @@ describe('panel', () => {
 
   test('an agent a /reload stopped says so, and ▶ continue asks Claude to resume it', () => {
     return withApp({ setup: stoppedAgent, args: ['--resume', 'cut-1'], ready: 'Started the long job.', height: 44, width: 150 }, async app => {
-      let s = await app.waitFor('stopped when the app reloaded  ▶ continue')
+      let s = await app.waitFor(/stopped when the app reloaded +▶ continue│/)
       assert.match(s, /Agents +1 stopped/)
       assert.match(rowOf(s, 'Long job'), /■ \w+ \(implementer\).*stopped .* ago/)
       // Its view says it too.
@@ -338,7 +338,7 @@ describe('panel', () => {
 
   test('▶ continue twice asks Claude once, and leaves the reply you are writing in the box', () =>
     withApp({ setup: stoppedAgent, args: ['--resume', 'cut-1'], ready: 'Started the long job.', height: 44, width: 150 }, async app => {
-      await app.waitFor('stopped when the app reloaded  ▶ continue')
+      await app.waitFor(/stopped when the app reloaded +▶ continue│/)
       // Claude busy, so the continue is not taken in at once.
       await app.send('hold on please')
       await app.waitFor('Starting the slow work.')
