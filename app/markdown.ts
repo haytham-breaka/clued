@@ -90,17 +90,27 @@ function table(rows: string[], width: number): Line[] {
   const total = () => widths.reduce((a, b) => a + b, 0) + (n - 1) * 3
   while (total() > width && Math.max(...widths) > 6) widths[widths.indexOf(Math.max(...widths))]!--
   const out: Line[] = []
-  body.forEach((r, ri) => {
-    const line: Line = []
-    r.forEach((c, i) => {
-      if (i > 0) line.push({ text: ' │ ', style: { fg: C.faint } })
-      // A cell in display order: one in a right-to-left language on the right of its column.
-      const spans = bidiLine(clipLine(inline(c, ri === 0 ? { bold: true } : {}), widths[i]!))
-      const room = pad(widths[i]! - lineCells(spans))
-      line.push(...(isRtl(spans) ? [room, ...spans] : [...spans, room]))
-    })
-    out.push(line)
-    if (ri === 0) out.push([{ text: widths.map(w => '─'.repeat(w)).join('─┼─'), style: { fg: C.faint } }])
+  const rule = (): Line => [{ text: widths.map(w => '─'.repeat(w)).join('─┼─'), style: { fg: C.faint } }]
+  // A cell too long for its column wraps onto more lines of its row; nothing is cut off.
+  // wrap() gives each line in display order.
+  const grid = body.map((r, ri) => Array.from({ length: n }, (_, i) => wrap(inline(r[i] ?? '', ri === 0 ? { bold: true } : {}), widths[i]!)))
+  // When a row takes more than one line, a faint rule between rows shows where each ends.
+  const tall = grid.slice(1).some(r => r.some(c => c.length > 1))
+  grid.forEach((wrapped, ri) => {
+    if (ri > 1 && tall) out.push(rule())
+    const height = Math.max(...wrapped.map(c => c.length))
+    for (let k = 0; k < height; k++) {
+      const line: Line = []
+      wrapped.forEach((cell, i) => {
+        if (i > 0) line.push({ text: ' │ ', style: { fg: C.faint } })
+        // One in a right-to-left language on the right of its column.
+        const spans = clipLine(cell[k] ?? [], widths[i]!)
+        const room = pad(widths[i]! - lineCells(spans))
+        line.push(...(isRtl(cell[0] ?? []) ? [room, ...spans] : [...spans, room]))
+      })
+      out.push(line)
+    }
+    if (ri === 0) out.push(rule())
   })
   return out
 }

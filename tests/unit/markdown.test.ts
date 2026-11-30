@@ -2,7 +2,7 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { inline, isCopyable, markdown } from '../../app/markdown.ts'
 import type { Line } from '../../app/text.ts'
-import { lineCells } from '../../app/text.ts'
+import { cells, lineCells } from '../../app/text.ts'
 
 const plain = (l: Line) => l.map(s => s.text).join('')
 const text = (src: string, width = 40) => markdown(src, width).map(plain)
@@ -94,6 +94,25 @@ describe('markdown', () => {
     const l = text('| name | value |\n|---|:---:|\n| a | 1 |\n| bb | 22 |')
     assert.deepEqual(l, ['name │ value', '─────┼──────', 'a    │ 1    ', 'bb   │ 22   '])
     for (const line of markdown('| ' + 'x'.repeat(40) + ' | ' + 'y'.repeat(40) + ' |', 30)) assert.ok(lineCells(line) <= 30)
+  })
+  test('a long cell wraps onto more lines of its row: nothing is cut off', () => {
+    const md = '| Outcome | Who releases the lock |\n|---|---|\n| The plan got an offer | The offer, when the captain answers or it times out. |\n| The plan got no offer (no captain near) | An OfferCreationFailedEvent. A listener clears the lock. |'
+    const l = markdown(md, 50).map(plain)
+    for (const line of l) assert.ok(cells(line) <= 50, line)
+    assert.ok(!l.some(line => line.includes('…')), l.join('\n'))
+    // Each column, read down, has every character of its cells, in order (a word longer than the
+    // column is broken inside it).
+    const col = (i: number) => l.filter(line => line.includes('│')).map(line => line.split('│')[i]!).join('').replace(/\s+/g, '')
+    const bare = (t: string) => t.replace(/\s+/g, '')
+    assert.ok(col(0).includes(bare('The plan got no offer (no captain near)')), col(0))
+    assert.ok(col(1).includes(bare('The offer, when the captain answers or it times out.')), col(1))
+    assert.ok(col(1).includes(bare('An OfferCreationFailedEvent. A listener clears the lock.')), col(1))
+    // The column rule still lines up under the header.
+    assert.equal(l[0]!.indexOf('│'), l[1]!.indexOf('┼'))
+    for (const line of l.slice(2).filter(line => !line.includes('┼'))) assert.equal(line.indexOf('│'), l[1]!.indexOf('┼'))
+    // Rows that take more than one line are kept apart by a rule; a table of one-line rows has none.
+    assert.equal(l.filter(line => line.includes('┼')).length, 2)
+    assert.equal(markdown('| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |', 50).map(plain).filter(line => line.includes('┼')).length, 1)
   })
   test('a quote has a bar and copies the quoted text', () => {
     const copied: string[] = []
