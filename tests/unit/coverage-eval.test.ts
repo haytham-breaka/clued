@@ -72,6 +72,8 @@ describe('eval/coverage-core.ts', () => {
     assert.equal(tagReact('Done.\n<clued>{"topics":[{"id":"T1","status":"done"}],"react":"✅"}</clued>'), '✅')
     assert.equal(tagReact('Done.\n<clued>{"topics":[]}</clued>'), undefined)
     assert.equal(tagReact('<clued>{broken</clued>'), undefined)
+    // On a topic, as the app reads it too (Claude often writes it there).
+    assert.equal(tagReact('<clued>{"topics":[{"id":"T3","status":"done","react":"👍"}]}</clued>'), '👍')
     const r = run({ sent: [{ id: 'm1', t: 0, kind: 'text', shown: 'a', midTurn: false }, { id: 'm2', t: 100, kind: 'text', shown: 'b', midTurn: false }], texts: [{ t: 10, text: 'one', sub: false }, { t: 20, text: 'agent', sub: true }, { t: 120, text: 'two', sub: false }] })
     assert.equal(answerTo(r, 'm1'), 'one')
     assert.equal(answerTo(r, 'm2'), 'two')

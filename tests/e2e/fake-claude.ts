@@ -791,6 +791,18 @@ async function scenario(m: Msg) {
     process.exit(3)
   }
   if (t.includes('react to this')) return finish(m, 'Done, nothing more to say.', 'done', { react: '✅' })
+  // Claude's reaction on a topic, not at the tag's top level (as Claude often writes it): "react on topic"
+  // is a reaction-only reply (no words) on this message's topic; "react on T<n> too" answers this message
+  // and reacts 👍 on topic T<n> (an earlier message).
+  if (t.includes('react on topic')) {
+    say(`<clued>${JSON.stringify({ topics: [{ id: m.topic, title: `Topic ${m.topic}`, status: 'done', react: '✅' }] })}</clued>`)
+    return result()
+  }
+  const on = t.match(/react on (t\d+) too/)
+  if (on) {
+    say(`Noted, and done.\n<clued>${JSON.stringify({ topics: [{ id: on[1]!.toUpperCase(), status: 'done', react: '👍' }, { id: m.topic, title: `Topic ${m.topic}`, status: 'done' }] })}</clued>`)
+    return result()
+  }
   if (t.includes('early reply')) {
     say(`<<reply ${m.topic}>>\nHere is an early answer.\n${tag([{ id: m.topic, status: 'claude' }])}`)
     tool('early-1', 'Bash', { command: 'sleep 1', description: 'Wait a bit' })

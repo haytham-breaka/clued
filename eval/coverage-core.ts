@@ -9,7 +9,7 @@
 
 import { compareStrata } from './run.ts'
 import { decodePng, imageSize } from '../app/png.ts'
-import { stripTag, reactionPrompt, reactionSignal } from './frozen/model.ts'
+import { stripTag, reactionPrompt, reactionSignal, tagReactions } from './frozen/model.ts'
 import { stripMarks } from './frozen/inbox.ts'
 import type { Board } from '../types/index.d.ts'
 
@@ -206,15 +206,9 @@ export function answerTo(run: CovRun, id: string): string {
   return run.texts.filter(x => !x.sub && x.t >= from && x.t < to).map(x => x.text).join('\n\n')
 }
 
-/** The tag's "react" in an answer, if any. */
+/** Claude's first reaction in a text's tags, read as the app reads it: at the top level, or on a topic (tagReactions). */
 export function tagReact(text: string): string | undefined {
-  for (const m of text.matchAll(/<(?:clued|threadline)>\s*(\{[\s\S]*?\})\s*<\/(?:clued|threadline)>/g)) {
-    try {
-      const r = JSON.parse(m[1]!).react
-      if (typeof r === 'string' && r) return r
-    } catch {}
-  }
-  return undefined
+  return tagReactions(text)[0]?.emoji
 }
 
 export function score(sc: CovScenario, run: CovRun): RunScore {

@@ -558,6 +558,38 @@ export const statusMark: Record<TopicStatus, string> = { claude: '⏳', me: '✋
 
 export const describeThread = (t: Thread) => `#${t.id} ${t.name}`
 
+// ---- Claude's own reactions ------------------------------------------------------
+
+/** The reactions Claude may leave on your message (the guide's list). */
+export const CLAUDE_REACTIONS = ['👀', '👍', '✅', '🎉']
+
+/**
+ * Claude's reactions in a text's tags, in order. The guide asks for "react" at the top level of the tag,
+ * for the user's latest message; Claude often writes it on a topic instead
+ * ({"topics":[{"id":"T2",…,"react":"👍"}]}), and then it is for that topic's message (`topicId`).
+ * Only the reactions in CLAUDE_REACTIONS count.
+ */
+export function tagReactions(text: string): { emoji: string; topicId?: string }[] {
+  const out: { emoji: string; topicId?: string }[] = []
+  const ok = (r: unknown): r is string => typeof r === 'string' && CLAUDE_REACTIONS.includes(r)
+  for (const m of text.matchAll(TAGS)) {
+    let data: { react?: unknown; topics?: unknown }
+    try {
+      data = JSON.parse(m[1]!)
+    } catch {
+      continue
+    }
+    if (!data || typeof data !== 'object') continue
+    if (ok(data.react)) out.push({ emoji: data.react })
+    if (!Array.isArray(data.topics)) continue
+    for (const t of data.topics) {
+      const o = (t && typeof t === 'object' ? t : {}) as Record<string, unknown>
+      if (ok(o.react)) out.push(typeof o.id === 'string' ? { emoji: o.react, topicId: o.id } : { emoji: o.react })
+    }
+  }
+  return out
+}
+
 // ---- Reactions the user leaves on Claude's messages ----------------------------
 
 /** What a reaction asks of Claude: a turn now (go, stop, explain), or nothing (fyi). */

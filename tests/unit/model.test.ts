@@ -1,6 +1,7 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  tagReactions,
   CHAIN_BUDGET,
   CHAIN_TAIL,
   chainNote,
@@ -425,5 +426,24 @@ describe('reactions', () => {
     assert.equal(proposalOf(`${'Long context sentence number one. '.repeat(4)}\n\nShould I?`), 'Long context sentence number one. Long context sentence number one. Long context sentence number one. Long context sentence number one. Should I?')
     // A question earlier than the last two paragraphs is not the proposal.
     assert.equal(proposalOf('Is it on?\n\nIt is.\n\nAll done now.'), 'It is. All done now.')
+  })
+})
+
+describe("tagReactions: Claude's own reactions in its tags", () => {
+  test('at the top level: for the latest message', () => {
+    assert.deepEqual(tagReactions('Done.\n<clued>{"react":"✅","topics":[{"id":"T1","status":"done"}]}</clued>'), [{ emoji: '✅' }])
+  })
+  test('on a topic (as Claude often writes it): for that topic', () => {
+    assert.deepEqual(tagReactions('<clued>{"topics":[{"id":"T4","title":"Wrap-up thanks","status":"done","react":"👍"},{"id":"T2","status":"done"}]}</clued>'), [{ emoji: '👍', topicId: 'T4' }])
+  })
+  test('both, and in every tag of a text with several parts, in order', () => {
+    const text = '<<reply T1>>\nA.\n<clued>{"topics":[{"id":"T1","status":"done","react":"✅"}]}</clued>\n<<reply T2>>\nB.\n<clued>{"react":"👍","topics":[{"id":"T2","status":"done","react":"🎉"}]}</clued>'
+    assert.deepEqual(tagReactions(text), [{ emoji: '✅', topicId: 'T1' }, { emoji: '👍' }, { emoji: '🎉', topicId: 'T2' }])
+  })
+  test('only the reactions the guide lists; a topic with no id is for the latest message; a broken tag is skipped', () => {
+    assert.deepEqual(tagReactions('<clued>{"react":"❤️","topics":[{"id":"T1","react":"🔥"}]}</clued>'), [])
+    assert.deepEqual(tagReactions('<clued>{"topics":[{"react":"👀"}]}</clued>'), [{ emoji: '👀' }])
+    assert.deepEqual(tagReactions('<clued>{"react":"✅",</clued> and <threadline>{"react":"👍"}</threadline>'), [{ emoji: '👍' }])
+    assert.deepEqual(tagReactions('<clued>null</clued><clued>{"topics":"T1"}</clued>No tag.'), [])
   })
 })

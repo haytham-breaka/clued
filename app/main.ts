@@ -31,6 +31,7 @@ import {
   settleTurn,
   stripTag,
   tagIds,
+  tagReactions,
   YES,
 } from '../hooks/model.ts'
 import { writeAtomic } from './atomic.ts'
@@ -2165,17 +2166,17 @@ function finishTurn(resultText: string, isError: boolean, durationMs: number) {
     }
     if (old.length) markRead(old)
   }
-  // Claude's reaction and links, from its tags (a text with several parts has one each).
-  for (const m of raw.matchAll(/<(?:clued|threadline)>\s*(\{[\s\S]*?\})\s*<\/(?:clued|threadline)>/g)) {
-    try {
-      const react = (JSON.parse(m[1]!) as { react?: unknown }).react
-      const mine = S.turns.findLast(x => !x.reaction && !x.followUp)
-      if (typeof react === 'string' && ['👀', '👍', '✅', '🎉'].includes(react) && mine && !S.kept.reactions[mine.key]?.some(r => r.by === 'claude')) {
-        S.kept.reactions[mine.key] = [...(S.kept.reactions[mine.key] ?? []), { emoji: react, by: 'claude' }]
-      }
-    } catch {}
-    autoLink(m[1]!)
+  // Claude's reactions, from its tags: on your latest message, or on a topic's message when Claude put
+  // "react" on that topic (tagReactions). One each: the first. A message Claude reacted to has its reply
+  // (askForLost never asks for it again).
+  for (const r of tagReactions(raw)) {
+    const mine = S.turns.findLast(x => !x.reaction && !x.followUp)
+    const topic = r.topicId ? S.kept.board.topics.find(t => t.id === r.topicId) : undefined
+    const target = (r.topicId && S.turns.findLast(x => !x.reaction && !x.followUp && (x.topicId === r.topicId || !!topic?.messageKeys.includes(x.key)))) || mine
+    if (target && !S.kept.reactions[target.key]?.some(x => x.by === 'claude')) S.kept.reactions[target.key] = [...(S.kept.reactions[target.key] ?? []), { emoji: r.emoji, by: 'claude' }]
   }
+  // Its links, from its tags (a text with several parts has one each).
+  for (const m of raw.matchAll(/<(?:clued|threadline)>\s*(\{[\s\S]*?\})\s*<\/(?:clued|threadline)>/g)) autoLink(m[1]!)
   keep()
   askForLost()
 }

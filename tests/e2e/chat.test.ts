@@ -2,7 +2,12 @@
 
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { keyOf } from '../../hooks/model.ts'
 import { chatRowsWith, rowOf, withApp } from './harness.ts'
+import type { App } from './harness.ts'
+
+/** What the app keeps for the fake's session (s1): its board, reactions and links. */
+const kept = (app: App) => app.read('home/.clued/sessions/s1.json') || '{}'
 
 describe('chat', () => {
   test('sends a message and shows the reply, quoting it', () =>
@@ -329,6 +334,31 @@ describe('chat', () => {
       await app.send('react to this')
       const s = await app.waitFor('✅ Claude')
       assert.match(rowOf(s, '✅ Claude'), /✅ Claude {2}↪? ?[●↪] answered/)
+    }))
+
+  // Claude often writes "react" on a topic rather than at the tag's top level (the coverage eval, 2026-11-30:
+  // 16 of 37 Sonnet reactions). It is read there too, and a reply that is only a reaction is a reply.
+  test('a reaction-only reply with "react" on its topic shows, and is never asked for again', () =>
+    withApp({ unfocused: true }, async app => {
+      await app.send('please react on topic')
+      const s = await app.waitFor('✅ Claude')
+      assert.match(rowOf(s, '✅ Claude'), /✅ Claude/)
+      await new Promise(r => setTimeout(r, 800))
+      assert.ok(!app.sent().some(x => x.text.includes('never reached the app')), 'no asking again')
+      assert.ok(!app.screen().includes('asked Claude again'))
+      assert.ok(!app.screen().includes('reply lost'))
+    }))
+
+  test('"react" on an earlier topic goes on that topic\'s message, not the latest', () =>
+    withApp({}, async app => {
+      await app.send('first thing')
+      await app.waitFor('Echo: first thing')
+      await app.send('second, react on T1 too')
+      await app.waitFor('Noted, and done.')
+      await app.waitFor(() => /"by":"claude"/.test(kept(app)))
+      const reactions = JSON.parse(kept(app)).reactions as Record<string, { emoji: string; by: string }[]>
+      assert.deepEqual(reactions[keyOf('first thing')], [{ emoji: '👍', by: 'claude' }])
+      assert.equal(reactions[keyOf('second, react on T1 too')], undefined)
     }))
 
   test('a message sent as Claude writes its last words gets a turn of its own: its answer counts, no asking again', () =>
