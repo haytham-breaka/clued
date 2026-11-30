@@ -147,7 +147,8 @@ describe('notifications fire exactly when Claude starts waiting on you', () => {
       // A finished reply waits on nobody.
       await app.send('notify-case done All set.')
       await app.waitIdle('All set.')
-      // The app's first 5 seconds are over (questions there before that are only noted).
+      // Past the app's first 5 seconds (it once noted only what came in them): the old question still
+      // never notifies, since it came from the session file.
       await sleep(Math.max(0, 5300 - (Date.now() - started)))
       await stays('nothing for the resumed question or the finished reply', () => count(app), 0)
       // Dismiss the old question: it no longer waits.
@@ -229,12 +230,54 @@ describe('notifications fire exactly when Claude starts waiting on you', () => {
 })
 
 describe('notifications in the app\'s first seconds', () => {
-  // docs/usage.md: "Each time Claude starts waiting on you ... you get a notification". The first 5 s
-  // are there for questions a resumed session already had; a question that is new in them is new.
-  test('a new question in the first 5 seconds notifies too (only the ones already there at start are noted)', { todo: 'notifyNewQuestions() skips every question in the first 5 s and marks it seen, so a new one then never notifies' }, () =>
+  // docs/usage.md: "Each time Claude starts waiting on you ... you get a notification". Only what came
+  // from the session file is only noted (see the test above); a question that comes live is new, however
+  // soon after the start. The app once skipped every question in its first 5 s, for good.
+  test('a new question in the first 5 seconds notifies, once', () =>
     withApp({ unfocused: true, env: { TERM_PROGRAM: 'WezTerm' } }, async app => {
       await app.send('notify-case ask Quick: which port?')
       await app.waitIdle('Quick: which port?')
       await waitCount('a new question in the first seconds', () => osc9(app).length, 1, app, 7000)
+      assert.equal(osc9(app)[0], 'Claude asks you · work: Quick: which port?')
+      await stays('still once', () => osc9(app).length, 1)
+    }))
+
+  // A big session opens on its last part; "↑ load earlier" brings in older replies. A question in
+  // them was there before: it is only noted, even long after the start.
+  test('a question that ↑ load earlier brings in is only noted', () =>
+    withApp({
+      unfocused: true,
+      env: { TERM_PROGRAM: 'WezTerm', CLUED_HISTORY_MB: '0.002' },
+      setup: ({ home, work }) => {
+        const at = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
+        const filler = 'x'.repeat(400)
+        writeSession(home, work, 'old-ask', [
+          { type: 'user', timestamp: at(30), message: { content: [{ type: 'text', text: 'set up the cache' }, { type: 'text', text: '[clued] This message is topic T1.' }] } },
+          { type: 'assistant', timestamp: at(29), message: { content: [{ type: 'text', text: 'Should the cache be per user or global?\n<clued>{"topics":[{"id":"T1","status":"me"}]}</clued>' }] } },
+          ...Array.from({ length: 8 }, (_, i) => [
+            { type: 'user', timestamp: at(20 - i), message: { content: [{ type: 'text', text: `note ${i} ${filler}` }] } },
+            { type: 'assistant', timestamp: at(20 - i), message: { content: [{ type: 'text', text: `Noted ${i}. ${filler}` }] } },
+          ]).flat(),
+        ])
+        mkdirSync(join(home, '.clued', 'sessions'), { recursive: true })
+        writeFileSync(join(home, '.clued', 'sessions', 'old-ask.json'), JSON.stringify({
+          board: { topics: [{ id: 'T1', title: 'Cache', threadId: 0, status: 'me', messageKeys: [keyOf('set up the cache')], updatedAt: Date.now() - 1_800_000 }], threads: [], answers: [], nextTopic: 2, turnTopics: [], replies: {} },
+          reactions: {}, links: {}, readInit: true, readIds: 2,
+        }))
+      },
+      args: ['--resume', 'old-ask'],
+      ready: 'Noted 7.',
+    }, async app => {
+      const started = Date.now()
+      await app.waitFor(() => app.title() === 'clued · work')
+      // Past the first 5 seconds, when the app once took every question as new.
+      await sleep(Math.max(0, 5300 - (Date.now() - started)))
+      for (let i = 0; i < 10 && !app.screen().includes('per user or global?'); i++) {
+        await app.scrollTo('↑ load earlier', 40)
+        await app.click('↑ load earlier')
+        await app.settle(150)
+      }
+      await app.waitFor(() => app.title() === '✋ 1 · clued · work')
+      await stays('nothing for a question loaded from the session file', () => osc9(app).length, 0)
     }))
 })

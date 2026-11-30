@@ -329,10 +329,18 @@ function notifyWait(key: string, title: string, body: string) {
   if (waits.isNew(key) && shouldNotify(notifyMode, S.isFocused, lastInputAt, Date.now(), activeMs)) notify(title, body)
 }
 
-/** Questions that just joined Waiting on you notify (the ones there in the first seconds are only noted). */
+/**
+ * Replies read from the session file (a resume, a /reload, ↑ load earlier) were there before: a question
+ * in them is only noted, never notified. Only what comes live is new, however soon after the start.
+ */
+function noteOld(turns: Turn[]) {
+  for (const t of turns) (t.parts ?? []).forEach((_, i) => waits.isNew(`reply:${partId(t, i)}`))
+}
+
+/** Questions that just joined Waiting on you notify (the ones a session already had are only noted: noteOld). */
 function notifyNewQuestions() {
   const fresh = S.box.waiting.filter(w => waits.isNew(`reply:${w.id}`))
-  if (!fresh.length || Date.now() - appStart < 5000 || !shouldNotify(notifyMode, S.isFocused, lastInputAt, Date.now(), activeMs)) return
+  if (!fresh.length || !shouldNotify(notifyMode, S.isFocused, lastInputAt, Date.now(), activeMs)) return
   notify(fresh.length > 1 ? `Claude asks you ${fresh.length} things · ${folder()}` : `Claude asks you · ${folder()}`, preview(fresh.at(-1)!.question, 200))
 }
 
@@ -1615,6 +1623,7 @@ function start(resume?: string) {
     keep()
     restoreEarly(S.turns)
     assignParts(S.turns, S.kept.board)
+    noteOld(S.turns)
     // The jobs the session file shows (the Claude Code that ran them has stopped).
     S.jobs = jobsFromTurns(S.turns, Date.now())
     S.shells = shellsFromTurns(S.turns)
@@ -1673,6 +1682,7 @@ function loadEarlier() {
     restoreEarly(h.turns)
     S.turns = [...h.turns, ...S.turns]
     assignParts(S.turns, S.kept.board)
+    noteOld(h.turns)
     const prints = partPrints(S.turns)
     const old = h.turns.flatMap(t => (t.parts ?? []).map((_, i) => partId(t, i)))
     S.read = new Set([...old, ...S.read])
