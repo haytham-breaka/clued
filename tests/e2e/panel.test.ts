@@ -336,8 +336,10 @@ describe('panel', () => {
     })
   })
 
+  // Unfocused: "Started the long job." counts as read a few seconds in, and Unread losing its row then
+  // moves ▶ continue up a row, between finding it and the second click.
   test('▶ continue twice asks Claude once, and leaves the reply you are writing in the box', () =>
-    withApp({ setup: stoppedAgent, args: ['--resume', 'cut-1'], ready: 'Started the long job.', height: 44, width: 150 }, async app => {
+    withApp({ setup: stoppedAgent, args: ['--resume', 'cut-1'], ready: 'Started the long job.', height: 44, width: 150, unfocused: true }, async app => {
       await app.waitFor(/stopped when the app reloaded +▶ continue│/)
       // Claude busy, so the continue is not taken in at once.
       await app.send('hold on please')
@@ -553,7 +555,8 @@ describe('panel', () => {
   test("a message's chain: its status mark opens the request, where it stands, with a way to ask", () =>
     withApp({ unfocused: true }, async app => {
       await app.send('fix the login')
-      await app.waitFor('Echo: fix the login')
+      // Its ✓ comes as the turn ends, a while after the reply's words can show.
+      await app.waitIdle('Echo: fix the login')
       await app.click('✓ fix the login', { area: 'panel' })
       let s = await app.waitFor('▣ Request T1')
       assert.match(s, /← back {2}▣ Request T\d+ {2}✓ done {2}“fix the login”/)

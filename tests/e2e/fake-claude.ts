@@ -902,11 +902,19 @@ async function scenario(m: Msg) {
   return finish(m, `Echo: ${m.text}`)
 }
 
+/**
+ * "echo late": its echo, and so its answer, waits until the app has written the next message, which
+ * runs as a turn of its own after it: as when the app reads Claude Code's output late, on a busy
+ * machine, and sends the next message before it has read the first one's echo.
+ */
+let lateEcho: (() => void) | undefined
+
 async function run() {
   if (busy) return
   busy = true
   while (queue.length) {
     const m = queue.shift()!
+    if (m.text.includes('echo late')) await new Promise<void>(r => (lateEcho = r))
     echo(m)
     await scenario(m)
     if (!m.text.toLowerCase().includes('please split')) previous = m.topic
@@ -1026,6 +1034,12 @@ createInterface({ input: process.stdin }).on('line', line => {
     result()
     previous = m.topic
     return
+  }
+  if (lateEcho) {
+    queue.push(m)
+    const go = lateEcho
+    lateEcho = undefined
+    return go()
   }
   if (busy && !late) {
     joined.push(m)

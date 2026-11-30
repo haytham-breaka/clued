@@ -56,8 +56,7 @@ describe('the usability scenario', () => {
       app.keys('Escape')
       s = await app.waitFor(x => viewOf(x) === 'chat')
       // The diff's headers count each file's lines: cache.ts changes the most.
-      await app.scrollTo('src/cache.ts')
-      s = app.screen()
+      s = await app.scrollTo('src/cache.ts')
       assert.match(rowOf(s, 'src/cache.ts'), /\+19 −9/)
       // The message that waited in queue goes once the long turn ends.
       app.release('logger')
@@ -80,8 +79,8 @@ describe('the usability scenario', () => {
       let s = await app.waitFor('Answer Claude: “Before I start')
       assert.match(rowOf(s, 'Answer Claude:'), /│ Answer Claude: “Before I start: should the cache be per…”/)
       // The question's line: ↩ answer between the wait and ✕ dismiss.
-      await app.scrollTo('✋ waiting for your answer')
-      assert.match(rowOf(app.screen(), '✋ waiting for your answer'), /✋ waiting for your answer   ↩ answer +✕ dismiss/)
+      s = await app.scrollTo('✋ waiting for your answer')
+      assert.match(rowOf(s, '✋ waiting for your answer'), /✋ waiting for your answer   ↩ answer +✕ dismiss/)
       await app.click('↩ answer', { area: 'chat' })
       s = await app.waitFor('Type your answer to Claude')
       assert.match(s, /↩ Answering Claude Before I start: should the cache be/)

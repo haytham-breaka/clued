@@ -343,12 +343,16 @@ export async function launch(opts: LaunchOpts = {}) {
     /**
      * Pages the chat up until `text` is on screen. Each page is looked at once it is drawn: on a busy
      * machine a look at the page before would page on past the text. A page that doesn't move is the top.
+     * Drawn is told by the count on the chat's ↓ tag (0 at the bottom), which only a scroll changes: any
+     * change of the screen let the next PageUp go when a redraw for something else (a reply counted
+     * read) came first, and two pages went by at once, past the text, or one more came after it.
      */
     async scrollTo(text: string, pages = 12) {
+      const up = (s: string) => Number(/↓ (\d+) more lines/.exec(s)?.[1] ?? 0)
       for (let i = 0; i < pages && !screen().includes(text); i++) {
-        const before = still(screen())
+        const was = up(screen())
         app.keys('PageUp')
-        const moved = await app.waitFor(s => still(s) !== before, 2000).then(() => true, () => false)
+        const moved = await app.waitFor(s => up(s) !== was, 2000).then(() => true, () => false)
         if (!moved) break
       }
       return app.waitFor(text, 2000)

@@ -1719,6 +1719,16 @@ const openTurn = () => S.turns.findLast(t => !t.isDone && !waiting(t))
 
 /** Claude Code echoes each message it takes in (seen once this session): until then, a message isn't Claude's to work on. */
 let echoes = false
+/**
+ * Sent while Claude worked, before any echo was read: whether this Claude Code echoes isn't known yet.
+ * Its next event tells. An echo: the message waits to be taken in, as with echoes. Anything else
+ * first: it doesn't echo, and folded the message into the running turn (handOver, then). Decided at
+ * once, a message sent while the first one's echo was written but not read yet (the app reads late on
+ * a busy machine) took that turn's answer, and the app asked Claude again for a reply it had.
+ */
+let foldLater: { turn: Turn; at: number }[] = []
+/** What Claude Code writes for a turn (an echo aside): it doesn't echo if this comes first. */
+const TURN_EVENTS = new Set(['text-delta', 'text', 'tool', 'tool-result', 'result', 'permission', 'ask'])
 /** Sent, not taken in yet: Claude Code gives it to Claude at its next step, or runs it after this turn. */
 const waiting = (t: Turn) => echoes && !!t.delivery && !t.reaction
 
@@ -1783,6 +1793,10 @@ function leadPulse(now: number): Pulse {
 
 function onEvent(e: ClaudeEvent) {
   local.take(e)
+  if (foldLater.length && (e.kind === 'received' || TURN_EVENTS.has(e.kind))) {
+    if (e.kind !== 'received') for (const f of foldLater) if (S.turns.includes(f.turn) && !f.turn.isDone) handOver(f.turn, f.at)
+    foldLater = []
+  }
   if (e.kind !== 'usage' && e.kind !== 'output-tokens') leadAt = Date.now()
   if (!turnFrom && (e.kind === 'text-delta' || e.kind === 'text' || e.kind === 'tool')) turnFrom = Date.now()
   if ((e.kind === 'permission' || e.kind === 'ask') && !S.asks.length && !S.permissions.length) askedAt = Date.now()
@@ -2363,9 +2377,10 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
   // Sent while Claude works: Claude Code folds it into the running turn, so the earlier open
   // turns stop here (their steps stay with them) and the rest of the work shows under this one.
   // With Claude Code's echoes, that happens when it takes the message in (see 'received'): a message
-  // sent as Claude writes its last words is run as a turn of its own instead.
+  // sent as Claude writes its last words is run as a turn of its own instead. Without, at its next
+  // event (see foldLater).
   if (S.turns.some(x => !x.isDone)) turn.queued = true
-  if (!echoes) handOver(turn, now)
+  if (!echoes && S.turns.some(x => !x.isDone)) foldLater.push({ turn, at: now })
   S.turns.push(turn)
   S.isWorking = true
   S.chatScroll = 0

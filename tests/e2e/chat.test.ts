@@ -190,7 +190,8 @@ describe('chat', () => {
   test('tool steps fold into one line; Ctrl+O and a click open them', () =>
     withApp({}, async app => {
       await app.send('run a tool')
-      let s = await app.waitFor('Ran the tools.')
+      // The steps fold into one line once the turn is over, a frame after its last words show.
+      let s = await app.waitIdle('Ran the tools.')
       assert.match(s, /⚙ 9 steps · ran 1 command · read 1 file · 3 searches · \d+s {2}▸ show/)
       assert.ok(!s.includes('Say hi'))
       app.keys('C-o')
@@ -252,7 +253,9 @@ describe('chat', () => {
   test('an early reply shows at once, before the work ends, and keeps its place', () =>
     withApp({}, async app => {
       await app.send('early reply')
-      const s = await app.waitFor('All finished after the early answer.')
+      // Once the turn is over: its last words show as they stream in, a frame before the step folds
+      // into its one line.
+      const s = await app.waitIdle('All finished after the early answer.')
       const lines = s.split('\n')
       const early = lines.findIndex(l => l.includes('Here is an early answer.'))
       const last = lines.findIndex(l => l.includes('All finished after the early answer.'))
@@ -441,6 +444,38 @@ describe('chat', () => {
       const s = await app.waitFor('Echo: hello there')
       assert.match(s, /✓ sent/)
       assert.ok(!s.includes('✓✓'))
+    }))
+
+  test("a message sent before the app has read Claude Code's first echo: each reply stays with its message", () =>
+    withApp({}, async app => {
+      // Claude Code echoes the first message, and answers it, only once the second is written: the app
+      // can't know yet that it echoes (on a busy machine it reads them late). It once took it for one
+      // that doesn't, and folded the first turn into the second: its answer went under the second
+      // message, and the app asked Claude again for a reply it had.
+      await app.send('echo late, please')
+      await app.waitFor('✓ sent')
+      await app.send('and the second one')
+      const s = await app.waitIdle('Echo: and the second one')
+      const lines = s.split('\n')
+      const replyOf = (msg: string) => lines[lines.findIndex(l => l.includes(`✓ ${msg}`)) + 1] ?? ''
+      assert.match(replyOf('echo late, please'), /→ Echo:? echo late/)
+      assert.match(replyOf('and the second one'), /→ Echo:? and the second/)
+      assert.deepEqual(app.sent().map(m => m.text), ['echo late, please', 'and the second one'])
+    }))
+
+  test("a Claude Code that doesn't echo: a message sent while Claude works is folded into its turn", () =>
+    withApp({ env: { FAKE_NO_ECHO: '1' } }, async app => {
+      await app.send('hold on')
+      await app.waitFor('Slow work')
+      await app.send('and another thing')
+      await app.waitFor('✓ sent')
+      app.release('slow')
+      const s = await app.waitIdle('Also got: and another thing')
+      assert.match(s, /The slow work is done\./)
+      // Both answered, each with its own reply.
+      assert.match(s, /✓ hold on/)
+      assert.match(s, /✓ and another thing/)
+      assert.match(s, /↩ “and another thing”/)
     }))
 
   test('Esc interrupts Claude while it works', () =>

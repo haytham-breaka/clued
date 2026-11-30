@@ -148,7 +148,10 @@ describe('the game (Ctrl+G)', () => {
       const HINT = 'Waiting? Ctrl+G to play Comet while Claude works'
       await app.send('hold on')
       let s = await app.waitFor('Slow work')
-      assert.ok(!s.includes(HINT), 'not at once')
+      // Not at once: not in the frame that first drew the work (the frames as written; on a slow
+      // machine the screen read here can already be past the delay).
+      const first = app.output().split('\x1b[?2026h').find(f => f.includes('Slow work'))
+      assert.ok(first && !first.includes(HINT), 'not at once')
       // After the delay: at the bottom of the chat, just over the box; the box's own hint as it was.
       s = await app.waitFor(HINT, 8000)
       const lines = s.split('\n')
