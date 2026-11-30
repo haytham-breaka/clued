@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { keyOf } from '../../hooks/model.ts'
-import { withApp, writeSession } from './harness.ts'
+import { rowOf, withApp, writeSession } from './harness.ts'
 import type { App } from './harness.ts'
 
 const MAIN = join(import.meta.dirname, '..', '..', 'app', 'main.ts')
@@ -321,14 +321,20 @@ describe('app', () => {
       assert.deepEqual(second.slice(-2), ['--model', 'opal'])
     }))
 
-  test('the slash menu: matches as you type, arrows and Tab pick, Esc clears; Claude Code\'s own commands go to Claude', () =>
+  test('the slash menu: matches as you type, each with what it does; arrows and Tab pick, Esc clears, a click runs one as Enter does; Claude Code\'s own commands go to Claude', () =>
     withApp({}, async app => {
       app.type('/')
-      // Menu rows: " /name", one a line.
-      const item = (name: string) => new RegExp(`│  /${name}$`, 'm')
+      // Menu rows: " /name", then a few words on what it does, one a line.
+      const item = (name: string) => new RegExp(`│  /${name}(?: {2,}\\S.*)?$`, 'm')
       let s = await app.waitFor(item('exit'))
       assert.match(s, item('demo'))
       assert.match(s, item('cost'))
+      // clued's own words for its commands; Claude Code's from what it listed (its initialize answer).
+      assert.match(rowOf(s, '/exit'), /\/exit +quit/)
+      assert.match(rowOf(s, '/demo'), /\/demo +fake agents on your messages/)
+      assert.match(rowOf(s, '/cost'), /\/cost +Show the total cost and duration of the current session/)
+      // The words start in one column.
+      assert.equal(rowOf(s, '/exit').indexOf('quit'), rowOf(s, '/demo').indexOf('fake agents'))
       app.type('wo')
       // The menu for "/" lists /work too: wait for the one that matches "/wo", without /exit.
       s = await app.waitFor(s => item('work').test(s) && !item('exit').test(s))
@@ -349,14 +355,19 @@ describe('app', () => {
       await app.waitFor('Resume a session')
       app.keys('Escape')
       await app.waitGone('Resume a session')
-      // A click on a menu item fills it in.
-      app.type('/dem')
+      // A click on a menu item runs it, as Enter on it does: on its words too, not only its name.
+      app.type('/resu')
       // Only once the menu is on screen is there an item to click.
-      await app.waitFor(item('demo'))
-      await app.click('/demo', { area: 'chat' })
-      await app.waitFor('│ /demo ')
-      app.keys('C-u')
-      await app.send('/cost')
+      await app.waitFor(item('resume'))
+      await app.click('pick a session to go back to', { area: 'chat' })
+      await app.waitFor('Resume a session')
+      assert.doesNotMatch(app.screen(), /│ \/resu/, 'the box is empty again')
+      app.keys('Escape')
+      await app.waitGone('Resume a session')
+      // Claude Code's own command, clicked: it goes to Claude.
+      app.type('/cos')
+      await app.waitFor(item('cost'))
+      await app.click('/cost', { area: 'chat' })
       await app.waitFor('Echo: /cost')
       const sent = app.sent().at(-1)!
       assert.equal(sent.text, '/cost')

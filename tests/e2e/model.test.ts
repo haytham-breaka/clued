@@ -107,7 +107,9 @@ describe('/model', () => {
       await app.waitFor('Echo: hello')
       // /effort <level>: the running Claude Code, no restart.
       await app.send('/effort max')
-      await app.waitFor('Max effort')
+      // Waited for by the request itself: the menu's own row for /effort max says "Max effort" too,
+      // before Enter has run it.
+      await app.waitFor(() => requests(app, 'apply_flag_settings').length === 1)
       assert.deepEqual(requests(app, 'apply_flag_settings').map(r => r.settings), [{ effortLevel: 'max' }])
       // A level the model doesn't have is refused, with the ones it has.
       await app.send('/effort xhigh')

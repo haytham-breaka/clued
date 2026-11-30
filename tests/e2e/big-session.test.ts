@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { withApp, writeSession } from './harness.ts'
+import type { App } from './harness.ts'
 
 const at = (i: number) => new Date(Date.parse('2026-01-01T10:00:00Z') + i * 60_000).toISOString()
 /** Claude Code's lines for one turn: your message, a Bash call whose output is `out`, Claude's answer. */
@@ -18,6 +19,26 @@ function turn(i: number, out: string) {
     { type: 'assistant', timestamp: at(i), message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: `answer ${i}` }], usage: { input_tokens: 3 } } },
   ]
 }
+
+/**
+ * Pages the chat up until `seen` holds for the screen, each page's frame waited for (a frame of this
+ * session can come seconds late on a slow machine), so a late frame is never taken for the end.
+ */
+async function pageUntil(app: App, seen: (screen: string) => boolean, what: string): Promise<string> {
+  for (let i = 0; i < 300; i++) {
+    await app.settle()
+    const was = app.screen()
+    if (seen(was)) return was
+    app.keys('PageUp')
+    await app.waitFor(now => now !== was || seen(now), 20_000).catch(() => {
+      throw new Error(`A PageUp moved nothing for 20 s, and still no ${what}:\n${app.screen()}`)
+    })
+  }
+  throw new Error(`300 pages up and still no ${what}:\n${app.screen()}`)
+}
+
+/** The chat's first line: the one that loads the part before (always on top), or else the session's first message. */
+const isTop = (s: string) => s.includes('↑ load earlier') || /│ question 1 │/.test(s)
 
 describe('a very big session', () => {
   test('opens on its last part, giant outputs cut, with the earlier part a click away', () => {
@@ -33,20 +54,17 @@ describe('a very big session', () => {
       await app.send('/work all')
       s = await app.waitFor('build log line')
       assert.match(s, /… \d+ more lines, show all/)
-      s = await app.scrollTo('earlier messages not loaded', 60)
+      s = await pageUntil(app, isTop, 'top of the chat')
       assert.match(s, /⋯ earlier messages not loaded \(\d+(\.\d)? MB\) · ↑ load earlier/)
       assert.ok(!s.includes('answer 1 '))
       // Each click loads as much again before it (what was on screen stays put); at the file's start the line goes.
       for (let i = 0; i < 12; i++) {
-        const top = await app.scrollTo('↑ load earlier', 60).catch(() => '')
-        if (!top) break
-        // On a slow machine the frame after the last click can come late: a miss is tried again.
-        await app.click('↑ load earlier').catch(() => undefined)
-        await app.settle()
+        const top = await pageUntil(app, isTop, 'top of the chat')
+        if (!top.includes('↑ load earlier')) break
+        await app.click('↑ load earlier')
+        await app.waitFor(now => now !== top, 20_000)
       }
-      s = await app.scrollTo('question 1 ', 60).catch(() => app.screen())
-      for (let i = 0; i < 12 && !/│ answer 1 │/.test(app.screen()); i++) app.keys('PageUp'), await app.settle(200)
-      s = app.screen()
+      s = await pageUntil(app, s => /│ answer 1 │/.test(s), 'answer 1')
       assert.match(s, /│ answer 1 │/)
       assert.ok(!s.includes('earlier messages not loaded'))
       assert.ok(app.claudeLog()[0].args.includes('big'))

@@ -49,7 +49,7 @@ describe('/plugin', () => {
       await app.send('/plugin frobnicate')
       await app.waitFor('Usage: /plugin [list]')
       app.type('/plu')
-      await app.waitFor(/│ {2}\/plugin$/m)
+      await app.waitFor(/│ {2}\/plugin +Claude Code's plugins: list/m)
     }))
 
   test('a failing CLI says why and reloads nothing; mid-turn, the reload waits for the turn to end', () =>

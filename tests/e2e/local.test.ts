@@ -52,10 +52,10 @@ describe('clued\'s own commands', () => {
       assert.deepEqual(app.sent(), [])
       // Both are in the slash menu.
       app.type('/he')
-      await app.waitFor(/│ {2}\/help$/m)
+      await app.waitFor(/│ {2}\/help +every command: clued's own and Claude Code's$/m)
       app.keys('C-u')
       app.type('/sta')
-      await app.waitFor(/│ {2}\/status$/m)
+      await app.waitFor(/│ {2}\/status +version, session, folder/m)
     }))
 
   test('/plan sets plan mode, then sends the description as a message', () =>

@@ -67,7 +67,7 @@ import { ACTIVE_MS, failureNote, focusUri, linuxCommands, macCommand, NOTIFY_MOD
 import type { HandlerIo, Notify, Ran, Setup } from './notify.ts'
 import { exec as execRan, faceHasCascadia, inWt, moveAt, NAMES as EXTRA_NAMES, plan as setupPlan, statuses as setupStatuses, systemIo, viewLines, wtFace } from './setup.ts'
 import type { NotifyHooks, SetupIo, View as SetupView } from './setup.ts'
-import { cluedVersion, Local, LOCAL_COMMANDS } from './local.ts'
+import { ABOUT, cluedVersion, Local, LOCAL_COMMANDS } from './local.ts'
 import type { Card, Ctx as LocalCtx } from './local.ts'
 import { PLUGIN_COMMANDS, Plugins } from './plugin.ts'
 import { cloneDir, fitNotice, isBusy, nextPending, noticeOf, noticeSpans, pollMs, runningWords, settleMs, Updater, viewLines as updateLines, viewText as updateText } from './update.ts'
@@ -82,7 +82,7 @@ import type { Work } from './session.ts'
 import type { Agent, AgentEntry } from './panel.ts'
 import type { Kept, SessionInfo, Turn } from './session.ts'
 import { C, cellText, cells, charCells, clip, clipLine, fitHint, lineCells, markCells, pad, sgr, wrap } from './text.ts'
-import { COMMAND, commandEnd, styleHead, styleLaidHead } from './command.ts'
+import { commandEnd, menuRows, styleHead, styleLaidHead } from './command.ts'
 import { bidiMode, bidiSpan, cursorCell, hasRtl, indexAt, inputRow, modeSequences, paragraphDir } from './bidi.ts'
 import type { Hint, Line, Span } from './text.ts'
 
@@ -3347,6 +3347,26 @@ function menuItems(): string[] {
   return all.filter(c => c.startsWith(m[1]!)).sort((a, b) => a.length - b.length).slice(0, 8)
 }
 
+/**
+ * What the / menu says of an item: a model's name and what it is for, an effort level, clued's own
+ * words for its commands (local.ts ABOUT), else the description Claude Code gave; none when nothing says.
+ */
+function menuAbout(c: string): string | undefined {
+  const model = c.startsWith('model ') ? S.models.find(x => `model ${x.value}` === c) : undefined
+  if (model) return `${model.name}${model.about ? ` · ${model.about}` : ''}`
+  if (c.startsWith('effort ')) return `${effortLabel(c.slice(7))}${c.slice(7) === effortLevel ? ' ✔' : ''}`
+  return (Object.hasOwn(ABOUT, c) ? ABOUT[c]!.about : undefined) ?? local.facts.commands.find(x => x.name === c)?.description
+}
+
+/** A click on a / menu item runs it, as Enter on it does. */
+function pickMenu(c: string) {
+  logSend('enter', { text: `/${c}`, mode: 'menu click' })
+  S.text = `/${c}`
+  S.cursor = S.text.length
+  enter()
+  draw()
+}
+
 /** The slash commands clued knows: its own, and Claude Code's (skills and plugin commands too). */
 let known: { from: unknown[]; names: Set<string> } | undefined
 function isCommand(name: string): boolean {
@@ -3402,15 +3422,7 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
   const items = menuItems()
   if (items.length && !perm) {
     S.menuAt = Math.min(S.menuAt, items.length - 1)
-    items.forEach((c, i) => {
-      const model = c.startsWith('model ') ? S.models.find(x => `model ${x.value}` === c) : undefined
-      const level = c.startsWith('effort ') ? c.slice(7) : ''
-      const note = model ? `${model.name}${model.about ? ` · ${model.about}` : ''}` : level ? `${effortLabel(level)}${level === effortLevel ? ' ✔' : ''}` : ''
-      L.push([
-        { text: ` /${c} `, style: i === S.menuAt ? { inverse: true, ...COMMAND } : { fg: C.gray }, action: () => { S.text = `/${c} `; S.cursor = S.text.length; draw() } },
-        ...(note ? [{ text: clip(`  ${note}`, Math.max(0, w - cells(c) - 3)), style: { fg: C.faint } }] : []),
-      ])
-    })
+    L.push(...menuRows(items.map(c => ({ name: c, about: menuAbout(c) })), w, S.menuAt, i => pickMenu(items[i]!)))
   }
   if (S.toast) L.push([{ text: ` ${S.toast}`, style: { fg: C.yellow } }])
   // Reply bar

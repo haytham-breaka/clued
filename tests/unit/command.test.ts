@@ -1,8 +1,11 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { COMMAND, commandEnd, styleHead, styleLaidHead } from '../../app/command.ts'
+import { COMMAND, commandEnd, menuRows, styleHead, styleLaidHead } from '../../app/command.ts'
+import { ABOUT, LOCAL_COMMANDS } from '../../app/local.ts'
+import { PLUGIN_COMMANDS } from '../../app/plugin.ts'
+import { readFileSync } from 'node:fs'
 import { inputRow, setBidiMode } from '../../app/bidi.ts'
-import { C } from '../../app/text.ts'
+import { C, cells } from '../../app/text.ts'
 import type { Line } from '../../app/text.ts'
 
 const known = (name: string) => ['btw', 'model', 'compact', 'review-pr', 'pr-review-toolkit:review-pr'].includes(name)
@@ -75,5 +78,49 @@ describe('styleLaidHead: a right-to-left input row', () => {
   test('spans laid out without units are left alone', () => {
     const sp = { text: 'x' }
     assert.deepEqual(styleLaidHead({ spans: [sp], clusters: [] }, 1), [sp])
+  })
+})
+
+describe('menuRows: the / menu, a few words on each command', () => {
+  const text = (l: Line) => l.map(s => s.text).join('')
+  test('each command, then what it does, in one column; the picked one inverse', () => {
+    const rows = menuRows([{ name: 'btw', about: 'a quick side question' }, { name: 'compact', about: 'Clear conversation history but keep a summary' }], 80, 1, () => {})
+    assert.deepEqual(rows.map(text), [' /btw       a quick side question', ' /compact   Clear conversation history but keep a summary'])
+    assert.equal(rows[0]![0]!.style?.inverse, undefined)
+    assert.equal(rows[1]![0]!.style?.inverse, true)
+    assert.equal(rows[1]![0]!.style?.fg, COMMAND.fg)
+    assert.equal(rows[1]!.at(-1)!.style?.fg, C.faint)
+  })
+  test('a long description is cut at a word to fit; the name never is', () => {
+    const about = ABOUT.model!.about
+    const [row] = menuRows([{ name: 'model', about }], 40, 0, () => {})
+    const t = text(row!)
+    assert.ok(cells(t) <= 40, t)
+    assert.ok(t.startsWith(' /model   pick a model'), t)
+    assert.ok(t.endsWith('…'), t)
+    assert.ok(about.startsWith(t.slice(10, -1)), 'cut at a word, nothing changed before it')
+    assert.match(about[t.length - 11]!, /[\s·:,(]/, 'the cut falls where a word ends')
+    // Too narrow for any words: the name alone, whole.
+    const [narrow] = menuRows([{ name: 'pr-review-toolkit:review-pr', about: 'Review a pull request' }], 20, 0, () => {})
+    assert.deepEqual(narrow!.map(s => s.text), [' /pr-review-toolkit:review-pr '])
+  })
+  test('nothing said of a command: its name alone, no made-up words', () => {
+    const rows = menuRows([{ name: 'cost' }, { name: 'btw', about: '  ' }], 80, 0, () => {})
+    assert.deepEqual(rows.map(r => r.length), [1, 1])
+  })
+  test('a click anywhere on a row picks that row', () => {
+    const picked: number[] = []
+    const rows = menuRows([{ name: 'btw', about: 'a quick side question' }, { name: 'cost' }], 80, 0, i => picked.push(i))
+    for (const sp of rows[0]!) sp.action!()
+    rows[1]![0]!.action!()
+    assert.deepEqual(picked, [0, 0, 0, 1])
+  })
+})
+
+describe('ABOUT: clued\'s own words for its commands', () => {
+  test('every command the app runs has some, for /help and the / menu', () => {
+    const main = readFileSync(new URL('../../app/main.ts', import.meta.url), 'utf8')
+    const ours = JSON.parse(main.match(/const OUR_COMMANDS = (\[[^\]]*\])/)![1]!.replace(/'/g, '"')) as string[]
+    for (const c of [...ours, ...LOCAL_COMMANDS, ...PLUGIN_COMMANDS]) assert.ok(ABOUT[c]?.about, `/${c} has no words in ABOUT`)
   })
 })

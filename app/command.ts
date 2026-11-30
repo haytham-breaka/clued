@@ -2,8 +2,8 @@
 // the rest as plain text. Only a command the app knows (its own, or one Claude Code listed: skills
 // and plugin commands too), so a typo or a path (/tmp/x) stays plain.
 
-import { C } from './text.ts'
-import type { Span, Style } from './text.ts'
+import { C, cells, clip, clipWords, pad } from './text.ts'
+import type { Line, Span, Style } from './text.ts'
 import type { Cluster } from './bidi.ts'
 
 export const COMMAND: Style = { fg: C.command }
@@ -59,4 +59,25 @@ export function styleLaidHead(lay: { spans: Span[]; clusters: Cluster[] }, n: nu
     flush()
   }
   return out
+}
+
+/** A row of the / menu: the command as it goes in the box, and a few words on what it does (none when nothing says). */
+export type MenuItem = { name: string; about?: string }
+
+/**
+ * The / menu: one row per command, its name whole in a column of its own, and what it does after it,
+ * cut at a word to fit `width` (left out when there is too little room for a word). `at` is the one
+ * Enter runs, drawn inverse; a click anywhere on a row runs that one (`pick`).
+ */
+export function menuRows(items: MenuItem[], width: number, at: number, pick: (i: number) => void): Line[] {
+  const heads = items.map(c => ` /${c.name} `)
+  const col = Math.max(0, ...heads.map(cells)) + 2
+  return items.map((c, i) => {
+    const action = () => pick(i)
+    const head: Span = { text: heads[i]!, style: i === at ? { inverse: true, ...COMMAND } : { fg: C.gray }, action }
+    const room = width - col
+    const about = (c.about ?? '').replace(/\s+/g, ' ').trim()
+    const words = about && room >= 6 ? clipWords(about, room) || clip(about, room) : ''
+    return words ? [head, { ...pad(col - cells(heads[i]!)), action }, { text: words, style: { fg: C.faint }, action }] : [head]
+  })
 }

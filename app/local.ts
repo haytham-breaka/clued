@@ -34,6 +34,8 @@ export const ABOUT: Record<string, { args?: string; about: string }> = {
   clear: { about: 'a new session' },
   resume: { about: 'pick a session to go back to' },
   model: { args: '[name]', about: 'pick a model and its effort (↑↓, ←→, Enter), or switch to one by name: no restart, the conversation goes on' },
+  effort: { args: '[level]', about: 'how hard the model thinks, low to max; alone, the /model card' },
+  game: { args: '[hints on|off]', about: 'Comet, a game to play while Claude works (Ctrl+G too)' },
   btw: { args: '<question>', about: 'a quick side question: it sees the conversation but stays out of it' },
   notify: { args: 'on|always|off|test|status|uninstall', about: 'a notification with a sound each time Claude waits on you' },
   setup: { about: 'the optional extras: the diagram tool, the font for Arabic in Windows Terminal, the notification click; each installed after a yes' },

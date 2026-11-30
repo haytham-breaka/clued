@@ -19,6 +19,8 @@ Like `claude`, it works on the folder you start it in, and sessions are Claude C
 
 ## Slash commands
 
+Type `/` and a menu lists the commands that match what you typed, each with a few words on what it does: clued's own, and Claude Code's with the description Claude Code gives (none when it gives none). ↑↓ move, Tab fills one in, Enter or a click runs it, Esc closes the menu.
+
 | Command | Does |
 |---|---|
 | `/help` | every command, clued's and Claude Code's |
