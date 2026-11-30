@@ -153,6 +153,9 @@ describe('update rules', () => {
     assert.match(say(ready), /^12 new commits on GitHub: \| • S0 \| .* \| • S9 \| and 2 more \| Updating fast-forwards the clone \(no merge, no rebase\), then reloads clued on this session\.$/)
     assert.deepEqual(viewText(ready).actions, [{ id: 'update', label: '↓ update and reload' }])
     assert.deepEqual(viewText({ ...ready, running: '1 running agent' }).actions, [{ id: 'update', label: '↓ update' }])
+    // A new bin/clued: no reload by itself, a quit and a start.
+    assert.match(say({ ...ready, launcher: true }), /then asks you to quit and start clued again: bin\/clued changes\.$/)
+    assert.deepEqual(viewText({ ...ready, launcher: true }).actions, [{ id: 'update', label: '↓ update' }])
     assert.match(say({ ...ready, stale: 'timed out' }), /^Couldn't reach GitHub just now \(timed out\): these came with the last check\./)
     assert.equal(say({ phase: 'pulling' }), 'Updating…')
     assert.equal(say({ phase: 'pullFailed', error: 'Not possible to fast-forward, aborting.', dir: '/tmp/c' }), "Couldn't fast-forward, so nothing was changed: Not possible to fast-forward, aborting. | Update it by hand: git -C /tmp/c pull --ff-only")
@@ -306,6 +309,25 @@ describe('update against git', () => {
     }
   })
 
+  test('origin ahead already at the start (another clued fetched): the app is told once it has looked, not at its next redraw', async () => {
+    const w = world()
+    try {
+      w.commit(w.up, 'app/main.ts', 'v2\n', 'Faster start')
+      git(w.clone, 'fetch', '-q')
+      const u = w.updater({ CLUED_UPDATE_CHECK: 'off' })
+      await u.started()
+      assert.equal(u.repo!.incoming, 1)
+      assert.equal(w.changes.length, 1, 'the line changed: the app draws it')
+      assert.equal(u.offerUpdate, false, 'off: no line, though the app was told')
+      const on = w.updater()
+      await on.started()
+      assert.equal(on.offerUpdate, true)
+      assert.equal(w.changes.length, 2)
+    } finally {
+      w.done()
+    }
+  })
+
   test('the daily check: one quiet fetch a day, remembered; an update found is offered once, until /update shows it', async () => {
     const w = world()
     try {
@@ -382,7 +404,8 @@ describe('update against git', () => {
       w.commit(w.up, 'app/main.ts', 'v2\n', 'Faster start')
       const target = w.commit(w.up, 'bin/clued', '#!/bin/sh\n', 'Launcher')
       let v = await u.prepare({ working: true, agents: 0, shells: 0 })
-      assert.deepEqual(v, { phase: 'ready', count: 2, subjects: ['Launcher', 'Faster start'], target, running: "Claude's turn" })
+      // bin/clued comes too: said before the update.
+      assert.deepEqual(v, { phase: 'ready', count: 2, subjects: ['Launcher', 'Faster start'], target, running: "Claude's turn", launcher: true })
       // Pushed after it was shown: not taken in.
       w.commit(w.up, 'README.md', 'later\n', 'Later')
       const r = await u.pull(target)

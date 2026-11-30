@@ -798,7 +798,8 @@ function cancelReload() {
 /**
  * /update: a card says what would come in from GitHub; ↓ update fast-forwards the clone, then clued
  * reloads at once if nothing runs, else asks: when it all finishes (the mode row says it waits, ✕
- * cancels), or now. /update cancel: the waiting reload is called off.
+ * cancels), or now. A new bin/clued never reloads at once: the card says to quit and start clued
+ * again, and offers the reload for the rest. /update cancel: the waiting reload is called off.
  */
 function openUpdate(arg: string) {
   if (arg === 'cancel') return updater.pending ? cancelReload() : toast('No reload is waiting.')
@@ -823,7 +824,8 @@ function openUpdate(arg: string) {
     set({ phase: 'pulling' })
     const r = await updater.pull(target)
     if (!r.ok) return set(r.blocked ? { phase: 'blocked', reason: r.error, dir: updater.dir } : { phase: 'pullFailed', error: r.error, dir: updater.dir })
-    if (r.runtime && !reloadBusy()) return quit(75)
+    // A new bin/clued takes a quit and a start: a reload at once would go before the card could say so.
+    if (r.runtime && !r.launcher && !reloadBusy()) return quit(75)
     set({ phase: 'pulled', count: r.count, runtime: r.runtime, launcher: r.launcher, running: runningWords(runningNow()), pending: false })
   }
   set(view)

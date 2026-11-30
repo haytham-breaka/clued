@@ -186,7 +186,7 @@ describe('updates: what comes in', () => {
       },
     ))
 
-  test('bin/clued changed, with nothing running: clued reloads at once, and something says to quit and start it again', { todo: 'nothing says so: the reload goes at once, before the card can' }, () =>
+  test('bin/clued changed, with nothing running: no reload at once; the card says to quit and start clued again, ↻ reload now takes the rest', () =>
     withApp(
       {
         setup: ({ dir }) => {
@@ -197,15 +197,17 @@ describe('updates: what comes in', () => {
       },
       async app => {
         await app.send('/update')
-        await app.waitFor('↓ update and reload')
-        await app.click('↓ update and reload')
-        let said = false
-        const until = Date.now() + 5000
-        while (Date.now() < until && app.exitStatus() == null) {
-          said ||= app.screen().includes('quit and start clued again')
-          await sleep(20)
-        }
-        assert.ok(said, `the app exited ${app.exitStatus()} (a reload) without saying bin/clued changed; its last screen:\n${app.screen()}`)
+        let s = await app.waitFor('↓ update')
+        // Said before you update: this one doesn't reload by itself.
+        assert.match(card(s), /then asks you to quit and start clued again: bin\/clued changes\.$/)
+        assert.ok(!s.includes('↓ update and reload'))
+        await app.click('↓ update')
+        s = await app.waitFor('↻ reload now')
+        assert.equal(card(s), 'Updated: 1 commit. bin/clued changed too: quit and start clued again to use all of it.')
+        await sleep(800)
+        assert.equal(app.exitStatus(), undefined, 'no reload before you have read it')
+        await app.click('↻ reload now')
+        assert.equal(await app.waitExit(10_000), 75)
       },
     ))
 
@@ -275,10 +277,8 @@ describe('updates: the daily check', () => {
       } })
       await second.waitFor('Fake 1.0')
       await sleep(1500)
-      // Its updater knows (it read the clone at its start), but nothing has drawn the screen since: a key does.
-      second.type('x')
+      // Its updater read the clone at its start: the line shows by itself.
       await second.waitFor('↑ clued update available (1 new): /update · Faster start')
-      second.keys('BSpace')
       await sleep(800)
       assert.deepEqual(fetches(second), [], 'the second clued did not fetch')
       assert.equal(fetches(first).length, 1, 'nor the first again')
@@ -312,7 +312,7 @@ describe('updates: the daily check', () => {
       },
     ))
 
-  test('a clued started after another one fetched shows the update line by itself', { todo: 'it shows only once something else redraws the screen (a key, a toast)' }, async () => {
+  test('a clued started after another one fetched shows the update line by itself', async () => {
     const first = await launch({
       setup: ({ dir }) => {
         const { up, clone } = clones(dir)

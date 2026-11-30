@@ -148,6 +148,8 @@ export function blockerOf(r: Repo): string {
 
 /** Files clued runs (not its docs, tests or tooling): a change to one is worth a /reload. */
 export const isRuntime = (path: string) => !/^(docs|tests|eval|scripts|\.github|\.githooks)\/|\.md$|^LICENSE$|^\.gitignore$/.test(path)
+/** The launcher (bin/): a /reload keeps the one that started clued, so a new one takes a quit and a start. */
+export const isLauncher = (path: string) => path.startsWith('bin/')
 
 /** The files changed from one commit to another. */
 export async function changedFiles(git: Git, from: string, to: string): Promise<string[]> {
@@ -286,7 +288,7 @@ export type View =
   | { phase: 'blocked'; reason: string; dir: string }
   | { phase: 'failed'; error: string; dir: string }
   | { phase: 'current'; head: string; changed: boolean; running: string; pending: boolean }
-  | { phase: 'ready'; count: number; subjects: string[]; target: string; running: string; stale?: string }
+  | { phase: 'ready'; count: number; subjects: string[]; target: string; running: string; stale?: string; launcher?: boolean }
   | { phase: 'pulling' }
   | { phase: 'pullFailed'; error: string; dir: string }
   | { phase: 'pulled'; count: number; runtime: boolean; launcher: boolean; running: string; pending: boolean }
@@ -333,9 +335,9 @@ export function viewText(v: View): Text {
           ...(v.stale ? [{ text: `Couldn't reach GitHub just now (${v.stale}): these came with the last check.`, tone: 'quiet' as const }] : []),
           { text: `${plural(v.count, 'new commit')} on GitHub:` },
           ...subjectLines(v.subjects, v.count).map(text => ({ text, tone: 'list' as const })),
-          { text: `Updating fast-forwards the clone (no merge, no rebase), then ${v.running ? `asks before it reloads: ${v.running} would stop` : 'reloads clued on this session'}.`, tone: 'quiet' },
+          { text: `Updating fast-forwards the clone (no merge, no rebase), then ${v.launcher ? 'asks you to quit and start clued again: bin/clued changes' : v.running ? `asks before it reloads: ${v.running} would stop` : 'reloads clued on this session'}.`, tone: 'quiet' },
         ],
-        actions: [{ id: 'update', label: v.running ? '↓ update' : '↓ update and reload' }],
+        actions: [{ id: 'update', label: v.running || v.launcher ? '↓ update' : '↓ update and reload' }],
       }
     case 'pulling':
       return { lines: [{ text: 'Updating…', tone: 'quiet' }], actions: [] }
@@ -394,11 +396,15 @@ export class Updater {
   }
 
   private async start() {
+    const before = this.shown()
     this.places = await placesOf(this.git)
     if (!this.places) return
     this.stamp = refStamp(this.places)
     this.repo = await readRepo(this.git)
     this.startHead = this.repo?.head ?? ''
+    // origin may be ahead already (another clued fetched, or you did): the line shows now, not at
+    // whatever draws the screen next.
+    if (this.shown() !== before) this.onChange()
   }
 
   /** The line offers an update: origin is ahead (whoever fetched), not one /update showed, and the daily check isn't off. */
@@ -486,7 +492,9 @@ export class Updater {
     // Seen here: the line stops offering it.
     this.seenTarget = repo.target
     this.onChange()
-    return { phase: 'ready', count: repo.incoming, subjects: repo.subjects, target: repo.target, running, ...(f.ok ? {} : { stale: firstLine(f.err) || 'git fetch failed' }) }
+    // A new bin/clued: the reload alone doesn't use it, so the card says before ↓ update.
+    const launcher = (await changedFiles(this.git, repo.head, repo.target)).some(isLauncher)
+    return { phase: 'ready', count: repo.incoming, subjects: repo.subjects, target: repo.target, running, ...(launcher ? { launcher } : {}), ...(f.ok ? {} : { stale: firstLine(f.err) || 'git fetch failed' }) }
   }
 
   /** The fast-forward to `target` (what the card showed), the clone checked again first. */
@@ -501,7 +509,7 @@ export class Updater {
     if (this.places) this.stamp = refStamp(this.places)
     await this.refresh()
     // Against the commit this clued started on: an earlier pull not reloaded yet counts too.
-    return { ok: true, count, runtime: this.changed, launcher: this.files.some(f => f.startsWith('bin/')) }
+    return { ok: true, count, runtime: this.changed, launcher: this.files.some(isLauncher) }
   }
 }
 
