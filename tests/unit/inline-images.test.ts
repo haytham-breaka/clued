@@ -251,10 +251,15 @@ describe('InlineImages: diagrams', () => {
       may = false
       assert.equal(hinted.diagram('graph TD', 60), undefined)
       assert.equal(make('kitty', { renders: bare.r }).diagram('graph TD', 60), undefined)
-      // Images off: the code as it is, and once drawn, a link to the picture under it.
+      // Images off: the code as it is while it draws, and once drawn, a link to the picture under it;
+      // when mmdc failed, why (docs: "if mmdc fails, the line says why").
       const off = make('off', { renders: m.r })
+      fail = false
       assert.equal(off.diagram('graph XY', 40), undefined)
       assert.deepEqual(off.diagram('graph TD', 40), { lines: [[{ text: '[image: diagram]', style: { fg: 75, underline: true } }]], replace: false })
+      const failed = off.diagram('graph LR', 60)!
+      assert.equal(failed.replace, false)
+      assert.equal(note(failed), "⚠ couldn't draw the diagram: boom: it failed")
     } finally {
       f.done()
     }

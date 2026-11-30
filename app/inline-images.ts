@@ -297,7 +297,8 @@ export class InlineImages {
 
   /**
    * A mermaid block: the diagram in its place once drawn; meanwhile a note under the code, and without
-   * mmdc, once (a hint), that /setup installs it.
+   * mmdc, once (a hint), that /setup installs it. With images off the code stays while it draws, then
+   * a link to the picture goes under it, or, when mmdc failed, why.
    */
   diagram(code: string, width: number): { lines: Line[]; replace: boolean } | undefined {
     const note = (text: string): { lines: Line[]; replace: boolean } => ({ lines: [[{ text: clip(text, width), style: { fg: C.gray, italic: true } }]], replace: false })
@@ -310,8 +311,7 @@ export class InlineImages {
     }
     // With no images here, a drawn diagram is still a link that opens it: the hint helps there too.
     if (r.state === 'missing') return this.opts.hint?.('diagrams') ? note('Diagrams need mmdc: /setup installs the diagram tool') : undefined
-    if (this.protocol === 'off') return undefined
-    if (r.state === 'drawing') return note('◌ drawing the diagram…')
+    if (r.state === 'drawing') return this.protocol === 'off' ? undefined : note('◌ drawing the diagram…')
     return note(`⚠ couldn't draw the diagram: ${r.error}`)
   }
 

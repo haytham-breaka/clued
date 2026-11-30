@@ -166,7 +166,7 @@ describe('diagrams in replies', () => {
       await waitOpened(app, png)
     }))
 
-  test('with no images, a failing mmdc says why too (docs: "if mmdc fails, the line says why")', { todo: 'with images off, InlineImages.diagram returns nothing on a failure, so the code shows with no word of why' }, () =>
+  test('with no images, a failing mmdc says why too (docs: "if mmdc fails, the line says why")', () =>
     withApp({ env: env('off'), setup: ({ dir }) => { fakeMmdc(dir); reply(dir, `The flow:\n\n${block('graph TD\n  bad --> silent')}\n\nThat is it.`) } }, async app => {
       await app.send('say the reply file')
       await app.waitFor(() => mmdcRuns(app).length === 1)
