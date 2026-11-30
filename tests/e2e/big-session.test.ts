@@ -33,18 +33,18 @@ describe('a very big session', () => {
       await app.send('/work all')
       s = await app.waitFor('build log line')
       assert.match(s, /… \d+ more lines, show all/)
-      s = await app.scrollTo('earlier messages not loaded')
+      s = await app.scrollTo('earlier messages not loaded', 60)
       assert.match(s, /⋯ earlier messages not loaded \(\d+(\.\d)? MB\) · ↑ load earlier/)
       assert.ok(!s.includes('answer 1 '))
       // Each click loads as much again before it (what was on screen stays put); at the file's start the line goes.
       for (let i = 0; i < 12; i++) {
-        const top = await app.scrollTo('↑ load earlier').catch(() => '')
+        const top = await app.scrollTo('↑ load earlier', 60).catch(() => '')
         if (!top) break
         // On a slow machine the frame after the last click can come late: a miss is tried again.
         await app.click('↑ load earlier').catch(() => undefined)
         await app.settle()
       }
-      s = await app.scrollTo('question 1 ').catch(() => app.screen())
+      s = await app.scrollTo('question 1 ', 60).catch(() => app.screen())
       for (let i = 0; i < 12 && !/│ answer 1 │/.test(app.screen()); i++) app.keys('PageUp'), await app.settle(200)
       s = app.screen()
       assert.match(s, /│ answer 1 │/)
