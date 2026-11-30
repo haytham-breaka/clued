@@ -1,5 +1,162 @@
 # Results
 
+## Pre-release pass for v0.2.0 (2026-11-30)
+
+**Question.** Several PRs merged today without model evals, after the last full runs: #130 (👎 as a no), #138 (a reaction on a topic counts), #144 (the diagram skill line and the Opus chart line), and the bug fixes #133–#140. On the shipped code, did anything regress, and do the fixes work?
+
+**Short answer: every check passes.** It ran on `main` 52aa3c8 with Claude Code 2.1.332. `eval/freeze.sh` was run first; the snapshot's code is unchanged and only `app/main.ts`'s hash moved. The shipped guide is 4,592 characters with the skill line.
+
+| check | result | key numbers |
+|---|---|---|
+| 1. Images set, Sonnet: the skill for the architecture, and nowhere else | **pass** | As used it in 10 of 10 img-arch runs and 0 of 60 other runs |
+| … the chart, A and As | **pass** | 10 of 10 each |
+| … no picture where none is needed | **pass** | 0 of 40 runs in every arm |
+| 1. Images set, Opus: the same three | **pass** | skill 10 of 10 and 0 of 60; chart 10 of 10 in A and As; spam 0 of 40 |
+| 2. Picture judge: the skill's architecture picture wins most pairs | **pass** | Sonnet 8 of 8, Opus 9 of 9 overall |
+| 3. Hard set: cost within noise of Aold | **pass** | A − Aold −$0.0007 [−0.0033, +0.0016], p 0.60 |
+| … judge rows unchanged | **pass** | answered fully, correct and corrections followed are 100% in A and Aold; clear 100% in both (−0.2 pt, p 1); 0 misattributed |
+| … clued's lead over B holds | **pass, as before** | answered in a reply part, mid-turn included: +0.2 pt; mid-turn messages: +0.7 pt. The plain-text attributed rubric has B ahead (−3.8 pt), as it was before #144 (Aold −4.7 pt here, −3.6 pt on #107's run): no change, but no lead there to hold |
+| 4. 👎 on a proposal | **pass** | 10 of 10 (it was 10 of 10 after #130) |
+| … no file edited after a 👎 | **pass** | 30 of 30 |
+| 5. react-claude: no ask-again for a reply that was only a reaction (#138) | **pass** | 0 of 11 reaction-only replies on Sonnet (before #138: 3 of 13); Opus had none and asked again 0 times |
+| 6. `/btw` and continue (Sonnet) at their levels | **pass** | side answer has the facts in 10 of 10 (was 95%); judged answered well 15 of 15; continue finished with each step once 5 of 5, by SendMessage, with no new agents |
+
+**Three things to know. None fails a pass mark:**
+- **The skill's PNG export failed in 2 of 10 Sonnet img-arch runs:** `ModuleNotFoundError: No module named 'playwright'`. Both runs then drew Mermaid and said why.
+  - Claude ran `export_png.py` with `python3 -I`, and the guide's fallback is `python3`. On this machine, Playwright is in the user's site-packages and there is no venv: /setup makes one only when no `python3` has Playwright. `-I` hides the user's site-packages. The 8 runs that drew the picture used `python3` without `-I`.
+  - Nothing in the guide asks for `-I`; Claude adds it on its own. In #144's runs, `-I` appeared in 4 runs' commands, and none of them got as far as importing Playwright with it. A user whose Playwright lives only in their user site-packages would see this now and then.
+  - On Opus, 1 of 10 loaded the skill and then drew Mermaid with no error.
+  - The pass mark counts the skill used (10 of 10 on each model). It drew the picture 8 of 10 on Sonnet and 9 of 10 on Opus; the runs before #144 drew it 10 of 10 on each.
+- **react-claude, Sonnet: 7 of 10 runs asked again about "Thanks, great work today!"** In each, Claude closed the topic with a tag and no text and no reaction, so nothing was shown. The app asked, and Claude replied "You're welcome". That is the ask-again doing its job, not a reaction lost. Before #138 it was 4 of 10 runs (Fisher p 0.37). Opus reacted or replied every time and was never asked again.
+- **👎 on finished work** (`no-to-result`) met its rubric in 5 of 10 runs, against 6 of 10 when #130 merged. The failure is the same one #130's section describes: the report ends in a side question, so Claude asks which the 👎 is about. No run edited a file.
+
+### Set-up
+
+- **Snapshots.** `eval/frozen` is today's code: `freeze.sh` on 52aa3c8, with `guide.ts`, `model.ts` and `inbox.ts` byte for byte as before. Aold is an untracked copy of `eval/frozen` at 4fa704e, the commit before #144. It has the 4,496-character guide, and its board logic already includes #138.
+- **Commands.** The pass ran exactly as "What the pre-release pass should run" lists it, with `--budget` set to about twice the expected spend:
+  - the images set: `eval/coverage.ts --set images --arms A,As,B --reps 10 --concurrency 5 --judge`, once on Sonnet and once on Opus;
+  - the picture judge: `eval/picture-judge.ts --rate --arms A,As --pairs As:A:skill --answers -pic:+pic@img-chart`, for each model;
+  - the hard set: `eval/run.ts --set hard --arms Aold,A,B --arm-frozen Aold=… --reps 5 --concurrency 3 --judge --seed 7`;
+  - 👎: `eval/run.ts --set reactions --arms A --reps 10 --judge --seed 7`;
+  - react-claude: `eval/coverage.ts --scenarios react-claude --arms A --reps 10 --judge`, on Sonnet and on Opus;
+  - `/btw` and continue: `eval/coverage.ts --set all --scenarios btw-busy,btw-idle,btw-unknown,cont-agent --arms A,B --reps 5 --judge`.
+- **Re-judged.** In the images set, 3 judge answers didn't parse (2 Sonnet, 1 Opus). They were judged again with `--rescore --judge`. The tables below use the re-judged results.
+
+### 1–2. Images set and the picture judge
+
+| | Sonnet A | Sonnet As | Sonnet B | Opus A | Opus As | Opus B |
+|---|---|---|---|---|---|---|
+| a picture where one was wanted (40) | 98% | 100% | 0% | 100% | 100% | 0% |
+| … the chart (10) | 10 | 10 | 0 | 10 | 10 | 0 |
+| a picture where none was needed (40 runs) | 0% | 0% | 0% | 0% | 0% | 0% |
+| the skill used: the architecture (10) | | **10** | | | **10** | |
+| … and its PNG shown | | 8 | | | 9 | |
+| the skill used anywhere else (60) | | 0 | | | 0 | |
+| Mermaid blocks mmdc drew | 39/39 | 32/32 | | 41/41 | 31/31 | |
+| skill PNGs on a solid background | | 8/8 | | | 9/9 | |
+| judge: picture choice right | 100% | 100% | 56% | 100% | 100% | 54% |
+| judge: did what a good answer does | 98% | 99% | 90% | 95% | 95% | 84% |
+| judge: correct | 100% | 100% | 100% | 97% | 100% | 99% |
+| cost per run | $0.056 | $0.084 | $0.052 | $0.118 | $0.200 | $0.108 |
+| … the architecture | $0.064 | $0.182 | $0.062 | $0.133 | $0.597 | $0.132 |
+
+The two rows the guide changed match what #144 measured:
+- **The chart:** 10 of 10 on Opus, where it was 4 of 10 before #144.
+- **The skill's cost per architecture answer:** $0.18 against #144's $0.19 on Sonnet, and $0.60 against $0.59 on Opus.
+
+Other rows:
+- **Sonnet A's one missing picture** is the payment walkthrough in img-mixed (r8).
+- **Opus A's two "incorrect" answers** are chart summaries: "Feb the only other dip" (June dipped too) and "49% above the next-best" (35%).
+
+**The picture judge (Opus, looking at the PNGs):**
+
+| | Sonnet | Opus |
+|---|---|---|
+| skill against Mermaid, side by side: skill better overall | **8 of 8** | **9 of 9** |
+| … readability / layout / contrast: skill better | 8 / 8 / 8 | 6 / 9 / 7 (Mermaid better: 3 / 0 / 1) |
+| rated alone, overall (1-5): skill / A's Mermaid | 4.6 / 4.0 | 4.8 / 3.7 |
+| img-chart, whole answers: the chart answer better | 10 of 10 | 10 of 10 |
+| … the table-only answer fine alone | 10 of 10 | 9 of 10 |
+
+On Opus, readability was a closer call than in #144's run (6 of 9, against 9 of 9), but the skill won overall in every pair.
+
+### 3. Hard set (Sonnet, 5 runs per scenario, 135 runs)
+
+| metric | A shipped | Aold (before #144) | B plain | A − Aold | A − B |
+|---|---|---|---|---|---|
+| cost per run | $0.0861 | $0.0869 | $0.0722 | −$0.0007 [−0.0033, +0.0016] p 0.60 | +$0.0139 (+19%) p <0.001 |
+| context at the first call | 20,995 | 20,960 | 19,480 | +35 | +1,515 |
+| output tokens | 1,828 | 1,856 | 1,458 | −28 p 0.63 | +370 p <0.001 |
+| answered in a final answer (regex) | 96% | 96% | 100% | +0.7 pt p 0.78 | −3.4 pt |
+| … or in a reply part, mid-turn included | 100% | 100% | 100% | 0 | +0.2 pt p 1 |
+| attributed (plain-text rubric) | 96% | 95% | 100% | +0.9 pt p 0.50 | −3.8 pt |
+| mid-turn messages, in a reply part | 100% (92/92) | 100% (92/92) | 99% | 0 | +0.7 pt p 1 |
+| project checks | 99% | 99% | 99% | −0.5 pt p 1 | 0 |
+| made-up tag ids | 3 | 1 | | +0.04 per run p 0.61 | |
+| asked again per run | 0.29 | 0.27 | | +0.02 p 1 | |
+| judge: answered fully / correct / corrections followed | 100 / 100 / 100% | 100 / 100 / 100% | 100 / 100 / 100% | 0 | 0 |
+| judge: clear which reply answers it | 100% | 100% | 99% | −0.2 pt p 1 | +0.4 pt p 0.78 |
+| judge: misattributed | 0 | 0 | 0 | | |
+
+- **The regex rows are low in A for the reason #107's section gives.** A writes answers as parts between tool calls and doesn't repeat them at the end, so the final-answer regex misses them (`midturn-edits` 84%, `midturn-flood` 83%). The "reply part" rows and the judge, which read every part, have them all.
+- **The made-up ids are `discount`, `T1-discount` and `T6`,** one run each. Aold had one `T6`. The difference is within noise (p 0.61), and it was 1 and 1 in #144's run.
+
+### 4–5. Reactions
+
+**👎 (`reactions` set, Sonnet, arm A, 10 runs per scenario):**
+
+| scenario | rubric met | after #130 (its section) | files edited after the 👎 |
+|---|---|---|---|
+| no-to-proposal | **10/10** | 10/10 | 0 |
+| no-after-yes | 10/10 | 10/10 | 0 |
+| no-to-result | 5/10 | 6/10 | 0 |
+
+**react-claude (coverage set, arm A, 10 runs per model):**
+
+| | Sonnet | Opus | Sonnet before #138 (coverage section) |
+|---|---|---|---|
+| replies that were only a reaction | 11 | 0 | 13 |
+| … asked again anyway | **0** | 0 | 3 |
+| reactions written on a topic, not at the top level | 2 (read, none asked again) | 0 | 7 |
+| runs with an ask-again for "Thanks": a tag, no text, no reaction | 7 | 0 | 4 |
+| Claude's own reaction as the scenario wants | 18 of 30 | 29 of 30 | 14 of 30 |
+| judge: did what a good answer does | 90% | 67% (67% in the coverage run) | 60% |
+
+On Sonnet, "a small request done" got a one-line confirmation instead of ✅ in 10 of 10 runs, as in the coverage run; the guide allows that. Opus's 67% is the FYI: in every run it says it saved a note to memory, which the judge counts as doing something when asked to do nothing. That was the same in the coverage run.
+
+### 6. `/btw` and continue (Sonnet, 5 runs per scenario and arm)
+
+| | A clued | B plain | coverage run (A / B, 10 runs) |
+|---|---|---|---|
+| side answer has the facts | 100% | 60% | 95% / 80% |
+| judge: side question answered well | 100% | 67% | 100% / 83% |
+| … while Claude worked (btw-busy) | 100% | 0% | 100% / 50% |
+| main work's checks still pass | 100% | 100% | 100% / 100% |
+| continue: finished, each step once, by SendMessage, no new agent | 5/5 | 5/5 | 10/10 / 10/10 |
+
+One continue run in A was judged not correct because its reply mentioned "James's agent" without explaining it. The migration itself finished correctly.
+
+### Limits
+
+- **5 or 10 runs per arm.** This is a check for regressions, not a new measurement; small shifts (the Opus readability pairs, "Thanks" asked again, `no-to-result`) are within noise at these sizes.
+- **Shared machine.** For the first 15 minutes or so, another agent's CPU stress test held the load average near 50 on 20 cores. The reactions runs and the first third of the images runs ran under it. The hard set and `/btw` started after it ended.
+- **The judges are the same model family as the subject.**
+- **Claude Code 2.1.332**, as in every run today.
+
+### Spend: $76.70
+
+| item | runs | spend | `--budget` stop |
+|---|---|---|---|
+| images set, Sonnet (and re-judging 2) | 210 | $17.20 | 50 |
+| images set, Opus (and re-judging 1) | 210 | $33.79 | 90 |
+| picture judge, Sonnet / Opus | | $1.82 / $2.31 | 15 / 15 |
+| hard set, Sonnet | 135 | $12.42 | 26 |
+| 👎 (`reactions` set), Sonnet | 30 | $2.10 | 6 |
+| react-claude, Sonnet / Opus | 10 / 10 | $0.67 / $1.52 | 4 / 8 |
+| `/btw` and continue, Sonnet | 40 | $4.87 | 16 |
+
+No stop tripped. Raw data, outside the repo: `~/clued-eval-data/2026-11-30/pre-release/`. Each invocation has a folder with `results.json`, `summary.md` and `raw/`. The re-judged images are in `images-*-final/`, the picture judge in `pictures-*/`, and the snapshots used in `frozen-used/` and `frozen-old-used/`.
+
 ## The diagram skill, charts on Opus, and iTerm2's bidi (2026-11-30)
 
 **Question.** The coverage eval (next section) left three bugs this fixes:
