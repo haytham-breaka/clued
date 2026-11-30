@@ -20,7 +20,7 @@ export type Style = {
  * right to left, so its line goes on the right. `image`: the span's cells are row `row` of an image
  * (inline-images.ts); `skip`: it is on screen already, so the frame steps over its cells.
  */
-export type Span = { text: string; style?: Style; action?: () => void; noCopy?: boolean; ltr?: boolean; units?: Unit[]; rtl?: boolean; image?: { id: string; row: number; skip?: boolean } }
+export type Span = { text: string; style?: Style; action?: () => void; noCopy?: boolean; ltr?: boolean; units?: Unit[]; rtl?: boolean; edge?: boolean; image?: { id: string; row: number; skip?: boolean } }
 export type Line = Span[]
 
 export const C = {

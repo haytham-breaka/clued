@@ -84,7 +84,7 @@ import type { Agent, AgentEntry } from './panel.ts'
 import type { Kept, SessionInfo, Turn } from './session.ts'
 import { C, cellText, cells, charCells, clip, clipLine, fitHint, lineCells, markCells, pad, sgr, wrap } from './text.ts'
 import { commandEnd, menuRows, styleHead, styleLaidHead } from './command.ts'
-import { bidiMode, bidiSpan, cursorCell, hasRtl, indexAt, inputRow, modeSequences, paragraphDir } from './bidi.ts'
+import { bidiMode, bidiSpan, cursorCell, hasRtl, holdColumns, indexAt, inputRow, LTR_BLANK, modeSequences, paragraphDir } from './bidi.ts'
 import type { Hint, Line, Span } from './text.ts'
 
 // ---- Options ---------------------------------------------------------------------
@@ -3604,12 +3604,15 @@ function keepChatFrame() {
 function lineText(line: Line, w: number, row: number, x: number): string {
   let s = ''
   let used = 0
+  // A column's edge (the gap before a panel row's time), on a line with right-to-left text, for a
+  // terminal that reorders whole rows: a blank it reads as left to right (see holdColumns).
+  const edges = bidiMode() === 'terminal' && line.some(sp => sp.edge) && hasRtl(line.map(sp => sp.text).join(''))
   // A span drawn as it came (a preview, a title) with right-to-left words in it: reordered in its own cells.
   for (const sp of clipLine(line, w).map(bidiSpan)) {
     const cw = cells(sp.text)
     if (sp.action && cw) regions.push({ row, x0: x + used + 1, x1: x + used + cw, action: sp.action })
     // An image's cells it is already drawn in: stepped over, not wiped.
-    s += sgr(sp.style) + (sp.image?.skip ? `\x1b[${cw}C` : sp.text)
+    s += sgr(sp.style) + (sp.image?.skip ? `\x1b[${cw}C` : edges && sp.edge ? sp.text.replace(' ', LTR_BLANK) : sp.text)
     used += cw
   }
   return s + sgr() + ' '.repeat(Math.max(0, w - used))
@@ -4058,6 +4061,8 @@ function paint() {
   })
 
 
+  // A terminal that reorders whole rows itself (CLUED_BIDI=terminal) keeps each column's text in its cells.
+  if (bidiMode() === 'terminal') frame.forEach((f, r) => (frame[r] = holdColumns(f, overlays.filter(o => o.row === r + 1).map(o => o.text).join(''))))
   // Only the rows that changed since the last frame are written (with what is drawn over them): a
   // frame of a long chat is 13 KB, and most frames change a few rows. All of them after anything else
   // drew on the screen (a resize, the session picker), when images are drawn or taken off, and once
@@ -4120,11 +4125,12 @@ function paintPicker(W: number, H: number) {
     L.push([
       { text: on ? ' ▸ ' : '   ', style: { fg: C.cyan }, action: open },
       { text: clip(titles[idx] ?? s.title, W - 20), style: on ? { bold: true, fg: C.cyan } : {}, action: open },
-      { text: `  ${ago(s.mtime)}`, style: { fg: C.gray }, action: open },
+      // Its first blank is the edge of the time's column (see holdColumns).
+      { text: `  ${ago(s.mtime)}`, style: { fg: C.gray }, action: open, edge: true },
     ])
   })
   let buf = '\x1b[?2026h\x1b[?25l'
-  for (let r = 0; r < H; r++) buf += `\x1b[${r + 1};1H` + lineText(L[r] ?? [], W, r + 1, 0)
+  for (let r = 0; r < H; r++) buf += `\x1b[${r + 1};1H` + holdColumns(lineText(L[r] ?? [], W, r + 1, 0))
   out.write(buf + '\x1b[?2026l')
 }
 

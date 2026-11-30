@@ -79,9 +79,13 @@ describe('reorder: a row as a terminal with its own bidi draws it', () => {
     assert.ok(crossings(row(`${AR} │ hello`, 13), 6, 'auto').length > 0)
   })
 
-  test('bidi controls written by a fix are taken into account: isolates keep each side to itself', () => {
+  test('bidi controls a terminal keeps are taken into account (isolates keep each side to itself); iTerm2 drops them', () => {
     const r = row(`⁨${AR}⁩ │ ⁨${AR}⁩`, 13)
-    assert.deepEqual(crossings(r, 6, 'ltr'), [])
+    assert.deepEqual(crossings(r, 6, 'ltr', true), [])
+    // iTerm2 drops them as they come (IGNORED), so they never reach its bidi: the row mixes as without them.
+    assert.ok(crossings(r, 6, 'ltr').length > 0)
+    // A blank it reads as left to right (U+2800) does the job there.
+    assert.deepEqual(crossings(row(`${AR}\u2800│\u2800${AR}`, 13), 6, 'ltr'), [])
   })
 
   test('a wide character keeps both its columns', () => {

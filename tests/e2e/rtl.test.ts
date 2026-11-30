@@ -124,7 +124,8 @@ describe('right-to-left text', () => {
     withApp({ unfocused: true, env: { CLUED_BIDI: 'terminal' } }, async app => {
       await app.send(MESSAGE)
       const s = await app.waitIdle('npm test')
-      assert.ok(s.split('\n').some(r => r.endsWith(`│ ${MESSAGE} │`)), s)
+      // The blanks either side of the bubble's edges are U+2800, which a reordering terminal reads as left to right.
+      assert.ok(s.split('\n').some(r => r.includes(`│\u2800${MESSAGE}\u2800│`)), s)
       assert.ok(!app.output().includes('\x1b[8l'))
     }))
 })

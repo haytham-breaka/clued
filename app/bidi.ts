@@ -323,6 +323,85 @@ export function bidiParagraphs(lines: Line[], para: number[]): Line[] {
   })
 }
 
+// ---- Screen rows, for a terminal that reorders them -------------------------------
+
+/**
+ * A blank cell that is a strong left-to-right letter to the bidi algorithm: U+2800 BRAILLE PATTERN
+ * BLANK (Bidi_Class L, one cell, no ink). The marks made for the job (LRM, LRI…PDI) can't do it:
+ * iTerm2 drops them as they come (its default-ignorable set: U+200C–200F, U+202A–202E,
+ * U+2060–206F), so they never reach its bidi.
+ */
+export const LTR_BLANK = '⠀'
+
+const isStrong = (ch: string) => {
+  const t = bidi.getBidiCharTypeName(ch)
+  return t === 'L' ? 'L' : t === 'R' || t === 'AL' ? 'R' : ''
+}
+
+/**
+ * A screen row as `terminal` mode writes it. A terminal that reorders by itself (iTerm2, macOS
+ * Terminal, Konsole, mlterm) takes each whole screen row as one paragraph, the panel and the chat
+ * together. So on a row with right-to-left text, some blank cells become LTR_BLANK, which keeps
+ * each column's text in its own cells:
+ * - the first blank before the row's first strong letter, when that letter reads right to left:
+ *   the row's direction is left to right, so a terminal that takes it from the first letter doesn't
+ *   mirror the whole row;
+ * - the blanks either side of each │ (the panel's divider, a bubble's edges, a table's columns): a
+ *   right-to-left run, or a number after one, never joins text across it;
+ * - the first blank of a span marked `edge` (lineText in main.ts does it, on a line with right-to-left
+ *   text), such as the gap before a panel row's time: a number there doesn't join the text before it.
+ * Same cells, same width: only what a blank cell holds changes. Other modes get the row unchanged.
+ */
+/** An escape sequence: CSI (its final byte kept), OSC, DCS/APC/PM/SOS, or a two-byte one. */
+const ESC = /\x1b(?:\[[0-?]*[ -/]*([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)|[P_^X][^\x1b]*\x1b\\|.)/sy
+
+export function holdColumns(row: string, also = ''): string {
+  if (mode !== 'terminal' || !(hasRtl(row) || hasRtl(also))) return row
+  // The row's printable characters: where each is in the string, and whether the one before it is
+  // in the cell just left of it (no cursor move between them).
+  const at: number[] = []
+  const next: boolean[] = []
+  let joined = false
+  for (let i = 0; i < row.length; ) {
+    if (row[i] === '\x1b') {
+      ESC.lastIndex = i
+      const m = ESC.exec(row)
+      const n = m ? m[0].length : 1
+      // SGR keeps the cursor where it is; any other CSI may move it.
+      if (m?.[1] && m[1] !== 'm') joined = false
+      i += n
+      continue
+    }
+    const ch = String.fromCodePoint(row.codePointAt(i)!)
+    if (ch >= ' ' && !isMark(ch) && !isControl(ch)) {
+      at.push(i)
+      next.push(joined)
+      joined = true
+    }
+    i += ch.length
+  }
+  const chars = at.map(i => String.fromCodePoint(row.codePointAt(i)!))
+  const blanks = new Set<number>()
+  const first = chars.findIndex(ch => isStrong(ch))
+  if (first >= 0 && isStrong(chars[first]!) === 'R') {
+    const b = chars.findIndex(ch => ch === ' ')
+    if (b >= 0 && b < first) blanks.add(b)
+  }
+  chars.forEach((ch, k) => {
+    if (ch !== '│') return
+    if (k > 0 && next[k] && chars[k - 1] === ' ') blanks.add(k - 1)
+    if (k + 1 < chars.length && next[k + 1] && chars[k + 1] === ' ') blanks.add(k + 1)
+  })
+  if (!blanks.size) return row
+  let out = ''
+  let from = 0
+  for (const k of [...blanks].sort((a, b) => a - b)) {
+    out += row.slice(from, at[k]) + LTR_BLANK
+    from = at[k]! + 1
+  }
+  return out + row.slice(from)
+}
+
 /** Reordered text, by itself: for a span drawn as it came (a preview, a title). */
 const seen = new Map<string, string>()
 export function bidiText(text: string): string {

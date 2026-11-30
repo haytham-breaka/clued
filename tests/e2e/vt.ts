@@ -8,6 +8,9 @@
 // reorder() then draws a row as a terminal with its own bidi does (iTerm2, macOS Terminal, Konsole,
 // mlterm): the whole screen row as one paragraph through the Unicode Bidirectional Algorithm. It uses
 // the vendored bidi-js (the reference UBA), never clued's own layout code (app/bidi.ts).
+// It reads the row as iTerm2 keeps it: iTerm2 drops the default-ignorable characters as they come
+// (ZWNJ to RLM U+200C–200F, the embeddings U+202A–202E, U+2060–206F with the isolates), so they never
+// reach its bidi; `keep` reads them as a terminal that stores them would.
 
 import bidiFactory from '../../app/vendor/bidi-js.mjs'
 import { cells } from '../../app/text.ts'
@@ -223,14 +226,19 @@ export type Reordered = { at: number[]; visual: string }
  * (UAX #9, L1 and L2 included), applied to whole cells, so a mark stays on its letter and a wide
  * character keeps its two columns.
  */
-export function reorder(row: Cell[], base: 'auto' | 'ltr' = 'auto'): Reordered {
+/** What iTerm2 drops as it reads (iTermIsIgnorableCharacter, iTermCharacterSets.m): never stored, never reordered. */
+export const IGNORED = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8]/gu
+
+export function reorder(row: Cell[], base: 'auto' | 'ltr' = 'auto', keep = false): Reordered {
   // The row's string, and the cell each code unit comes from (the right halves of wide cells carry none).
   let str = ''
   const owner: number[] = []
   row.forEach((c, k) => {
     if (c.w === 0 && c.text === '') return
-    for (let u = 0; u < c.text.length; u++) owner.push(k)
-    str += c.text
+    // A cell is never empty here: a control rides on the character before it.
+    const t = keep ? c.text : c.text.replace(IGNORED, '') || ' '
+    for (let u = 0; u < t.length; u++) owner.push(k)
+    str += t
   })
   const levels = bidi.getEmbeddingLevels(str, base)
   const order = [...str].length ? Array.from({ length: str.length }, (_, u) => u) : []
@@ -260,8 +268,8 @@ export function reorder(row: Cell[], base: 'auto' | 'ltr' = 'auto'): Reordered {
  * The cells of a row that a reordering terminal moves to the other side of column `div` (0-based, the
  * panel's divider): none may cross it, and the divider stays put. Spaces don't count.
  */
-export function crossings(row: Cell[], div: number, base: 'auto' | 'ltr' = 'auto'): { col: number; to: number; text: string }[] {
-  const { at } = reorder(row, base)
+export function crossings(row: Cell[], div: number, base: 'auto' | 'ltr' = 'auto', keep = false): { col: number; to: number; text: string }[] {
+  const { at } = reorder(row, base, keep)
   const side = (c: number) => (c < div ? -1 : c > div ? 1 : 0)
   const out: { col: number; to: number; text: string }[] = []
   row.forEach((c, k) => {

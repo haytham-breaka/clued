@@ -355,7 +355,7 @@ export function grownRows(line: Line, max = GROW_LINES): Line[] {
     }
     const used = spans.reduce((n, sp) => n + cells(sp.text), 0)
     const gap = { text: ' '.repeat(Math.max(0, room - used)) }
-    out.push(out.length ? [{ text: ' '.repeat(leadW) }, ...spans, gap] : [...left.slice(0, k), ...spans, gap, ...(rightW ? [{ text: ' ' }, ...right] : [])])
+    out.push(out.length ? [{ text: ' '.repeat(leadW) }, ...spans, gap] : [...left.slice(0, k), ...spans, gap, ...(rightW ? [{ text: ' ', edge: true }, ...right] : [])])
   }
   return out.length ? out : [line]
 }
@@ -382,7 +382,8 @@ function row(width: number, left: Span[], right: Span[] = []): Line {
     }
   }
   if (room > 0) out.push({ text: ' '.repeat(room) })
-  if (rightW) out.push({ text: ' ' }, ...right)
+  // The gap before the time: a column's edge, for a terminal that reorders whole rows (see holdColumns).
+  if (rightW) out.push({ text: ' ', edge: true }, ...right)
   if (isCut) cuts.set(out, { width, left, right })
   return out
 }

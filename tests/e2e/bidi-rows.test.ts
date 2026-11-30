@@ -11,7 +11,8 @@ import { before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { launch } from './harness.ts'
 import type { App } from './harness.ts'
-import { crossings, reorder, Vt } from './vt.ts'
+import { crossings, IGNORED, reorder, Vt } from './vt.ts'
+import { LTR_BLANK } from '../../app/bidi.ts'
 import type { Cell } from './vt.ts'
 
 const W = 120
@@ -87,10 +88,14 @@ const MODES = [
 
 /**
  * The bug of 2026-11-30 (found in iTerm2): with CLUED_BIDI=terminal the panel and the chat share each
- * screen row, and a terminal that reorders whole rows takes an Arabic panel row and the chat beside it
- * as one paragraph, so their cells change sides. Fixed separately; then these pass.
+ * screen row, and a terminal that reorders whole rows took an Arabic panel row and the chat beside it
+ * as one paragraph, so their cells changed sides. clued now writes a blank the terminal reads as left
+ * to right (U+2800) at the row's start and beside each │ on such rows (holdColumns in app/bidi.ts).
  */
-const ITERM_BUG = 'iTerm2 per-row bidi: an Arabic panel row and the chat beside it reorder as one line (CLUED_BIDI=terminal), fixed separately'
+/** A panel row's time (↩ 11:39), and where it is written. */
+const times = (row: Cell[]) => [...text(row).matchAll(/\d{1,2}:\d{2}/g)].map(m => m.index!)
+/** The row as written, without the blanks clued wrote for the reordering terminal. */
+const plain = (row: Cell[]) => row.map(c => ({ ...c, text: c.text.replaceAll(LTR_BLANK, ' ') }))
 
 describe('right-to-left text keeps to its column, in every mode', { concurrency: 3 }, () => {
   for (const mode of MODES) {
@@ -122,7 +127,7 @@ describe('right-to-left text keeps to its column, in every mode', { concurrency:
       if (mode.bidi === 'terminal') {
         for (const base of ['auto', 'ltr'] as const) {
           // A terminal that reorders whole rows, taking each row's direction from its first strong letter (auto) or always LTR.
-          test(`2. a terminal that reorders each screen row (base ${base}): every cell stays on its side of the divider`, { todo: ITERM_BUG }, () => {
+          test(`2. a terminal that reorders each screen row (base ${base}): every cell stays on its side of the divider`, () => {
             const report: string[] = []
             for (const [name, sh] of Object.entries(shots)) {
               const bad = sh.vt.rows.map((r, i) => (crossings(r, sh.div, base).length ? i : -1)).filter(i => i >= 0)
@@ -130,17 +135,53 @@ describe('right-to-left text keeps to its column, in every mode', { concurrency:
             }
             assert.deepEqual(report, [], report.join('\n\n'))
           })
+
+          test(`2b. the same terminal (base ${base}): a panel row's time stays in its column, after Arabic words`, () => {
+            let seen = 0
+            for (const sh of Object.values(shots))
+              for (const r of sh.vt.rows) {
+                const panel = r.slice(0, sh.div)
+                if (!RTL.test(text(panel))) continue
+                for (const k of times(panel)) {
+                  seen++
+                  const { at } = reorder(r, base)
+                  // Each digit of the time where it was written, so it reads at the row's right as before.
+                  for (let d = 0; d < 5; d++) assert.equal(at[k + d], k + d, `${text(r)}\n${reorder(r, base).visual}`)
+                }
+              }
+            assert.ok(seen > 0, 'an Arabic panel row with a time')
+          })
+
+          test(`2c. the blanks do it, not marks (base ${base}): without them the rows mix again, and an LRM or isolates in their place would do nothing in iTerm2`, () => {
+            const all = Object.values(shots).flatMap(sh => sh.vt.rows.map(r => ({ r, div: sh.div })))
+            const mixed = (f: (r: Cell[]) => Cell[], keep = false) => all.filter(({ r, div }) => crossings(f(r), div, base, keep).length).length
+            const timeMoved = (f: (r: Cell[]) => Cell[]) =>
+              all.filter(({ r, div }) => RTL.test(text(r.slice(0, div))) && times(r.slice(0, div)).some(k => reorder(f(r), base).at[k] !== k)).length
+            assert.equal(mixed(r => r), 0)
+            assert.ok(mixed(plain) > 0, 'the bug comes back without the blanks')
+            assert.equal(timeMoved(r => r), 0)
+            assert.ok(timeMoved(plain) > 0, 'without them a time after Arabic words moves')
+            // iTerm2 drops LRM, RLM and the isolates as it reads them (IGNORED): in the blanks' place the rows mix as before.
+            assert.equal('\u200e\u200f\u2066\u2067\u2068\u2069'.match(IGNORED)?.length, 6)
+            const lrm = (r: Cell[]) => plain(r).map((c, k) => (r[k]!.text === LTR_BLANK ? { ...c, text: ' \u200e' } : c))
+            assert.equal(mixed(lrm), mixed(plain))
+            // A terminal that kept them would be helped: the model of iTerm2, not the UBA, makes the difference.
+            assert.ok(mixed(lrm, true) < mixed(plain, true))
+          })
         }
       } else {
         test('2. a terminal that draws cells as they come: nothing moves, so the grid is what shows; VTE is told not to reorder', () => {
           // Such a terminal moves no cell: clued's column is the screen's, and check 1 is the whole of it.
           if (mode.bidi === 'app') assert.ok(shot.out.includes('\x1b[8l'))
           else assert.ok(!shot.out.includes('\x1b[8l'))
+          // The blanks for a reordering terminal are written in terminal mode only: this mode's output is as before.
+          for (const sh of Object.values(shots)) assert.ok(!sh.out.includes(LTR_BLANK))
         })
       }
 
       test('3. the Arabic reads in the order the mode promises, joined by clued only under CLUED_ARABIC=app', () => {
-        const chatOf = (sh: Shot) => sh.vt.rows.map(r => side(r, sh.div).chat.replace(/\s+$/, ''))
+        // The blanks clued writes for a reordering terminal (terminal mode) read as spaces here.
+        const chatOf = (sh: Shot) => sh.vt.rows.map(r => side(plain(r), sh.div).chat.replace(/\s+$/, ''))
         const has = (sh: Shot, want: string, how: 'end' | 'in') => {
           const rows = chatOf(sh).map(c => (mode.bidi === 'app' ? c.normalize('NFKC') : c))
           assert.ok(rows.some(c => (how === 'end' ? c.endsWith(want) : c.includes(want))), `${JSON.stringify(want)} not on screen:\n${chatOf(sh).join('\n')}`)
@@ -166,7 +207,7 @@ describe('right-to-left text keeps to its column, in every mode', { concurrency:
           assert.equal(joined, false, 'no presentation forms')
           if (mode.bidi === 'terminal') {
             // The reordering terminal, given the chat's cells alone, shows the message the right way round.
-            const bubble = shots.arabic.vt.rows.find(r => text(r.slice(shots.arabic.div + 1)).trimEnd().endsWith(`│ ${MESSAGE} │`))!
+            const bubble = shots.arabic.vt.rows.find(r => text(plain(r).slice(shots.arabic.div + 1)).trimEnd().endsWith(`│ ${MESSAGE} │`))!
             assert.ok(reorder(bubble.slice(shots.arabic.div + 1), 'auto').visual.includes(vis(MESSAGE)))
           }
         }

@@ -1,6 +1,6 @@
 import { afterEach, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { arabicMode, bidiLine, bidiMode, bidiSpan, bidiText, cursorCell, detectArabic, detectMode, hasRtl, indexAt, inputRow, isRtl, layout, lineDir, modeSequences, paragraphDir, setArabicMode, setBidiMode, shape } from '../../app/bidi.ts'
+import { arabicMode, bidiLine, bidiMode, bidiSpan, bidiText, cursorCell, detectArabic, detectMode, hasRtl, holdColumns, indexAt, LTR_BLANK, inputRow, isRtl, layout, lineDir, modeSequences, paragraphDir, setArabicMode, setBidiMode, shape } from '../../app/bidi.ts'
 import { cellText, cells, charCells, lineCells, markCells, wrap } from '../../app/text.ts'
 import type { Line } from '../../app/text.ts'
 import { markdown } from '../../app/markdown.ts'
@@ -404,5 +404,54 @@ describe('the input box', () => {
     const { clusters, width } = layout([{ text: 'aשb' }])
     assert.equal(width, 3)
     assert.deepEqual(clusters.map(c => [c.x, c.from, c.odd]), [[0, 0, false], [1, 1, true], [2, 2, false]])
+  })
+})
+
+describe('screen rows for a terminal that reorders them (holdColumns)', () => {
+  const B = LTR_BLANK
+  const SGR = '\x1b[0;38;5;239m'
+  // A panel row with Arabic, the divider, and a chat bubble with Arabic, as paint() writes it.
+  const row = `  ✓ ● أهلاً بك  ↩ 11:39${SGR}│\x1b[0m │ مرحبا │   `
+
+  test('only in terminal mode, and only on a row with right-to-left text: elsewhere the very same string', () => {
+    for (const m of ['app', 'off'] as const) {
+      setBidiMode(m)
+      assert.equal(holdColumns(row), row)
+      assert.equal(holdColumns(row, 'מה'), row)
+    }
+    setBidiMode('terminal')
+    const english = `  ✓ ● fix the build${SGR}│\x1b[0m │ ok │`
+    assert.equal(holdColumns(english), english)
+  })
+
+  test('the blanks either side of each │ become the left-to-right blank: same length, same cells, escapes untouched', () => {
+    setBidiMode('terminal')
+    const out = holdColumns(row)
+    assert.equal(out.length, row.length)
+    assert.equal(cells(out.replace(/\x1b\[[0-9;]*m/g, '')), cells(row.replace(/\x1b\[[0-9;]*m/g, '')))
+    assert.equal(out.replaceAll(B, ' '), row)
+    // Each blank beside a │ (past the SGR between them), and the row's first blank: ✓ and ● are neutral, so its first strong letter is Arabic.
+    assert.equal(out, `${B} ✓ ● أهلاً بك  ↩ 11:39${SGR}│\x1b[0m${B}│${B}مرحبا${B}│${B}  `)
+  })
+
+  test("a row whose first strong letter is left to right keeps its first blank; a blank past a cursor move isn't the │'s neighbour", () => {
+    setBidiMode('terminal')
+    assert.equal(holdColumns('  fix מה'), '  fix מה')
+    assert.equal(holdColumns('x│\x1b[3C מה'), 'x│\x1b[3C מה')
+    assert.equal(holdColumns('│ מה'), `│${B}מה`)
+    // A row with no blank before its first Arabic letter can't be helped there; the │ still can.
+    assert.equal(holdColumns('מה │ x'), `מה${B}│${B}x`)
+    // The text that will be written over the row later (an overlay) counts as the row's.
+    assert.equal(holdColumns(' a │ 12', 'מה'), ` a${B}│${B}12`)
+    // OSC (a link) and other escapes are read past.
+    assert.equal(holdColumns('\x1b]8;;file:///tmp/x\x07מה\x1b]8;;\x07 │ x'), `\x1b]8;;file:///tmp/x\x07מה\x1b]8;;\x07${B}│${B}x`)
+  })
+
+  test('the left-to-right blank is one cell, and a strong left-to-right letter to the bidi algorithm', () => {
+    assert.equal(cells(B), 1)
+    assert.equal(hasRtl(B), false)
+    // In the reference UBA, a blank between two Arabic words splits them into two runs only when it is the left-to-right blank.
+    assert.equal(layout([{ text: `אב${B}גד` }], 'ltr').spans.map(s => s.text).join(''), `בא${B}דג`)
+    assert.equal(layout([{ text: 'אב גד' }], 'ltr').spans.map(s => s.text).join(''), 'דג בא')
   })
 })
