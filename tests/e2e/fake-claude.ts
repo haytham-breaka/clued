@@ -835,6 +835,8 @@ async function scenario(m: Msg) {
   // An image in a reply ($FAKE_DIR/chart.png, a test writes it), a remote one, and a Mermaid diagram.
   if (t.includes('show me a chart'))
     return finish(m, `Here is the chart.\n\n![sales by month](${dir}/chart.png)\n\nA remote one stays a link: ![logo](https://example.com/logo.png)`)
+  // A reply the test wrote itself ($FAKE_DIR/reply.md): any Markdown, images and diagrams among it.
+  if (t.includes('say the reply file')) return finish(m, readFileSync(`${dir}/reply.md`, 'utf8'))
   if (t.includes('draw a diagram')) return finish(m, ['The flow:', '', '```mermaid', 'graph TD', '  A --> B', '```', '', 'That is it.'].join('\n'))
   // A code change as a unified diff ($FAKE_DIR/reply.diff, a test writes it).
   if (t.includes('show me a diff')) return finish(m, ['Here is the change:', '', '```diff', readFileSync(`${dir}/reply.diff`, 'utf8'), '```', '', 'That is all.'].join('\n'))
