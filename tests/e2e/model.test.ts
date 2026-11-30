@@ -101,6 +101,42 @@ describe('/model', () => {
       assert.equal(starts(app).length, 1, 'no restart')
     }))
 
+  test('/effort works as /model: alone the same card, /effort <level> straight away, the menu completes the levels', () =>
+    withApp({}, async app => {
+      await app.send('hello')
+      await app.waitFor('Echo: hello')
+      // /effort <level>: the running Claude Code, no restart.
+      await app.send('/effort max')
+      await app.waitFor('Max effort')
+      assert.deepEqual(requests(app, 'apply_flag_settings').map(r => r.settings), [{ effortLevel: 'max' }])
+      // A level the model doesn't have is refused, with the ones it has.
+      await app.send('/effort xhigh')
+      await app.waitFor('No “xhigh” effort for Default (recommended): low, medium, high, max.')
+      assert.equal(requests(app, 'apply_flag_settings').length, 1)
+      // The slash menu completes the levels, the one in use ticked.
+      app.type('/effort m')
+      let s = await app.waitFor('/effort medium')
+      assert.match(rowOf(s, '/effort medium'), /Medium effort/)
+      assert.match(rowOf(s, '/effort max'), /Max effort ✔/)
+      app.keys('Enter')
+      await app.waitFor(() => requests(app, 'apply_flag_settings').length === 2)
+      assert.deepEqual(requests(app, 'apply_flag_settings')[1].settings, { effortLevel: 'medium' })
+      // /effort alone: the /model card, ←/→ for the effort.
+      await app.send('/effort')
+      s = await app.waitFor('Select model')
+      assert.match(rowOf(s, 'Medium effort'), /\[medium\]/)
+      app.keys('Left', 'Enter')
+      await app.waitFor(() => requests(app, 'apply_flag_settings').length === 3)
+      assert.deepEqual(requests(app, 'apply_flag_settings')[2].settings, { effortLevel: 'low' })
+      // A model with no levels says so.
+      await app.send('/model quick')
+      await app.waitFor(' Quick 1.5  s1')
+      await app.send('/effort high')
+      await app.waitFor('Quick 1.5 has no effort levels.')
+      assert.equal(starts(app).length, 1, 'no restart')
+      await app.waitFor(() => kept(app.home, 's1').effort === 'low')
+    }))
+
   test('a Claude Code without set_model is started again on the session with --model and --effort', () =>
     withApp({ env: { FAKE_NO_SET_MODEL: '1' } }, async app => {
       await app.send('hello')

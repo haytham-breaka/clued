@@ -33,7 +33,7 @@ In `/bug`, the input box edits the field picked in the view: Tab and Shift+Tab (
 
 In the game (Ctrl+G), the arrows or WASD steer, Space pauses and plays on (or starts a new run after one ends), and Enter starts a new run too. Every other key goes to the game and does nothing, so nothing reaches the input box; Esc, Ctrl+G or `← back` goes back to the chat. Ctrl+C still interrupts Claude.
 
-On the `/model` card, ↑/↓ (or a number) picks a model, ←/→ changes the effort, and Enter or a click switches. Esc cancels.
+On the `/model` card (`/effort` opens it too), ↑/↓ (or a number) picks a model, ←/→ changes the effort, and Enter or a click switches. Esc cancels.
 
 ## Selecting text
 

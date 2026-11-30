@@ -408,6 +408,16 @@ describe('app', () => {
       await app.waitFor(() => box().slice(-2).join('|') === 'line oneX|line two')
       app.keys('Down')
       await expect('Message Claude   (/ commands · Alt+Enter new line · Esc cancels a reply)')
+      // ↑ goes on past a /command brought back (its slash menu doesn't take the arrows), and ↓ comes back.
+      await app.send('/work')
+      app.keys('Up')
+      await expect('/work')
+      app.keys('Up')
+      await app.waitFor(() => box().slice(-2).join('|') === 'line oneX|line two')
+      app.keys('Down')
+      await expect('/work')
+      app.keys('Down')
+      await expect('Message Claude   (/ commands · Alt+Enter new line · Esc cancels a reply)')
       // Ctrl+C clears what you typed.
       app.type('scrap this')
       await expect('scrap this')

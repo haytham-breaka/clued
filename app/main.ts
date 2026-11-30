@@ -282,7 +282,7 @@ const S = {
 }
 
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-const OUR_COMMANDS = ['clear', 'resume', 'model', 'reload', 'update', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'bug', 'report', 'hold', 'queue', 'demo', 'btw', 'game']
+const OUR_COMMANDS = ['clear', 'resume', 'model', 'effort', 'reload', 'update', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'bug', 'report', 'hold', 'queue', 'demo', 'btw', 'game']
 /** /btw side questions: their own Claude Code each, their answers asides in the chat. */
 const btw = new Btw(() => draw())
 /** clued's own /help, /status, /plan, /diff, /copy and /export (headless Claude Code refuses them): cards in the chat. */
@@ -3316,9 +3316,14 @@ function imagePath(text: string): string | undefined {
 
 function menuItems(): string[] {
   if (S.search || S.bugView) return []
+  // A message brought back with ↑ (a /command among them): the arrows go on through what you sent.
+  if (S.historyAt >= 0 && S.text === S.history[S.historyAt]) return []
   // /model's argument: the models Claude Code listed, once you start typing one.
   const arg = S.text.match(/^\/model (\S+)$/)
   if (arg) return S.models.map(x => `model ${x.value}`).filter(c => c.startsWith(`model ${arg[1]}`)).slice(0, 8)
+  // /effort's argument: the levels of the model in use.
+  const level = S.text.match(/^\/effort (\S+)$/)
+  if (level) return effortLevels().map(l => `effort ${l}`).filter(c => c.startsWith(`effort ${level[1]}`))
   const m = S.text.match(/^\/(\S*)$/)
   if (!m) return []
   const all = [...new Set([...OUR_COMMANDS, ...S.commands, ...LOCAL_COMMANDS, ...PLUGIN_COMMANDS])]
@@ -3382,9 +3387,11 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
     S.menuAt = Math.min(S.menuAt, items.length - 1)
     items.forEach((c, i) => {
       const model = c.startsWith('model ') ? S.models.find(x => `model ${x.value}` === c) : undefined
+      const level = c.startsWith('effort ') ? c.slice(7) : ''
+      const note = model ? `${model.name}${model.about ? ` · ${model.about}` : ''}` : level ? `${effortLabel(level)}${level === effortLevel ? ' ✔' : ''}` : ''
       L.push([
         { text: ` /${c} `, style: i === S.menuAt ? { inverse: true, ...COMMAND } : { fg: C.gray }, action: () => { S.text = `/${c} `; S.cursor = S.text.length; draw() } },
-        ...(model ? [{ text: clip(`  ${model.name}${model.about ? ` · ${model.about}` : ''}`, Math.max(0, w - cells(c) - 3)), style: { fg: C.faint } }] : []),
+        ...(note ? [{ text: clip(`  ${note}`, Math.max(0, w - cells(c) - 3)), style: { fg: C.faint } }] : []),
       ])
     })
   }
@@ -4244,6 +4251,15 @@ function rememberEffort(level: string) {
   keep()
 }
 
+/** Claude Code's effort levels, for /effort before it has listed its models. */
+const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
+
+/** The model in use, as Claude Code listed it (undefined before it has). */
+const modelInUse = () => S.models[currentAt(S.models, flagOf('--model') ?? settingsModel, S.model)]
+
+/** The effort levels /effort offers: the model in use's, or all of them while its levels aren't known. */
+const effortLevels = () => (S.models.length ? (modelInUse()?.efforts ?? EFFORT_LEVELS) : EFFORT_LEVELS)
+
 /** The effort level from now on (apply_flag_settings); a Claude Code that can't is started again with --effort. */
 function switchEffort(level: string, model = '') {
   const say = () => toast(`${model ? `Model: ${model} · ${effortLabel(level).toLowerCase()}` : effortLabel(level)}`)
@@ -4308,6 +4324,22 @@ function runCommand(text: string): boolean {
       S.picker = { sessions: listSessions(cwd), at: 0 }
       draw()
       return true
+    case 'effort': {
+      // As /model: alone it opens the same card (←/→ the effort); /effort <level> sets it straight away.
+      const want = arg.trim().toLowerCase()
+      const m = modelInUse()
+      const levels = effortLevels()
+      if (!want) {
+        if (!S.models.length) toast(`Claude Code has not listed its models yet. /effort <level> sets it: ${EFFORT_LEVELS.join(', ')}.`)
+        else {
+          S.modelPicker = newPicker(S.models, currentAt(S.models, flagOf('--model') ?? settingsModel, S.model), effortLevel)
+          draw()
+        }
+      } else if (m && !m.efforts.length) toast(`${m.name} has no effort levels.`)
+      else if (!levels.includes(want)) toast(`No “${want}” effort${m ? ` for ${m.name}` : ''}: ${levels.join(', ')}.`)
+      else switchEffort(want)
+      return true
+    }
     case 'model':
       if (arg) switchModel(arg)
       else if (!S.models.length) toast('Claude Code has not listed its models yet. /model <name> switches: opus, sonnet, haiku or a model id.')
