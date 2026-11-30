@@ -203,6 +203,25 @@ async function scenario(m: Msg) {
   const cwd = process.cwd()
   if (usability)
     return usability.usability(m, { dir, cwd, sessionId, out, say, tool, toolResult, result: () => result(), tag, release, topics, textOf })
+  // Notifications (notify-terminals.test.ts): "notify-case ask <question>" replies asking it (its topic
+  // on you), "notify-case done <text>" a finished reply, "notify-case perm <what>" a permission for a
+  // Bash command described so; "notify-case later …" first waits for release-notify. \t and \e in the
+  // text become a tab and an ESC.
+  if (t.startsWith('notify-case ')) {
+    let [, kind = '', ...rest] = m.text.split(' ')
+    if (kind === 'later') {
+      await release('notify')
+      ;[kind = '', ...rest] = rest
+    }
+    const text = rest.join(' ').replace(/\\t/g, '\t').replace(/\\e/g, '\x1b')
+    if (kind === 'perm') {
+      const id = `perm-${Date.now()}`
+      out({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'make deploy', description: text } } })
+      const allow = await new Promise<boolean>(r => permissions.set(id, r))
+      return finish(m, allow ? 'Permission was allowed.' : 'Permission was denied.')
+    }
+    return finish(m, text, kind === 'ask' ? 'me' : 'done')
+  }
   // A reply drafted only in thinking: the tag settles the message, but no text for it arrives.
   if (t.includes('think it only')) {
     say(tag([{ id: m.topic, status: 'done' }]))
