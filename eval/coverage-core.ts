@@ -72,6 +72,8 @@ export type CovRun = {
   scenario: string; set: SetName; arm: string; rep: number; model?: string; startedAt: string; wallMs: number; timedOut: boolean
   sent: Sent[]; texts: TextBlock[]; tools: ToolUse[]; results: Result[]; side: Side[]
   restarts: { t: number; sessionId: string; bgRunning: number; stepsBefore?: number; doneBefore?: boolean }[]
+  /** A only: the app's "you didn't reply to …" asks (askForLost), and the topics each named. */
+  askedLost?: { t: number; topics: string[] }[]
   watched: { t: number; file: string; sha: string }[]
   images: Record<string, ImageInfo>; mermaid: Record<string, MermaidInfo>
   checks: { name: string; msg?: string; ok: boolean; detail?: string }[]
@@ -292,7 +294,10 @@ export function transcript(sc: CovScenario, run: CovRun): string {
   for (const r of run.restarts) items.push({ t: r.t, line: '(here the assistant was restarted, as after an app reload: a background agent that was still running was stopped)' })
   for (const x of run.texts.filter(x => !x.sub)) {
     const text = rendered(x.text, run.images)
-    if (text) items.push({ t: x.t, line: `assistant:\n${text}` })
+    // A reaction in the tag shows under the user's message, as the app shows it (only a top-level "react").
+    const react = tagReact(x.text)
+    if (react) items.push({ t: x.t, line: `assistant reacted ${react} to the user's latest message` })
+    if (text) items.push({ t: x.t + 0.5, line: `assistant:\n${text}` })
   }
   for (const sd of run.side) items.push({ t: sd.t + 1, line: sd.error ? `assistant (side answer, shown apart from the conversation): failed: ${sd.error}` : `assistant (side answer, shown apart from the conversation):\n${rendered(sd.answer, run.images)}` })
   return items.sort((a, b) => a.t - b.t).map(x => x.line).join('\n\n')

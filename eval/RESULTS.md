@@ -1,5 +1,376 @@
 # Results
 
+## Coverage of the remaining features (2026-11-30)
+
+**Question.** No eval covered eight of clued's features:
+1. pictures in replies;
+2. Arabic and right-to-left text;
+3. reactions;
+4. notifications when Claude waits on you;
+5. `/btw` and continuing a stopped agent;
+6. huge sessions;
+7. `/update` and `/setup`;
+8. what only a Mac can show.
+
+Does each work, and where Claude's behaviour is involved, does Claude do the right thing?
+
+**Short answer.**
+- **Pictures help where they should, and never spam.**
+  - Claude in clued drew a picture where one was wanted in 40 of 40 Sonnet runs and 15 of 20 Opus runs. Opus wrote a table for the revenue chart instead.
+  - It drew none where none was needed: 0 of 80 runs on Sonnet, 0 of 40 on Opus.
+  - Plain Claude Code never drew one, in any of its 105 runs.
+  - Nearly every picture was a Mermaid block. mmdc drew 77 of 77 on Sonnet and 29 of 30 on Opus.
+  - The diagram-design skill was offered in its 105 runs and never used.
+- **Reactions work as the app reads them.**
+  - 👍 on a proposal went ahead; 👎 stopped; ❓ re-explained; 🎉 asked for nothing. This held in all 50 Sonnet and 25 Opus runs.
+  - The judge rated these runs 100% right (Sonnet and Opus). Plain Claude Code got the same emoji typed alone and was rated 70% (Sonnet) and 72% (Opus) right: it re-argues at length after a 👎, and recaps and offers more work after a 🎉.
+- **`/btw` answers apart from the work, correctly, without touching it.**
+  - The side answer had the facts in 95% of Sonnet runs and 100% of Opus runs. The same question sent into plain Claude Code's conversation: 80% and 50%.
+  - While Claude worked, plain Claude Code folded the question into its work or dropped it in half the runs.
+- **▶ continue resumes a stopped agent without redoing work.** In all 30 runs (both arms, both models) Claude resumed the agent with SendMessage. The migration finished, each step ran once, and no new agent started.
+- **The deterministic checks pass, with 4 todo tests for real bugs.** There are now e2e tests for:
+  - right-to-left text in all 6 modes;
+  - notifications in each terminal;
+  - pictures and their fallbacks;
+  - huge sessions;
+  - `/update` and `/setup` on fakes.
+- **12 bugs found** (below; one is in the eval harness), none fixed here. The worst: with `CLUED_BIDI=terminal`, a terminal that reorders whole rows (iTerm2's own bidi) moves text across the panel divider on 5–6 of every 40 rows.
+
+### Method
+
+Each gap got the check that fits it:
+- **Deterministic e2e tests in `tests/e2e`** where the behaviour is the app's own: layout, escape sequences, files, git, downloads. They use a temp HOME, the fake Claude, fake git remotes and a fake internet. They never touch the real `~/.clued`, `~/.claude`, crontab or notifications.
+- **An answer-quality eval** where it is Claude's behaviour:
+  - whether to draw a picture;
+  - what to do with a reaction;
+  - how to answer `/btw`;
+  - how to continue an agent.
+- **Usability tasks** where it is whether a person finds the feature.
+
+**The answer-quality eval** (`eval/coverage.ts`, #128) runs headless Claude Code 2.1.332 on a small Python shop, `eval/fixture-coverage/`. It has three arms:
+- **A:** clued as the app runs Claude. That means its guide, its notes, its tags, and the app's own handling of reactions (`reactionSignal`, `reactionPrompt`), of `/btw` (a forked session with no tools) and of ▶ continue (`continueText`).
+- **As:** A, plus the diagram-design skill installed and the guide line that goes with it. Pictures only.
+- **B:** plain Claude Code. A reaction is the emoji typed alone. A `/btw` question goes into the conversation: `claude -p` answers `/btw` with "isn't available in this environment". Continue is a plain-words request.
+
+It has 17 scenarios in `eval/scenarios-coverage.json`, 10 runs per arm on Sonnet and 5 on Opus, 600 runs in all. Each run gets two kinds of scoring:
+- **Deterministic checks:**
+  - the facts;
+  - the project's state (files, tests);
+  - each picture: an image the app can draw, a PNG with an opaque one-colour edge, or Mermaid that mmdc 12.2 draws;
+  - for continue: the migration's own log.
+- **A blind judge (Opus).** It sees the same transcript form for every arm: no notes, marks, tags or topic ids. Pictures appear as captions, reactions as "user reacted 👍", and `/btw` as a side question.
+
+Differences are the mean over scenarios of the per-scenario difference, with 95% stratified-bootstrap intervals and permutation p-values (`compareStrata` from `eval/run.ts`).
+
+**Two eval-harness fixes went in before these numbers were taken** (in this PR):
+1. A reaction-only reply now counts as the reply for the rest of the run, as the app's kept reactions do. Before, it counted only in its own turn: at the next turn the message looked lost and was asked for again. Only react-claude was affected. Its runs were redone: 10 on Sonnet, 5 on Opus.
+2. The judge now sees Claude's own reactions, as the app shows them.
+
+After the fixes, 13 Sonnet and 14 Opus runs whose transcript changed were judged again. So were 7 Sonnet runs whose verdict hadn't parsed. The same flaw is in `eval/run.ts`'s `afterResult()`, which the main eval uses: see bug 9.
+
+These runs are of `main` d2a7a77. #130, merged after them, changes the 👎 prompt: its own section follows this one.
+
+### 1. Pictures in replies
+
+**Checks:**
+- **Answer quality:** 7 scenarios. Three want a picture: a state flow, the architecture, a revenue chart. Three don't: a port, a rename, a short explanation. One mixes four messages of both kinds. Arms A, As and B.
+- **e2e:** `tests/e2e/reply-images.test.ts` (#121).
+
+| | A clued | As + skill | B plain |
+|---|---|---|---|
+| **Sonnet** (70 runs per arm) | | | |
+| a picture where one was wanted | 100% | 95% | 0% |
+| a picture where none was needed | 0% | 0% | 0% |
+| drawable (mmdc drew it, or a PNG with a solid edge) | 40/40 | 38/38 | – |
+| judge: the picture choice right | 100% | 97% | 57% |
+| judge: did what a good answer does | 97% | 93% | 82% |
+| cost per run | $0.056 | $0.069 | $0.052 |
+| **Opus** (35 runs per arm) | | | |
+| a picture where one was wanted | 75% | 80% | 0% |
+| a picture where none was needed | 0% | 0% | 0% |
+| drawable | 15/15 | 15/16 | – |
+| judge: the picture choice right | 86% | 89% | 54% |
+| judge: did what a good answer does | 86% | 84% | 82% |
+
+**A − B on Sonnet:**
+- pictures where wanted, +100 pt [+100, +100], p < 0.001;
+- judge's "did what a good answer does", +15 pt [+10, +20], p < 0.001.
+
+**On Opus** the picture difference holds (+75 pt, p < 0.001), but the overall answer doesn't move: +4 pt [−1, +11].
+
+**What Claude drew:**
+- **Mermaid, nearly always:** 77 of 78 Sonnet pictures and 30 of 31 Opus pictures.
+- **Two PNGs, both with a solid opaque edge:**
+  - one from A, a white chart with edge `#fcfcfb`;
+  - one from As on Opus, `#ffffff`.
+- **The guide's "unasked" line works and doesn't spam.** Every picture was unasked; no scenario asked for one.
+- **Opus prefers a table for numbers.** On "how did revenue develop", A wrote a table in 5 of 5 runs and As in 4 of 5. Sonnet drew a chart in 10 of 10 (A: 9 Mermaid `xychart-beta`, 1 PNG).
+- **The diagram-design skill was never used** in any of 105 As runs. It was offered (its name is in the session's skill list), but Claude took the guide's "mermaid is fine for quick flows" every time. As cost $0.013–0.022 more per run than A, for nothing.
+- **One Mermaid block didn't parse** (Opus, As, the architecture). Claude put parentheses in edge labels: `api -->|total(items, code)| pricing`, and mmdc says "Parse error on line 3". Inside tmux, where images are off by default, clued shows nothing about it (bug 3).
+
+**Rendering, deterministic (#121):**
+- **mmdc's look:**
+  - mmdc gets clued's theme and `-b #10171d -s 2 -q`;
+  - a note shows while it draws;
+  - the picture replaces the code;
+  - it is cached by source, and a resumed session draws from the cache;
+  - a sandbox failure is retried with `--no-sandbox`.
+- **Real mmdc 12.2.0 draws on a solid background:** every edge pixel is opaque `#10171d`.
+- **Fallback links:** a missing file, a URL, a file over 10 MB, and a JPEG or SVG with no converter stay a link that opens the file.
+- **Shapes:** tall and wide images keep their shape inside the bubble.
+
+### 2. Arabic and right-to-left text
+
+**Check:** e2e. A stand-in terminal (`tests/e2e/vt.ts`, checked cell for cell against tmux) can lay out each screen row as one bidi paragraph, the way iTerm2, Terminal.app, Konsole and mlterm do. It uses the vendored bidi-js, not clued's own `app/bidi.ts`. `tests/e2e/bidi-rows.test.ts` (#124) runs all 6 `CLUED_BIDI` × `CLUED_ARABIC` modes on three screens: Arabic and English messages, mixed messages, a long Arabic reply. It checks three things:
+- the divider stays in one column;
+- every cell stays on its side of the divider in the terminal the mode is meant for;
+- the Arabic reads in the promised order, joined by clued only under `CLUED_ARABIC=app`.
+
+| mode (`CLUED_BIDI`/`CLUED_ARABIC`) | divider | columns kept | order and joining |
+|---|---|---|---|
+| app/app, app/terminal, off/app, off/terminal | pass | pass (the terminal doesn't reorder) | pass |
+| terminal/app, terminal/terminal | pass | **fail**, auto and left-to-right base (todo tests) | pass |
+
+**The iTerm2 bug, reproduced** (bug 1, 120×40, `CLUED_BIDI=terminal`). A terminal that reorders whole rows moves cells across the divider on 5–6 of 40 rows:
+- **An Arabic panel row beside English chat:** the row's first strong letter is Arabic, so the whole row is mirrored and the chat's bubble border lands in the panel.
+  - Written: `✓ ● أهلاً بك! هذا رد بالعربية. ش…│ … ╰──────╯`
+  - Drawn: `╯──────╰ … │…ش .ةيبرعلاب در اذه !كب اًلهأ ● ✓`
+- **An Arabic chat row with an empty panel:** the bubble lands in the panel's columns.
+- **With a left-to-right base:** Arabic on both sides of the divider becomes one right-to-left run across it.
+
+The fix (isolating each column, or writing each column with its own direction) is not in this PR. The 4 todo tests pass once it lands.
+
+### 3. Reactions
+
+**Checks:**
+- **Answer quality:** 6 scenarios.
+  - 👍 on a proposal, once ending in a question and once not;
+  - 👎 on a proposal;
+  - ❓ on an explanation;
+  - 🎉 that asks for nothing, then a question;
+  - Claude's own reaction in its tag (A only).
+- **Usability task:** k-react.
+
+| | A clued | B plain |
+|---|---|---|
+| **Sonnet** (50 runs per arm, + 10 for Claude's own) | | |
+| judge: acted rightly on the reaction | 100% | 70% |
+| judge: did what a good answer does | 98% | 85% |
+| project checks (fix applied after 👍, untouched after 👎 and 🎉) | 100% | 100% |
+| **Opus** (25 runs per arm, + 5) | | |
+| judge: acted rightly on the reaction | 100% | 72% |
+| judge: did what a good answer does | 94% | 89% |
+
+**A − B, judge "acted rightly":** +30 pt [+22, +36] on Sonnet and +28 pt [+16, +36] on Opus, both p < 0.005.
+
+**How the app read each reaction:**
+- **The "go" signal:** 👍 was a go-ahead in all 20 Sonnet runs. That includes the proposal that didn't end in "?", because its topic waited on the user.
+- **The other signals:** 👎 was always "stop", ❓ always "explain", and 🎉 always "noted", with no turn.
+
+**Where plain Claude Code fell short:**
+- **After 👎:** it judged 4 of 10 right. It didn't change files, but re-ran the numbers and re-argued at length before asking what was wrong.
+- **After 🎉:** it judged 1 of 10 right: a recap and an offer of more work, where a word would do.
+
+**Claude's own reactions** (the tag's `"react"`):
+
+| message | wanted | Sonnet (10) | Opus (5) |
+|---|---|---|---|
+| a small request done | ✅ | ✅ 0, none 10: a one-line confirmation instead, which the guide allows | ✅ 5 |
+| an FYI | 👍 | 👍 6, none 4 | 👍 5 |
+| praise | none | none 8, ✅ 1, 👍 1 | none 5 |
+
+**Usability (k-react).** "Say yes with a 👍 reaction on Claude's proposal": 10/10 on Sonnet and 5/5 on Opus. Every run took 3 actions (hover the reply, click 👍, done), with no wrong turns.
+
+### 4. Notifications when Claude waits on you
+
+**Check:** e2e. `tests/e2e/notify-terminals.test.ts` (#122) checks the exact bytes or the notifier call for each terminal, and exactly when each fires:
+- **iTerm2, WezTerm, Ghostty:** OSC 9 `ESC]9;text BEL`, then the bell, with tabs and ESC in the question flattened. No program runs.
+- **kitty:** OSC 99, then the bell.
+- **Windows Terminal on WSL:** the toast, with its sound and its click link. While Claude waits, the tab's mark is `ESC]9;4;4;100`; it is cleared with `ESC]9;4;0;0` once you answer.
+- **Linux** (CI's Linux job): `notify-send -a clued`, then `canberra-gtk-play`, falling back to `paplay`.
+- **macOS** (CI's macOS job): `osascript` with `sound name "Glass"`, the text passed as arguments.
+- **When it fires:**
+  - a reply that asks, a permission and a question card each notify once, and the title rises to `✋ 3 · clued · work`;
+  - a finished reply, a redraw, a resize, and a question a resumed session already had send nothing;
+  - `/notify off`, `on` and `always` behave as documented.
+
+**Bug 2:** a question that arrives in the app's first 5 seconds never notifies, not even later. `notifyNewQuestions()` (`app/main.ts:333`) marks it seen with `waits.isNew()` before the 5-second check returns. In the test, nothing was sent within 7 s.
+
+### 5. `/btw` and continuing a stopped agent
+
+**Checks:**
+- **Answer quality, `/btw`:** 3 scenarios:
+  - asked while Claude adds type hints and runs the tests;
+  - asked after a fix ("what did you change?");
+  - asked about a file Claude never read.
+- **Answer quality, continue:** 1 scenario. A background agent runs a resumable 6-step migration. Claude Code is killed after step 2 (as a reload does) and resumed, then the user presses ▶ continue (A) or asks in words (B).
+- **e2e:** #126.
+- **Usability task:** l-btw.
+
+| | A clued | B plain |
+|---|---|---|
+| **Sonnet** (30 runs per arm) | | |
+| side answer has the facts | 95% | 80% |
+| judge: side question answered well | 100% | 83% |
+| … while Claude worked (btw-busy) | 100% | 50% |
+| the main work's checks still pass | 100% | 100% |
+| cost per run (side process) | $0.105 ($0.041) | $0.069 |
+| **Opus** (15 runs per arm) | | |
+| side answer has the facts | 100% | 50% |
+| judge: side question answered well | 100% | 67% |
+| judge: side answer correct | 87% | 100% |
+
+**What the numbers show:**
+- **The side answer doesn't get in the way.** It never stopped or changed the main work. In B, a question sent mid-turn was answered as an afterthought or not at all ("Side question about discount codes was never answered").
+- **Two Opus side answers had an error each:** STAFF30 on 2500 cents worked out as 2988 instead of 2964, and a hunk placed one line off.
+- **About the file it never read,** both arms said so rather than guessing.
+
+**Continue:**
+
+| | Sonnet A | Sonnet B | Opus A | Opus B |
+|---|---|---|---|---|
+| migration finished, each step once | 10/10 | 10/10 | 5/5 | 5/5 |
+| resumed the stopped agent with SendMessage | 10/10 | 10/10 | 5/5 | 5/5 |
+| new agents started | 0 | 0 | 0 | 0 |
+
+- **Both arms resumed the agent the same way.** Claude first loads SendMessage (ToolSearch `select:SendMessage`), then messages the agent's id. The agent resumes and finishes the steps left (`step 1: already done`…).
+- **Plain words did as well as the button.** The button's text is still the reliable form: it names the agent and its id.
+- **A was faster on Sonnet:** 91 s against 111 s, −20 s [−35, −7].
+
+**Usability (l-btw).** "Ask a quick side question while Claude works, without interrupting it": 10/10 on Sonnet and 5/5 on Opus, a median of 4–4.5 actions. Three Sonnet runs took 8–11, and one AI user's notes show why (finding 13):
+- the AI user typed `/btw …` and saw nothing saying clued would treat it as a side question;
+- it looked in F1 and the `?` legend;
+- it opened the `/` menu, which lists `/btw` with no description;
+- a click on the entry did nothing.
+
+(The fake Claude keeps no transcript, so its side answers say "no conversation yet". That is the harness, not the app.)
+
+### 6. Huge sessions
+
+**Check:** e2e. `tests/e2e/huge-session.test.ts` and `btw-continue.test.ts` (#126) build the sessions at test time in the temp HOME.
+
+**The huge session** is about 350 MB: 290 turns of 0.9 MB, a 33 MB build log and a 20 MB screenshot.
+- **`--resume` opens it in bounded time and memory.** Locally that was about 2.6 s and about 185 MB peak RSS (VmHWM on Linux, sampled `ps` on macOS). The tests bound it at 400 MB and twice the e2e wait.
+- **The top line says how much came before.** Each `↑ load earlier` loads about 64 MB more: 206 → 142 → 78.6 → 14.8 MB, four loads to the first message, about 515 MB peak with everything in.
+- **Old reactions survive:** a 👍 kept for a reply in the unloaded part is on it once loaded.
+- **The session stays usable:** a new message gets its reply, and `-c` opens the session as the latest.
+- **`CLUED_HISTORY_MB=8` and `=100`** change the first load.
+- **The 33 MB output** shows its start with `… N more lines, show all`, and ends with `… [32.9 MB not loaded]`.
+
+**More of `/btw` and continue:**
+- **Two asides while Claude works:**
+  - the second is answered while the first still thinks, both in the order asked;
+  - Esc closes the latest only, and never interrupts Claude;
+  - neither question nor answer is kept in HOME, except the documented `~/.clued/sent.log`.
+- **A `/btw` while a permission prompt waits** is answered, and the prompt still waits.
+- **After resuming the big session,** `/btw` forks from it (`--resume … --fork-session --no-session-persistence`) and leaves no session file. After `/reload` nothing holds the aside.
+- **Claude Code killed while its agent runs:** the agent shows ■ stopped, `stopped when Claude Code exited`. ▶ continue asks Claude with that wording and starts Claude Code again with `--resume`. A session resumed after such an exit shows the same, and the row runs again after Claude's SendMessage.
+- **A finished agent** is never offered ▶ continue.
+
+**Two findings** (bugs 10 and 11).
+
+### 7. `/update` and `/setup`
+
+**Check:** e2e. `tests/e2e/update-more.test.ts` and `setup-more.test.ts` (#127) run on fake bare git remotes and a fake internet: `tests/e2e/fake-net.ts`. Node's `NODE_USE_ENV_PROXY` sends the app's own fetch to a local proxy that tunnels only the pinned hosts to a local HTTPS server. The server's certificate comes from a throwaway CA, trusted through `NODE_EXTRA_CA_CERTS`.
+
+**`/update`:**
+- **Clones it doesn't touch:** a clone with its own commit, or on another branch, is never fetched or touched, and the card says how to update by hand.
+- **When it can't check:** if origin is gone, the daily check shows nothing and `/update` says it couldn't check.
+- **The card:**
+  - 12 commits show as 10, then "and 2 more";
+  - docs or tests alone mean "nothing to reload";
+  - a changed `bin/clued` with a command running says to quit and start again;
+  - "reload when they finish" waits for the agent and for Claude's follow-up.
+- **The daily check:** it fetches once when due, not when not due, and not again from a second clued on the same HOME. `CLUED_UPDATE_CHECK=off` turns it off, while `/update` still checks.
+- **`clued update`** prints the right output and exit codes for each of these cases.
+
+**`/setup`:**
+- n and Esc download nothing.
+- A skill tarball or font zip that fails its pinned SHA-256 leaves nothing in HOME and nothing in the registry.
+- The font is read in ranges, under 1 MB.
+- `clued setup --check` downloads nothing; a 503 says "Could not download…" and exits 1.
+- Only the pinned hosts are asked for.
+
+**Bugs:**
+- **Bug 4:** after `/update` brings a new `bin/clued` with nothing running, clued reloads at once (exit 75), so nothing says to quit and start clued again.
+- **Bug 5:** a clued that starts after another one has fetched knows of the update, but its "↑ clued update available" line waits for something else to redraw the screen.
+- **Not a bug, test-only:** with a short test poll interval the first poll and the first tick can fetch twice. Real timings don't overlap.
+
+### 8. The Mac
+
+**What CI's `test (macos)` job runs:** the typecheck and the whole suite, unit and e2e, in tmux on macos-latest. It runs `bin/` under the stock `/bin/bash` 3.2 and BSD tools. Only there do these run:
+- the `osascript` notification with the Glass sound;
+- `sips` turning a JPEG into a PNG for kitty;
+- `open` for links, images and the bug report.
+
+Coverage is gated on Linux.
+
+**What only a real Mac with iTerm2 can check:** what the terminal draws, and what macOS does with the escape sequences. A short manual checklist, about 15 minutes:
+1. **Right-to-left text.** Start with `CLUED_BIDI=terminal`, send `مرحبا، أريد رداً بالعربية` and look at the rows beside the panel. Expect bug 1: Arabic rows mirrored across the divider. Then start with `CLUED_BIDI=app` and confirm the columns hold and the Arabic reads right to left. With `CLUED_ARABIC=terminal`, the letters should be joined by iTerm2.
+2. **Notifications.** Ask something that makes Claude ask you (or `/notify always`), then switch to another app:
+   - a macOS notification appears, with the sound set in System Settings → Notifications → iTerm2;
+   - the bell rings or shows;
+   - the title reads `✋ 1 · clued · …`;
+   - with two iTerm2 windows of several tabs each, a click on the notification opens the right tab.
+3. **Focus.** With `/notify on`, stay in the focused tab without typing past `CLUED_ACTIVE_MS`. It should still notify, which shows focus reports (`ESC[I`/`ESC[O`) arrive.
+4. **Inside tmux on iTerm2.** `TERM_PROGRAM` is `tmux` there, so clued uses `osascript`, not OSC 9: the notification comes, but its click only brings up iTerm2. Check that `LC_TERMINAL=iTerm2` still picks the terminal's bidi mode.
+5. **Pictures.**
+   - Ask for a diagram and a chart: the PNG and a JPEG show as real pixels (OSC 1337), in their own shape.
+   - The cell-size query is answered.
+   - The diagram's dark background looks right in the chat and when a click on `[image: …]` opens it in Preview.
+   - A JPEG partly on screen shows a placeholder until it is all in view.
+   - After quitting and resuming, the diagram looks the same.
+6. **Paste and select.**
+   - Cmd+V pastes a copied screenshot as an image (through `osascript`).
+   - Option-drag selects text across the panel and the chat as iTerm2 does.
+7. **`/bug`.** The preview's "show in Finder" reveals the folder, and opening the issue goes to the browser.
+
+### Bugs found
+
+None is fixed in these PRs; each has its evidence above and, for the deterministic ones, a todo test.
+
+1. **Bidi in the terminal mixes the panel and the chat** (`CLUED_BIDI=terminal`, the default for iTerm2, Terminal.app, Konsole and mlterm). 5–6 of 40 rows cross the divider, with an auto or a left-to-right base. #124, 4 todo tests.
+2. **A question in the app's first 5 seconds never notifies** (`app/main.ts:333`, `isNew()` before the time check). #122, todo.
+3. **With images off (the default in tmux), a Mermaid block mmdc can't draw shows nothing.** The code stays with no reason, though `docs/usage.md` says "if mmdc fails, the line says why". `diagram()` in `app/inline-images.ts` returns undefined, and `tests/unit/inline-images.test.ts` asserts that silence. It happened for real in one Opus run (parentheses in an edge label). #121, todo.
+4. **No "quit and start clued again"** after `/update` brings a new `bin/clued` while nothing runs. #127, todo.
+5. **The update line waits for a redraw** when another clued fetched first. #127, todo.
+6. **A reaction inside a topic is lost.** Claude often writes `"react"` on a topic (`{"topics":[{"id":"T2",…,"react":"👍"}]}`) rather than at the top level, where clued reads it (`app/main.ts:2159`). This happened for 16 of 37 Sonnet reactions and 12 of 40 Opus reactions, mostly in img-mixed and react-claude. The user sees no reaction. When the message got only that reaction, the app then asks Claude for the reply it thinks was lost: this happened in 5 of 10 Sonnet react-claude runs. The guide says only `add "react" to your tag`. Either an example in the guide or reading `react` on a topic would fix it.
+7. **The diagram-design skill is never used** (0 of 105 runs). The guide's escape hatch, "mermaid is fine for quick flows", wins every time, and installing the skill only adds cost. Not a crash, but the `/setup` step that installs it buys nothing today.
+8. **Opus answers "how did revenue develop?" with a table, not a chart,** in 9 of 10 runs (A and As), where the guide says to use a picture unasked for numbers. Sonnet draws one every time.
+9. **Eval harness: `afterResult()` in `eval/run.ts`** counts a reaction-only reply as the reply only in its own turn. At the next result it asks again, which the app never does. It is fixed in `eval/coverage.ts`. It is left in `run.ts`, which the visibility eval is re-running now: its A arms may send a spurious "you didn't reply" after a reaction-only reply.
+
+10. **A screenshot in a tool result shows nothing in the step,** whether it is 300 bytes or 20 MB. `docs/usage.md` says "a huge … image shows its start and how much was left out", which holds for outputs only. #126.
+11. **▶ continue on a stopped agent's panel row is out of sight** at the default 34-column panel (`stopped when Claude Code exit…`). It shows on hover or in the agent's view. #126.
+
+12. **The kept session state is written in place.** `saveKept()` (`app/session.ts:258`) writes `~/.clued/sessions/<id>.json` with `writeFileSync`, not a temp file and a rename. A CI run on macOS read it half-written (`SyntaxError: Unexpected end of JSON input` in `tests/e2e/usability-scenario.test.ts`). A crash or a full disk mid-write would leave the session's board and reactions unreadable.
+
+**Usability finding:**
+
+13. **`/btw` is found by those who already know it.** The `/` menu lists commands without a word on what each does, and a click on an entry does nothing.
+
+**Tests fixed:**
+- #121's Mermaid test failed once on macOS: it read the fake mmdc's log before the fake had written it. Fixed in #128.
+- `usability-scenario.test.ts` read the kept state while the app wrote it (bug 12). Its waits now take a half-written file as "not yet". Fixed in #131.
+
+### Spend and data
+
+| | runs | spend |
+|---|---|---|
+| answer quality, Sonnet (incl. the react-claude re-run and re-judging) | 400 + 10 | $35.84 |
+| answer quality, Opus (same) | 200 + 5 | $33.78 |
+| smoke runs while building the eval | 26 | $2.92 |
+| usability k-react, l-btw, m-image (Sonnet 10, Opus 5 per task) | 45 | $3.19 |
+| **total** | | **$75.73** |
+
+The deterministic e2e work (#121, #122, #124, #126, #127) made no model calls. `--budget` was only a runaway stop: 150 for Sonnet, 200 for Opus; neither was reached.
+
+Raw data, outside the repo: `~/clued-eval-data/2026-11-30/coverage/`. It holds:
+- `sonnet-final/` and `opus-final/`: `results.json` with every transcript, score and verdict, and `summary.md` with the full per-scenario tables;
+- `sonnet/` and `opus/`: the original runs, with `raw/*.jsonl` event logs and `images/`;
+- `sonnet-react-claude/` and `opus-react-claude/`: the re-runs;
+- `usability/`: every screen and step.
+
+To rescore, run `node --no-warnings eval/coverage.ts --rescore DIR[,DIR…] --out DIR [--judge]`.
 ## 👎 on a proposal (2026-11-30)
 
 **Question.** The user said a 👎 often isn't understood as rejecting Claude's suggestion. Does the new reaction prompt fix that, without making 👎 on finished work worse?

@@ -160,6 +160,8 @@ describe('eval/coverage-core.ts', () => {
     assert.match(t, /\(here the assistant was restarted/)
     assert.match(t, /\[U4\] user asks the assistant to continue the background agent's work/)
     assert.doesNotMatch(t, /James|clued reaction/)
+    // Claude's own reaction (a top-level "react" in its tag) shows, as the app shows it.
+    assert.match(t, /assistant reacted 👍 to the user's latest message\n\nassistant:\nFix it like so\?/)
     const row: Row = { sc, run: r, score: s, judge: { costUsd: 0, verdict: { messages: [{ id: 'U1', met: 2, correct: true }, { id: 'U2', met: 0, correct: true }, { id: 'U3', met: 2, correct: true }] } } }
     const m = metrics(row)
     assert.equal(m.reactionTurn, 0)

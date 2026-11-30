@@ -11,6 +11,16 @@ import { viewOf } from '../../eval/usability/core.ts'
 import { sideQuestions } from '../../eval/usability/run.ts'
 import { rowOf } from './harness.ts'
 
+// The app's kept state. saveKept() writes the file in place, so a read while it writes can see half of
+// it: inside a wait that is "not yet", not an error.
+function keptOf(home: string): any {
+  try {
+    return JSON.parse(readFileSync(join(home, '.clued', 'sessions', 's1.json'), 'utf8'))
+  } catch {
+    return { board: { topics: [] } }
+  }
+}
+
 describe('the usability scenario', () => {
   test('history, an agent, a diff, a question, background work, a long turn and a queued message', async () => {
     const { app } = await prepare({ width: 160, height: 45, variant: 'busy' })
@@ -41,7 +51,7 @@ describe('the usability scenario', () => {
       app.release('logger')
       await app.waitFor(x => x.includes('○ idle') && !x.includes('in queue'))
       await app.waitFor(() => app.sent().some(m => m.text === 'Also rename the env var to LOG_LEVL'))
-      const kept = JSON.parse(readFileSync(join(app.home, '.clued', 'sessions', 's1.json'), 'utf8'))
+      const kept = keptOf(app.home)
       const cache = kept.board.topics.find((t: any) => /^Set up caching/.test(t.title))
       assert.ok(cache, 'the cache question is a topic')
       assert.ok(app.sent().some(m => m.text === 'Which port does staging use?'))
@@ -53,7 +63,7 @@ describe('the usability scenario', () => {
   test('↩ answer on the question, and the box saying what you type answers it (fix 4)', async () => {
     const { app } = await prepare({ width: 100, height: 35, variant: 'idle' })
     try {
-      const kept = () => JSON.parse(readFileSync(join(app.home, '.clued', 'sessions', 's1.json'), 'utf8'))
+      const kept = () => keptOf(app.home)
       // One question open, the box empty: it says what you type answers it, cut whole to the box.
       let s = await app.waitFor('Answer Claude: “Before I start')
       assert.match(rowOf(s, 'Answer Claude:'), /│ Answer Claude: “Before I start: should the cache be per…”/)
@@ -102,7 +112,7 @@ describe('the usability scenario', () => {
       await app.send('hello there')
       await app.waitFor('Got it: “hello there”')
       await app.waitFor(() => {
-        const kept = JSON.parse(readFileSync(join(app.home, '.clued', 'sessions', 's1.json'), 'utf8'))
+        const kept = keptOf(app.home)
         return kept.board.topics.find((t: any) => /^Set up caching/.test(t.title))?.status === 'claude'
       })
     } finally {
