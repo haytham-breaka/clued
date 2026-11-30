@@ -9,14 +9,18 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
-  blockerOf, checkDue, checkFile, checkOff, cliUpdate, cloneDir, DAY_MS, fitNotice, gitIn, isBusy, isRuntime, MAX_SUBJECTS, nextPending, noticeOf, noticeSpans,
-  placesOf, pollMs, POLL_MS, readChecked, readRepo, refStamp, RETRY_MS, runningWords, settleMs, SETTLE_MS, subjectLines, Updater, viewLines, viewText, writeChecked,
+  blockerOf, checkDue, checkFile, checkOff, cliUpdate, cloneDir, DAY_MS, fitNotice, gitIn, isBusy, isRuntime, MAX_SUBJECTS, newestRelease, nextPending, noticeOf, noticeSpans,
+  placesOf, pollMs, POLL_MS, readChecked, readFollow, readRepo, refStamp, RETRY_MS, runningWords, settleMs, SETTLE_MS, subjectLines, Updater, viewLines, viewText, writeChecked, writeFollow,
 } from '../../app/update.ts'
-import type { Git, Repo, Running, View } from '../../app/update.ts'
+import type { Git, Repo, Running, Track, View } from '../../app/update.ts'
 import { cells, wrap } from '../../app/text.ts'
 
 const NONE: Running = { working: false, agents: 0, shells: 0 }
-const repo = (over: Partial<Repo> = {}): Repo => ({ head: 'a'.repeat(40), branch: 'main', main: 'main', dirty: false, incoming: 0, outgoing: 0, target: '', subjects: [], ...over })
+const repo = (over: Partial<Repo> = {}): Repo => ({ head: 'a'.repeat(40), branch: 'main', main: 'main', dirty: false, outgoing: 0, follow: 'release', tag: '', ahead: 0, incoming: 0, target: '', subjects: [], ...over })
+/** On main by choice, on a release, and on releases with none yet (main). */
+const MAIN: Track = { follow: 'main', tag: '', ahead: 0 }
+const REL: Track = { follow: 'release', tag: 'v0.3.0', ahead: 0 }
+const NOREL: Track = { follow: 'release', tag: '', ahead: 0 }
 const textOf = (l: { text: string }[]) => l.map(s => s.text).join('')
 
 describe('update rules', () => {
@@ -90,7 +94,8 @@ describe('update rules', () => {
 
   test('the notice: a pending reload first, then new code on disk, then an update on GitHub', () => {
     const base = { pending: null, changed: false, repo: repo({ incoming: 3, subjects: ['Newest', 'Older'], target: 'b' }), offerUpdate: true }
-    assert.deepEqual(noticeOf(base, NONE, false), { kind: 'available', count: 3, subject: 'Newest' })
+    assert.deepEqual(noticeOf(base, NONE, false), { kind: 'available', count: 3, subject: 'Newest', tag: '' })
+    assert.deepEqual(noticeOf({ ...base, repo: repo({ incoming: 3, subjects: ['Newest'], target: 'b', tag: 'v0.3.0' }) }, NONE, false), { kind: 'available', count: 3, subject: 'Newest', tag: 'v0.3.0' })
     assert.equal(noticeOf({ ...base, offerUpdate: false }, NONE, false), null)
     assert.equal(noticeOf({ ...base, repo: repo({ incoming: 3, dirty: true }) }, NONE, false), null, 'not for a clone never to touch')
     assert.equal(noticeOf({ ...base, repo: null }, NONE, false), null)
@@ -106,10 +111,14 @@ describe('update rules', () => {
     assert.ok(l.every(s => s.action))
     l[2]!.action!()
     assert.equal(textOf(noticeSpans({ kind: 'changed', running: '2 running agents' }, act)), '↻ clued was updated: /reload stops 2 running agents')
-    l = noticeSpans({ kind: 'available', count: 2, subject: 'Faster start' }, act)
+    l = noticeSpans({ kind: 'available', count: 2, subject: 'Faster start', tag: '' }, act)
     assert.equal(textOf(l), '↑ clued update available (2 new): /update · Faster start')
     l.at(-1)!.action!()
-    assert.equal(textOf(noticeSpans({ kind: 'available', count: 1, subject: '' }, act)), '↑ clued update available (1 new): /update')
+    assert.equal(textOf(noticeSpans({ kind: 'available', count: 1, subject: '', tag: '' }, act)), '↑ clued update available (1 new): /update')
+    // A release: named, its commits aren't listed.
+    l = noticeSpans({ kind: 'available', count: 5, subject: 'Faster start', tag: 'v0.3.0' }, act)
+    assert.equal(textOf(l), '↑ clued v0.3.0 available: /update')
+    assert.ok(l.every(s => s.action === act.update))
     l = noticeSpans({ kind: 'pending', running: '1 background command', typing: false }, act)
     assert.equal(textOf(l), '↻ clued reloads when nothing runs (1 background command) · reload now  ✕')
     l.find(s => s.text === 'reload now')!.action!()
@@ -144,13 +153,25 @@ describe('update rules', () => {
     assert.match(say({ phase: 'none' }), /doesn't run from a git clone/)
     assert.equal(say({ phase: 'blocked', reason: 'its git clone has local changes', dir: '/tmp/c' }), 'Not updating: its git clone has local changes, and clued never touches those. | Update it by hand: git -C /tmp/c pull --ff-only')
     assert.equal(say({ phase: 'failed', error: 'Could not resolve host', dir: '/tmp/c' }), "Couldn't check GitHub: Could not resolve host | Try /update again later. Update it by hand: git -C /tmp/c pull --ff-only")
-    assert.equal(say({ phase: 'current', head: 'abcdef123', changed: false, running: '', pending: false }), 'clued is up to date (abcdef1).')
-    assert.deepEqual(acts({ phase: 'current', head: 'abcdef123', changed: false, running: '', pending: false }), [])
-    assert.deepEqual(acts({ phase: 'current', head: 'abcdef123', changed: true, running: '', pending: false }), ['now'])
-    assert.deepEqual(acts({ phase: 'current', head: 'abcdef123', changed: true, running: "Claude's turn", pending: false }), ['wait', 'now'])
-    assert.deepEqual(acts({ phase: 'current', head: 'abcdef123', changed: true, running: "Claude's turn", pending: true }), ['now', 'cancel'])
-    const ready: View = { phase: 'ready', count: 12, subjects: Array.from({ length: 10 }, (_, i) => `S${i}`), target: 'b', running: '' }
-    assert.match(say(ready), /^12 new commits on GitHub: \| • S0 \| .* \| • S9 \| and 2 more \| Updating fast-forwards the clone \(no merge, no rebase\), then reloads clued on this session\.$/)
+    // /update main or release just chose what to follow: said first, on any card.
+    assert.match(say({ phase: 'blocked', reason: 'its git clone has local changes', dir: '/tmp/c', track: { ...MAIN, switched: true } }), /^Following main from now on: every change as it merges\. \/update release goes back to releases\. \| Not updating/)
+    assert.match(say({ phase: 'failed', error: 'x', dir: '/tmp/c', track: { ...NOREL, switched: true } }), /^Following releases from now on: there's no clued release yet, so main until there is\. \/update main follows every change on main\. \| Couldn't check/)
+    const cur = (track: Track, changed = false): View => ({ phase: 'current', head: 'abcdef123', changed, running: '', pending: false, track })
+    assert.equal(say(cur(MAIN)), 'clued is up to date with main (abcdef1).')
+    assert.equal(say(cur(NOREL)), 'No clued release yet: following main. | clued is up to date with main (abcdef1).')
+    assert.equal(say(cur(REL)), 'clued is up to date: v0.3.0 is the newest release.')
+    assert.equal(say(cur({ ...REL, switched: true })), 'Following releases from now on. /update main follows every change on main. | clued is up to date: v0.3.0 is the newest release.')
+    // Ahead of the newest release: kept, never moved back.
+    assert.equal(say(cur({ ...REL, ahead: 3 })), 'This clued is 3 commits ahead of v0.3.0, the newest release, so it stays as it is: it moves at the next release newer than this code.')
+    assert.equal(say(cur(MAIN, true)), 'clued is up to date with main (abcdef1). | The code on disk is newer than this running clued: a reload uses it.')
+    assert.deepEqual(acts(cur(MAIN)), [])
+    assert.deepEqual(acts(cur(MAIN, true)), ['now'])
+    assert.deepEqual(acts({ ...cur(MAIN, true), running: "Claude's turn" } as View), ['wait', 'now'])
+    assert.deepEqual(acts({ ...cur(MAIN, true), running: "Claude's turn", pending: true } as View), ['now', 'cancel'])
+    const ready: View = { phase: 'ready', count: 12, subjects: Array.from({ length: 10 }, (_, i) => `S${i}`), target: 'b', running: '', track: MAIN }
+    assert.match(say(ready), /^On main: 12 new commits: \| • S0 \| .* \| • S9 \| and 2 more \| Updating fast-forwards the clone \(no merge, no rebase\), then reloads clued on this session\.$/)
+    assert.match(say({ ...ready, track: REL }), /^clued v0\.3\.0 is out: 12 new commits: \| • S0 \| .* \| Updating fast-forwards the clone to v0\.3\.0 \(no merge, no rebase\), then reloads clued on this session\.$/)
+    assert.match(say({ ...ready, track: NOREL }), /^No clued release yet: following main\. \| On main: 12 new commits:/)
     assert.deepEqual(viewText(ready).actions, [{ id: 'update', label: '↓ update and reload' }])
     assert.deepEqual(viewText({ ...ready, running: '1 running agent' }).actions, [{ id: 'update', label: '↓ update' }])
     // A new bin/clued: no reload by itself, a quit and a start.
@@ -159,16 +180,51 @@ describe('update rules', () => {
     assert.match(say({ ...ready, stale: 'timed out' }), /^Couldn't reach GitHub just now \(timed out\): these came with the last check\./)
     assert.equal(say({ phase: 'pulling' }), 'Updating…')
     assert.equal(say({ phase: 'pullFailed', error: 'Not possible to fast-forward, aborting.', dir: '/tmp/c' }), "Couldn't fast-forward, so nothing was changed: Not possible to fast-forward, aborting. | Update it by hand: git -C /tmp/c pull --ff-only")
-    const pulled: View = { phase: 'pulled', count: 2, runtime: true, launcher: false, running: '2 running agents', pending: false }
-    assert.equal(say(pulled), 'Updated: 2 commits. | Still running: 2 running agents. Reload when they finish, or now, which stops them.')
+    const pulled: View = { phase: 'pulled', count: 2, runtime: true, launcher: false, running: '2 running agents', pending: false, track: REL, target: 'abcdef123' }
+    assert.equal(say(pulled), 'Updated to clued v0.3.0: 2 commits. | Still running: 2 running agents. Reload when they finish, or now, which stops them.')
     assert.deepEqual(viewText(pulled).actions.map(a => a.label), ['↻ reload when they finish', '↻ reload now (stops them)'])
-    assert.equal(say({ ...pulled, pending: true }), 'Updated: 2 commits. | clued reloads once nothing runs (now: 2 running agents).')
+    assert.equal(say({ ...pulled, pending: true }), 'Updated to clued v0.3.0: 2 commits. | clued reloads once nothing runs (now: 2 running agents).')
     assert.match(say({ ...pulled, launcher: true, running: '' }), /bin\/clued changed too: quit and start clued again/)
-    assert.equal(say({ ...pulled, runtime: false }), 'Updated: 2 commits, only docs and tests: nothing to reload.')
+    assert.equal(say({ ...pulled, runtime: false, track: MAIN }), 'Updated to main (abcdef1): 2 commits, only docs and tests: nothing to reload.')
     // Laid out: wrapped to the width, warnings in yellow.
     const lines = viewLines({ phase: 'blocked', reason: 'its git clone has local changes', dir: '/tmp/c' }, 30, wrap)
     assert.ok(lines.length > 2 && lines.every(l => cells(textOf(l)) <= 30))
     for (const v of [ready, { phase: 'checking' } as View, { ...ready, stale: 'x' }]) assert.ok(viewLines(v, 60, wrap).length)
+  })
+
+  test('the newest release: the highest v<major>.<minor>.<patch> by version, not by name or date; pre-releases and other tags left out', () => {
+    assert.equal(newestRelease([]), '')
+    assert.equal(newestRelease(['v0.2.0', 'v0.10.0', 'v0.9.1']), 'v0.10.0', 'by version, not as text')
+    assert.equal(newestRelease(['v1.0.0', 'v0.99.99']), 'v1.0.0')
+    assert.equal(newestRelease(['v1.2.3', 'v1.2.10', 'v1.2.9']), 'v1.2.10')
+    assert.equal(newestRelease(['v2.0.0-rc.1', 'v1.0.0', 'vnext', 'v3', 'release-4.0.0', '']), 'v1.0.0')
+    assert.equal(newestRelease(['v0.1.0', 'v0.1.0']), 'v0.1.0')
+    assert.equal(newestRelease(['nightly']), '')
+  })
+
+  test('what updates follow, kept in update.json beside the last check: releases unless main was chosen', () => {
+    const home = mkdtempSync(join(tmpdir(), 'clued-update-home-'))
+    try {
+      assert.equal(readFollow(home), 'release')
+      writeChecked(home, { at: 5, ok: true })
+      writeFollow(home, 'main')
+      assert.equal(readFollow(home), 'main')
+      // Each keeps the other's fields.
+      assert.deepEqual(readChecked(home), { at: 5, ok: true })
+      writeChecked(home, { at: 6, ok: false })
+      assert.equal(readFollow(home), 'main')
+      assert.deepEqual(JSON.parse(readFileSync(checkFile(home), 'utf8')), { at: 6, ok: false, follow: 'main' })
+      writeFollow(home, 'release')
+      assert.equal(readFollow(home), 'release')
+      // Anything else there: releases.
+      writeFileSync(checkFile(home), '{"follow":"nightly"}')
+      assert.equal(readFollow(home), 'release')
+      writeFileSync(checkFile(home), '[1]')
+      assert.equal(readFollow(home), 'release')
+      assert.equal(readChecked(home), null)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 
   test('the time of the last check, kept in ~/.clued/update.json', () => {
@@ -218,7 +274,10 @@ function world() {
   const counted: Git = (args, t) => (args[0] === 'fetch' && fetches.push(args), g(args, t))
   const updater = (env: Record<string, string> = {}, now?: () => number) => new Updater({ dir: clone, home, env: { ...ENV, ...env }, git: counted, ...(now ? { now } : {}), changed: () => changes.push(1) })
   const changes: number[] = []
-  return { dir, remote, clone, up, home, commit, g, fetches, changes, updater, done: () => rmSync(dir, { recursive: true, force: true }) }
+  /** A release: a tag on up's HEAD (or `at`), pushed. */
+  const tag = (name: string, at = 'HEAD') => (git(up, 'tag', '-a', '-m', name, name, at), git(up, 'push', '-q', 'origin', name))
+  const head = () => git(clone, 'rev-parse', 'HEAD')
+  return { dir, remote, clone, up, home, commit, tag, head, g, fetches, changes, updater, done: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
 describe('update against git', () => {
@@ -336,7 +395,7 @@ describe('update against git', () => {
       const u = w.updater({}, () => now)
       await u.poll()
       assert.equal(w.fetches.length, 1)
-      assert.deepEqual(w.fetches[0], ['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', 'origin', 'main'])
+      assert.deepEqual(w.fetches[0], ['fetch', '--quiet', '--tags', '--no-recurse-submodules', 'origin', 'main'])
       assert.deepEqual(readChecked(w.home), { at: now, ok: true })
       assert.equal(u.repo!.incoming, 1)
       assert.equal(u.offerUpdate, true)
@@ -414,12 +473,12 @@ describe('update against git', () => {
     const w = world()
     try {
       const u = w.updater({ CLUED_UPDATE_CHECK: 'off' })
-      assert.deepEqual(await u.prepare(NONE), { phase: 'current', head: git(w.clone, 'rev-parse', 'HEAD'), changed: false, running: '', pending: false })
+      assert.deepEqual(await u.prepare(NONE), { phase: 'current', head: git(w.clone, 'rev-parse', 'HEAD'), changed: false, running: '', pending: false, track: NOREL })
       w.commit(w.up, 'app/main.ts', 'v2\n', 'Faster start')
       const target = w.commit(w.up, 'bin/clued', '#!/bin/sh\n', 'Launcher')
       let v = await u.prepare({ working: true, agents: 0, shells: 0 })
       // bin/clued comes too: said before the update.
-      assert.deepEqual(v, { phase: 'ready', count: 2, subjects: ['Launcher', 'Faster start'], target, running: "Claude's turn", launcher: true })
+      assert.deepEqual(v, { phase: 'ready', count: 2, subjects: ['Launcher', 'Faster start'], target, running: "Claude's turn", launcher: true, track: NOREL })
       // Pushed after it was shown: not taken in.
       w.commit(w.up, 'README.md', 'later\n', 'Later')
       const r = await u.pull(target)
@@ -439,7 +498,7 @@ describe('update against git', () => {
       assert.deepEqual(await fresh.pull(t3), { ok: true, count: 1, runtime: false, launcher: false })
       u.pending = {}
       v = await u.prepare(NONE)
-      assert.deepEqual(v, { phase: 'current', head: git(w.up, 'rev-parse', 'HEAD'), changed: true, running: '', pending: true })
+      assert.deepEqual(v, { phase: 'current', head: git(w.up, 'rev-parse', 'HEAD'), changed: true, running: '', pending: true, track: NOREL })
       assert.ok(t3)
     } finally {
       w.done()
@@ -482,12 +541,12 @@ describe('update against git', () => {
       const out: string[] = []
       const say = (l: string) => out.push(l)
       assert.equal(await cliUpdate(w.clone, say, { git: w.g, home: w.home }), 0)
-      assert.deepEqual(out.splice(0), ['Checking GitHub for a newer clued…', `clued is up to date (${git(w.clone, 'rev-parse', '--short=7', 'HEAD')}).`])
+      assert.deepEqual(out.splice(0), ['Checking GitHub for a newer clued…', 'No clued release yet: following main.', `clued is up to date with main (${git(w.clone, 'rev-parse', '--short=7', 'HEAD')}).`])
       w.commit(w.up, 'app/main.ts', 'v2\n', 'Faster start')
       const target = w.commit(w.up, 'docs/usage.md', 'x\n', 'Docs')
       assert.equal(await cliUpdate(w.clone, say, { git: w.g, home: w.home }), 0)
-      assert.deepEqual(out.splice(0, 4), ['Checking GitHub for a newer clued…', '2 new commits:', '  • Docs', '  • Faster start'])
-      assert.match(out.splice(0)[0]!, new RegExp(`^Updated \\S+clone to ${target.slice(0, 7)}\\. A clued already running says "↻ clued was updated": /reload in it`))
+      assert.deepEqual(out.splice(0, 5), ['Checking GitHub for a newer clued…', 'No clued release yet: following main.', 'On main: 2 new commits:', '  • Docs', '  • Faster start'])
+      assert.match(out.splice(0)[0]!, new RegExp(`^Updated to main \\(${target.slice(0, 7)}\\)\\. A clued already running says "↻ clued was updated": /reload in it`))
       assert.equal(git(w.clone, 'rev-parse', 'HEAD'), target)
       w.commit(w.up, 'docs/more.md', 'x\n', 'More docs')
       assert.equal(await cliUpdate(w.clone, say, { git: w.g, home: w.home }), 0)
@@ -536,6 +595,202 @@ describe('update against git', () => {
       assert.match(missing.err, /ENOENT/)
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('update: releases, or main on request', () => {
+  test('it follows the newest release by version: fetched with its tags, fast-forwarded to it, the clone kept on main', async () => {
+    const w = world()
+    try {
+      const v020 = w.commit(w.up, 'app/main.ts', 'v2\n', 'Two')
+      w.tag('v0.2.0')
+      w.commit(w.up, 'app/main.ts', 'v10\n', 'Ten')
+      const v0100 = w.commit(w.up, 'docs/usage.md', 'ten\n', 'Ten docs')
+      w.tag('v0.10.0')
+      // Tagged later, a lower version: not the newest release.
+      const v091 = w.commit(w.up, 'app/main.ts', 'v9\n', 'Nine one')
+      w.tag('v0.9.1', v020)
+      // Not releases: a pre-release, another name, a release tag on a branch that isn't main.
+      w.tag('v1.0.0-rc.1')
+      w.tag('nightly')
+      git(w.up, 'checkout', '-q', '-b', 'side')
+      w.commit(w.up, 'app/side.ts', 'x\n', 'Side', false)
+      git(w.up, 'tag', 'v9.0.0')
+      git(w.up, 'push', '-q', 'origin', 'side', 'v9.0.0')
+      git(w.up, 'checkout', '-q', 'main')
+      const u = w.updater({ CLUED_UPDATE_CHECK: 'off' })
+      const v = await u.prepare(NONE)
+      // The tags came with the fetch: clued's clone had none.
+      assert.deepEqual(w.fetches.at(-1), ['fetch', '--quiet', '--tags', '--no-recurse-submodules', 'origin', 'main'])
+      assert.deepEqual(v, { phase: 'ready', count: 3, subjects: ['Ten docs', 'Ten', 'Two'], target: v0100, running: '', track: { follow: 'release', tag: 'v0.10.0', ahead: 0 } })
+      assert.match(viewText(v).lines[0]!.text, /^clued v0\.10\.0 is out: 3 new commits:$/)
+      assert.notEqual(v0100, v091)
+      const r = await u.pull(v0100)
+      assert.deepEqual(r, { ok: true, count: 3, runtime: true, launcher: false })
+      assert.equal(w.head(), v0100)
+      // On main still, not a detached HEAD, and no merge commit.
+      assert.equal(git(w.clone, 'symbolic-ref', '--short', 'HEAD'), 'main')
+      assert.equal(git(w.clone, 'rev-list', '--merges', '--count', 'HEAD'), '0')
+      // Already at the newest release, though main has a commit more.
+      const again = await u.prepare(NONE)
+      assert.equal(again.phase, 'current')
+      assert.deepEqual((again as { track: Track }).track, { follow: 'release', tag: 'v0.10.0', ahead: 0 })
+      assert.equal(viewText(again).lines[0]!.text, 'clued is up to date: v0.10.0 is the newest release.')
+      assert.equal(u.offerUpdate, false)
+    } finally {
+      w.done()
+    }
+  })
+
+  test('/update main follows main from then on (kept); /update release goes back, and a clone ahead of the release stays where it is', async () => {
+    const w = world()
+    try {
+      const rel = w.commit(w.up, 'app/main.ts', 'v2\n', 'Released')
+      w.tag('v0.2.0')
+      const tip = w.commit(w.up, 'app/chat.ts', 'x\n', 'After the release')
+      const u = w.updater({ CLUED_UPDATE_CHECK: 'off' })
+      let v = await u.prepare(NONE, 'main')
+      assert.equal(readFollow(w.home), 'main')
+      assert.deepEqual(v, { phase: 'ready', count: 2, subjects: ['After the release', 'Released'], target: tip, running: '', track: { follow: 'main', tag: '', ahead: 0, switched: true } })
+      assert.deepEqual(viewText(v).lines.slice(0, 2).map(l => l.text), ['Following main from now on: every change as it merges. /update release goes back to releases.', 'On main: 2 new commits:'])
+      assert.equal((await u.pull(tip)).ok, true)
+      assert.equal(w.head(), tip)
+      // Kept: another clued (or a /update later) follows main without being told.
+      const later = w.updater({ CLUED_UPDATE_CHECK: 'off' })
+      v = await later.prepare(NONE)
+      assert.deepEqual(v, { phase: 'current', head: tip, changed: false, running: '', pending: false, track: { follow: 'main', tag: '', ahead: 0 } })
+      assert.equal(viewText(v).lines[0]!.text, `clued is up to date with main (${tip.slice(0, 7)}).`)
+      // Back to releases: HEAD is a commit past v0.2.0, and is never moved back.
+      v = await later.prepare(NONE, 'release')
+      assert.equal(readFollow(w.home), 'release')
+      assert.deepEqual(v, { phase: 'current', head: tip, changed: false, running: '', pending: false, track: { follow: 'release', tag: 'v0.2.0', ahead: 1, switched: true } })
+      assert.deepEqual(viewText(v).lines.map(l => l.text), [
+        'Following releases from now on. /update main follows every change on main.',
+        'This clued is 1 commit ahead of v0.2.0, the newest release, so it stays as it is: it moves at the next release newer than this code.',
+      ])
+      assert.equal((await later.pull(rel)).ok, true, 'a fast-forward to an older commit is nothing')
+      assert.equal(w.head(), tip)
+      // More on main, no new release: still nothing to do.
+      w.commit(w.up, 'app/chat.ts', 'y\n', 'More after')
+      v = await later.prepare(NONE)
+      assert.equal(v.phase, 'current')
+      assert.equal(w.head(), tip)
+      // The next release, past this code: offered, and taken.
+      const next = w.commit(w.up, 'app/main.ts', 'v3\n', 'Three')
+      w.tag('v0.3.0')
+      v = await later.prepare(NONE)
+      assert.deepEqual(v, { phase: 'ready', count: 2, subjects: ['Three', 'More after'], target: next, running: '', track: { follow: 'release', tag: 'v0.3.0', ahead: 0 } })
+      assert.equal((await later.pull(next)).ok, true)
+      assert.equal(w.head(), next)
+    } finally {
+      w.done()
+    }
+  })
+
+  test('no release at all: it follows main, and says so', async () => {
+    const w = world()
+    try {
+      const tip = w.commit(w.up, 'app/main.ts', 'v2\n', 'Faster start')
+      w.tag('nightly')
+      const u = w.updater({ CLUED_UPDATE_CHECK: 'off' })
+      const v = await u.prepare(NONE)
+      assert.deepEqual(v, { phase: 'ready', count: 1, subjects: ['Faster start'], target: tip, running: '', track: { follow: 'release', tag: '', ahead: 0 } })
+      assert.deepEqual(viewText(v).lines.slice(0, 2).map(l => l.text), ['No clued release yet: following main.', 'On main: 1 new commit:'])
+      // /update release, with none: it says what it does meanwhile.
+      const back = await u.prepare(NONE, 'release')
+      assert.match(viewText(back).lines[0]!.text, /^Following releases from now on: there's no clued release yet, so main until there is\./)
+    } finally {
+      w.done()
+    }
+  })
+
+  test('the daily check follows releases: commits on main alone offer nothing, a new release is offered by name; following main, its commits are', async () => {
+    const w = world()
+    try {
+      let now = 50 * DAY_MS
+      w.commit(w.up, 'app/main.ts', 'v2\n', 'Two')
+      w.tag('v0.2.0')
+      const u = w.updater({}, () => now)
+      // The line's update notice (the clued running here has new code on disk after a pull: set aside).
+      const offered = () => noticeOf({ pending: null, changed: false, repo: u.repo, offerUpdate: u.offerUpdate }, NONE, false)
+      await u.poll()
+      assert.equal(w.fetches.length, 1)
+      assert.equal(u.repo!.tag, 'v0.2.0')
+      assert.equal(u.offerUpdate, true)
+      assert.deepEqual(offered(), { kind: 'available', count: 1, subject: 'Two', tag: 'v0.2.0' })
+      assert.equal(textOf(noticeSpans(offered()!, { reload() {}, update() {}, cancel() {} })), '↑ clued v0.2.0 available: /update')
+      await u.pull(u.repo!.target)
+      // Commits on main, no release: a day later, fetched, and nothing offered.
+      w.commit(w.up, 'app/chat.ts', 'x\n', 'Unreleased')
+      now += DAY_MS
+      await u.poll()
+      assert.equal(w.fetches.length, 2)
+      assert.equal(u.repo!.incoming, 0)
+      assert.equal(u.offerUpdate, false)
+      assert.equal(offered(), null)
+      // A release with them: the next day it is offered, by name.
+      w.tag('v0.3.0')
+      now += DAY_MS
+      await u.poll()
+      assert.equal(u.offerUpdate, true)
+      assert.deepEqual(offered(), { kind: 'available', count: 1, subject: 'Unreleased', tag: 'v0.3.0' })
+      // Following main (clued update main, say): main's new commits are offered too, without a release.
+      await u.pull(u.repo!.target)
+      w.commit(w.up, 'app/chat.ts', 'y\n', 'On main only')
+      writeFollow(w.home, 'main')
+      now += DAY_MS
+      await u.poll()
+      assert.equal(w.fetches.length, 4)
+      assert.equal(u.offerUpdate, true)
+      assert.deepEqual(offered(), { kind: 'available', count: 1, subject: 'On main only', tag: '' })
+      // Back to releases, from another clued: this one sees it at its next poll, before any fetch.
+      writeFollow(w.home, 'release')
+      await u.poll()
+      assert.equal(w.fetches.length, 4)
+      assert.equal(u.offerUpdate, false)
+    } finally {
+      w.done()
+    }
+  })
+
+  test('a tag fetched by another clued moves the stamp: this one sees the release', async () => {
+    const w = world()
+    try {
+      w.commit(w.up, 'app/main.ts', 'v2\n', 'Two')
+      git(w.clone, 'fetch', '-q', 'origin')
+      const u = w.updater({ CLUED_UPDATE_CHECK: 'off' })
+      await u.started()
+      assert.equal(u.repo!.tag, '')
+      w.tag('v0.2.0')
+      git(w.clone, 'fetch', '-q', '--tags', 'origin')
+      await u.poll()
+      assert.equal(u.repo!.tag, 'v0.2.0')
+    } finally {
+      w.done()
+    }
+  })
+
+  test('clued update [main|release] from the shell: names the release it got, or main', async () => {
+    const w = world()
+    try {
+      const out: string[] = []
+      const say = (l: string) => out.push(l)
+      w.commit(w.up, 'app/main.ts', 'v2\n', 'Two')
+      w.tag('v0.2.0')
+      const tip = w.commit(w.up, 'docs/usage.md', 'x\n', 'Docs after')
+      assert.equal(await cliUpdate(w.clone, say, { git: w.g, home: w.home }), 0)
+      assert.deepEqual(out.splice(0), ['Checking GitHub for a newer clued…', 'clued v0.2.0 is out: 1 new commit:', '  • Two', 'Updated to clued v0.2.0. A clued already running says "↻ clued was updated": /reload in it to use the new code.'])
+      assert.equal(await cliUpdate(w.clone, say, { git: w.g, home: w.home }), 0)
+      assert.deepEqual(out.splice(0), ['Checking GitHub for a newer clued…', 'clued is up to date: v0.2.0 is the newest release.'])
+      assert.equal(await cliUpdate(w.clone, say, { git: w.g, home: w.home, follow: 'main' }), 0)
+      assert.deepEqual(out.splice(0), ['Checking GitHub for a newer clued…', 'Following main from now on: every change as it merges. /update release goes back to releases.', 'On main: 1 new commit:', '  • Docs after', `Updated to main (${tip.slice(0, 7)}). Only docs and tests changed.`])
+      assert.equal(w.head(), tip)
+      assert.equal(await cliUpdate(w.clone, say, { git: w.g, home: w.home, follow: 'release' }), 0)
+      assert.deepEqual(out.splice(0), ['Checking GitHub for a newer clued…', 'Following releases from now on. /update main follows every change on main.', 'This clued is 1 commit ahead of v0.2.0, the newest release, so it stays as it is: it moves at the next release newer than this code.'])
+      assert.equal(w.head(), tip)
+    } finally {
+      w.done()
     }
   })
 })

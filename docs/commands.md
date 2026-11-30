@@ -47,7 +47,7 @@ Type `/` and a menu lists the commands that match what you typed, each with a fe
 | `/work folded\|edits\|all` | how much of Claude's work to show |
 | `/panel` | fold the panel |
 | `/reload` | restart on this session |
-| `/update [cancel]` | a newer clued from GitHub: the commits that would come in, then on `↓ update` a fast-forward of the clone (never a merge) and a `/reload`, at once when nothing runs, or when it all finishes or now, as you choose. `cancel` calls off a reload that waits ([details](usage.md#updates)) |
+| `/update [main \| release \| cancel]` | the newest clued release from GitHub: the commits that would come in, then on `↓ update` a fast-forward of the clone to it (never a merge) and a `/reload`, at once when nothing runs, or when it all finishes or now, as you choose. `main` follows every change on main from then on instead (remembered), `release` goes back to releases. `cancel` calls off a reload that waits ([details](usage.md#updates)) |
 | `/exit` | quit |
 
 Every other slash command goes to Claude Code as usual.

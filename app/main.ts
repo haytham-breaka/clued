@@ -72,7 +72,7 @@ import { ABOUT, cluedVersion, Local, LOCAL_COMMANDS } from './local.ts'
 import type { Card, Ctx as LocalCtx } from './local.ts'
 import { PLUGIN_COMMANDS, Plugins } from './plugin.ts'
 import { cloneDir, fitNotice, isBusy, nextPending, noticeOf, noticeSpans, pollMs, runningWords, settleMs, Updater, viewLines as updateLines, viewText as updateText } from './update.ts'
-import type { ActionId, Running, View as UpdateView } from './update.ts'
+import type { ActionId, Follow, Running, View as UpdateView } from './update.ts'
 import type { ClaudeEvent, Usage } from './claude.ts'
 import { FOLDED, MIN_FULL, NARROW_AT, PANEL_NARROW, PANEL_WIDE, RECENT_ROWS, ago, panelLines, rowKeyOf, who } from './panel.ts'
 import type { PanelList } from './panel.ts'
@@ -802,10 +802,13 @@ function cancelReload() {
  * reloads at once if nothing runs, else asks: when it all finishes (the mode row says it waits, ✕
  * cancels), or now. A new bin/clued never reloads at once: the card says to quit and start clued
  * again, and offers the reload for the rest. /update cancel: the waiting reload is called off.
+ * It follows the newest release; /update main follows every change on main from then on (kept),
+ * /update release goes back.
  */
 function openUpdate(arg: string) {
   if (arg === 'cancel') return updater.pending ? cancelReload() : toast('No reload is waiting.')
-  if (arg) return toast('Usage: /update, or /update cancel (calls off a reload waiting for the work to finish)')
+  if (arg && arg !== 'main' && arg !== 'release') return toast('Usage: /update (the newest release), /update main (every change on main, from now on), /update release (back to releases), or /update cancel (calls off a reload waiting for the work to finish)')
+  const follow = arg ? (arg as Follow) : undefined
   let view: UpdateView = { phase: 'checking' }
   const card = local.cards.add({ title: 'update', about: 'a newer clued from GitHub', after: S.turns.at(-1)?.key ?? '', body: w => updateLines(view, w, wrap) })
   const set = (v: UpdateView) => {
@@ -822,17 +825,17 @@ function openUpdate(arg: string) {
       return toast('clued reloads once nothing runs: the line at the bottom says so, its ✕ cancels.')
     }
     if (view.phase !== 'ready') return
-    const target = view.target
+    const { target, track } = view
     set({ phase: 'pulling' })
     const r = await updater.pull(target)
     if (!r.ok) return set(r.blocked ? { phase: 'blocked', reason: r.error, dir: updater.dir } : { phase: 'pullFailed', error: r.error, dir: updater.dir })
     // A new bin/clued takes a quit and a start: a reload at once would go before the card could say so.
     if (r.runtime && !r.launcher && !reloadBusy()) return quit(75)
-    set({ phase: 'pulled', count: r.count, runtime: r.runtime, launcher: r.launcher, running: runningWords(runningNow()), pending: false })
+    set({ phase: 'pulled', count: r.count, runtime: r.runtime, launcher: r.launcher, running: runningWords(runningNow()), pending: false, track: { ...track, switched: false }, target })
   }
   set(view)
   localCtx().shown(card)
-  void updater.prepare(runningNow()).then(set, err => set({ phase: 'failed', error: String(err?.message ?? err), dir: updater.dir }))
+  void updater.prepare(runningNow(), follow).then(set, err => set({ phase: 'failed', error: String(err?.message ?? err), dir: updater.dir }))
 }
 
 // ---- The game's hint (game-hint.ts): a line at the bottom of the chat while you wait on Claude ----
@@ -3364,6 +3367,9 @@ function menuItems(): string[] {
   // /effort's argument: the levels of the model in use.
   const level = S.text.match(/^\/effort (\S+)$/)
   if (level) return effortLevels().map(l => `effort ${l}`).filter(c => c.startsWith(`effort ${level[1]}`))
+  // /update's argument: what to follow.
+  const follow = S.text.match(/^\/update (\S+)$/)
+  if (follow) return ['update main', 'update release'].filter(c => c.startsWith(`update ${follow[1]}`))
   const m = S.text.match(/^\/(\S*)$/)
   if (!m) return []
   const all = [...new Set([...OUR_COMMANDS, ...S.commands, ...LOCAL_COMMANDS, ...PLUGIN_COMMANDS])]
@@ -3378,6 +3384,7 @@ function menuAbout(c: string): string | undefined {
   const model = c.startsWith('model ') ? S.models.find(x => `model ${x.value}` === c) : undefined
   if (model) return `${model.name}${model.about ? ` · ${model.about}` : ''}`
   if (c.startsWith('effort ')) return `${effortLabel(c.slice(7))}${c.slice(7) === effortLevel ? ' ✔' : ''}`
+  if (c === 'update main' || c === 'update release') return `${c === 'update main' ? 'follow every change on main' : 'follow releases (the default)'}${c.slice(7) === updater.follow() ? ' ✔' : ''}`
   return (Object.hasOwn(ABOUT, c) ? ABOUT[c]!.about : undefined) ?? local.facts.commands.find(x => x.name === c)?.description
 }
 

@@ -11,7 +11,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { launch, withApp } from './harness.ts'
+import { launch, rowOf, withApp } from './harness.ts'
 import type { App } from './harness.ts'
 
 const REPO = join(import.meta.dirname, '..', '..')
@@ -47,6 +47,8 @@ function clones(dir: string) {
   return { remote, clone, up }
 }
 const at = (dir: string) => ({ remote: join(dir, 'remote.git'), clone: join(dir, 'clone'), up: join(dir, 'up') })
+/** A release: a tag on up's HEAD (or `on`), pushed. */
+const tag = (up: string, name: string, on = 'HEAD') => (git(up, 'tag', '-a', '-m', name, name, on), git(up, 'push', '-q', 'origin', name))
 /** The fetches the app's git ran (the wrapper's log). */
 const fetches = (app: Pick<App, 'read'>) => app.read('git.log').split('\n').filter(l => / fetch /.test(` ${l} `))
 /** The /update card's text, its wrapped lines joined. */
@@ -82,7 +84,7 @@ describe('updates: what is never touched, and what fails', () => {
         assert.ok(!app.screen().includes('clued update available'), 'no line for a clone it would not update')
         assert.equal(git(clone, 'rev-parse', 'HEAD'), head)
         assert.deepEqual(fetches(app), [], 'never fetched: not by /update, not by the daily check')
-        assert.ok(!app.read('git.log').includes('merge'), 'never merged')
+        assert.ok(!/ merge --ff-only /.test(app.read('git.log')), 'never merged')
         assert.ok(!existsSync(join(app.home, '.clued', 'update.json')))
       },
     ))
@@ -133,7 +135,7 @@ describe('updates: what comes in', () => {
         await app.send('/update')
         const s = await app.waitFor('↓ update and reload')
         const list = Array.from({ length: 10 }, (_, i) => `• Change ${12 - i}`).join(' ')
-        assert.equal(card(s), `12 new commits on GitHub: ${list} and 2 more Updating fast-forwards the clone (no merge, no rebase), then reloads clued on this session.`)
+        assert.equal(card(s), `No clued release yet: following main. On main: 12 new commits: ${list} and 2 more Updating fast-forwards the clone (no merge, no rebase), then reloads clued on this session.`)
         assert.ok(!card(s).includes('Change 2 '), 'the oldest two are only counted')
       },
     ))
@@ -154,7 +156,7 @@ describe('updates: what comes in', () => {
         let s = await app.waitFor('↓ update and reload')
         await app.click('↓ update and reload')
         s = await app.waitFor('only docs and tests: nothing to reload')
-        assert.equal(card(s), 'Updated: 2 commits, only docs and tests: nothing to reload.')
+        assert.equal(card(s), `Updated to main (${git(up, 'rev-parse', '--short=7', 'HEAD')}): 2 commits, only docs and tests: nothing to reload.`)
         assert.equal(git(clone, 'rev-parse', 'HEAD'), git(up, 'rev-parse', 'HEAD'))
         // A fast-forward: no merge commit, the clone clean.
         assert.equal(git(clone, 'rev-list', '--merges', '--count', 'HEAD'), '0')
@@ -180,7 +182,7 @@ describe('updates: what comes in', () => {
         await app.waitFor('↓ update')
         await app.click('↓ update')
         const s = await app.waitFor('↻ reload when they finish')
-        assert.equal(card(s), 'Updated: 1 commit. bin/clued changed too: quit and start clued again to use all of it. Still running: 1 background command. Reload when they finish, or now, which stops them.')
+        assert.match(card(s), /^Updated to main \([0-9a-f]{7}\): 1 commit\. bin\/clued changed too: quit and start clued again to use all of it\. Still running: 1 background command\. Reload when they finish, or now, which stops them\.$/)
       },
     ))
 
@@ -201,7 +203,7 @@ describe('updates: what comes in', () => {
         assert.ok(!s.includes('↓ update and reload'))
         await app.click('↓ update')
         s = await app.waitFor('↻ reload now')
-        assert.equal(card(s), 'Updated: 1 commit. bin/clued changed too: quit and start clued again to use all of it.')
+        assert.match(card(s), /^Updated to main \([0-9a-f]{7}\): 1 commit\. bin\/clued changed too: quit and start clued again to use all of it\.$/)
         await sleep(800)
         assert.equal(app.exitStatus(), undefined, 'no reload before you have read it')
         await app.click('↻ reload now')
@@ -226,7 +228,7 @@ describe('updates: what comes in', () => {
         assert.match(card(s), /then asks before it reloads: 1 running agent would stop\.$/)
         await app.click('↓ update')
         s = await app.waitFor('↻ reload when they finish')
-        assert.match(card(s), /^Updated: 1 commit\. Still running: 1 running agent\./)
+        assert.match(card(s), /^Updated to main \([0-9a-f]{7}\): 1 commit\. Still running: 1 running agent\./)
         await app.click('↻ reload when they finish')
         await app.waitFor(/clued reloads when nothing runs \(1 running/)
         await sleep(1200)
@@ -238,6 +240,82 @@ describe('updates: what comes in', () => {
         app.release('gap')
         assert.equal(await app.waitExit(30_000), 75)
         assert.equal(app.read('home/.clued/reload'), 's1')
+      },
+    ))
+})
+
+describe('updates: releases, or main on request', () => {
+  test('/update main follows main from then on, kept; /update release goes back and keeps a clone ahead of the release; the menu completes both', () =>
+    withApp(
+      {
+        setup: ({ dir }) => {
+          const { up } = clones(dir)
+          // The clone is at v0.2.0 already; main has a docs commit more.
+          tag(up, 'v0.2.0')
+          commit(up, 'docs/usage.md', 'more\n', 'Docs after the release', true)
+        },
+        env: { ...POLL, CLUED_UPDATE_CHECK: '' },
+      },
+      async app => {
+        const { clone, up } = at(app.dir)
+        const head = git(clone, 'rev-parse', 'HEAD')
+        // The daily check ran: on the newest release, nothing to offer.
+        await app.waitFor(() => /"ok":true/.test(app.read('home/.clued/update.json')))
+        await sleep(600)
+        assert.ok(!app.screen().includes('clued update available') && !app.screen().includes(' available: /update'))
+        // The menu completes what to follow, as /effort does its levels.
+        app.type('/update m')
+        let s = await app.waitFor('/update main')
+        assert.match(rowOf(s, '/update main'), /follow every change on main$/)
+        app.keys('Enter')
+        s = await app.waitFor('↓ update and reload')
+        assert.equal(card(s), 'Following main from now on: every change as it merges. /update release goes back to releases. On main: 1 new commit: • Docs after the release Updating fast-forwards the clone (no merge, no rebase), then reloads clued on this session.')
+        assert.equal(JSON.parse(app.read('home/.clued/update.json')).follow, 'main')
+        await app.click('↓ update and reload')
+        s = await app.waitFor('nothing to reload')
+        assert.equal(card(s), `Updated to main (${git(up, 'rev-parse', '--short=7', 'HEAD')}): 1 commit, only docs and tests: nothing to reload.`)
+        assert.equal(git(clone, 'rev-parse', 'HEAD'), git(up, 'rev-parse', 'HEAD'))
+        app.keys('Escape')
+        await app.waitGone('nothing to reload')
+        // The menu ticks what it follows.
+        app.type('/update r')
+        s = await app.waitFor('/update release')
+        assert.match(rowOf(s, '/update release'), /follow releases \(the default\)$/)
+        app.keys('Escape')
+        app.type('/update m')
+        s = await app.waitFor('/update main')
+        assert.match(rowOf(s, '/update main'), /follow every change on main ✔$/)
+        app.keys('Escape')
+        // Back to releases: a commit past v0.2.0, so it stays, and says when it moves.
+        await app.send('/update release')
+        s = await app.waitFor('newer than this code')
+        assert.equal(card(s), 'Following releases from now on. /update main follows every change on main. This clued is 1 commit ahead of v0.2.0, the newest release, so it stays as it is: it moves at the next release newer than this code.')
+        assert.equal(JSON.parse(app.read('home/.clued/update.json')).follow, 'release')
+        assert.equal(git(clone, 'rev-parse', 'HEAD'), git(up, 'rev-parse', 'HEAD'), 'never moved back')
+        assert.notEqual(git(clone, 'rev-parse', 'HEAD'), head)
+        // Anything else: how to use it.
+        await app.send('/update nightly')
+        await app.waitFor('Usage: /update (the newest release), /update main')
+      },
+    ))
+
+  test('following main (kept from before), the daily check offers main\'s new commits, though there is no new release', () =>
+    withApp(
+      {
+        setup: ({ dir, home }) => {
+          const { up } = clones(dir)
+          tag(up, 'v0.2.0')
+          commit(up, 'app/main.ts', 'v2\n', 'Faster start', true)
+          mkdirSync(join(home, '.clued'), { recursive: true })
+          writeFileSync(join(home, '.clued', 'update.json'), JSON.stringify({ follow: 'main' }))
+        },
+        env: { ...POLL, CLUED_UPDATE_CHECK: '' },
+      },
+      async app => {
+        await app.waitFor('↑ clued update available (1 new): /update · Faster start')
+        await app.send('/update')
+        const s = await app.waitFor('↓ update and reload')
+        assert.match(card(s), /^On main: 1 new commit: • Faster start Updating fast-forwards the clone \(no merge/)
       },
     ))
 })
@@ -303,7 +381,7 @@ describe('updates: the daily check', () => {
         assert.ok(!app.screen().includes('clued update available'))
         await app.send('/update')
         const s = await app.waitFor('↓ update and reload')
-        assert.match(card(s), /^1 new commit on GitHub: • Faster start/)
+        assert.match(card(s), /^No clued release yet: following main\. On main: 1 new commit: • Faster start/)
         assert.equal(fetches(app).length, 1)
         await sleep(400)
         assert.ok(!app.screen().includes('clued update available'), 'shown on the card: the line stays off')
@@ -355,22 +433,52 @@ describe('clued update, from the shell', () => {
       const { up, clone } = clones(dir)
       let r = run(dir)
       assert.equal(r.code, 0, r.out)
-      assert.match(r.out, /^Checking GitHub for a newer clued…\nclued is up to date \([0-9a-f]{7}\)\.\n$/)
+      assert.match(r.out, /^Checking GitHub for a newer clued…\nNo clued release yet: following main\.\nclued is up to date with main \([0-9a-f]{7}\)\.\n$/)
       commit(up, 'app/main.ts', 'v2\n', 'Faster start')
       commit(up, 'docs/usage.md', 'more\n', 'Docs too', true)
       r = run(dir)
       assert.equal(r.code, 0, r.out)
       const sha = git(up, 'rev-parse', '--short=7', 'HEAD')
-      assert.equal(r.out, `Checking GitHub for a newer clued…\n2 new commits:\n  • Docs too\n  • Faster start\nUpdated ${clone} to ${sha}. A clued already running says "↻ clued was updated": /reload in it to use the new code.\n`)
+      assert.equal(r.out, `Checking GitHub for a newer clued…\nNo clued release yet: following main.\nOn main: 2 new commits:\n  • Docs too\n  • Faster start\nUpdated to main (${sha}). A clued already running says "↻ clued was updated": /reload in it to use the new code.\n`)
       assert.equal(git(clone, 'rev-parse', 'HEAD'), git(up, 'rev-parse', 'HEAD'))
       commit(up, 'docs/keys.md', 'keys\n', 'Keys doc', true)
       r = run(dir)
       assert.equal(r.code, 0, r.out)
-      assert.match(r.out, /1 new commit:\n {2}• Keys doc\nUpdated .* to [0-9a-f]{7}\. Only docs and tests changed\.\n$/)
+      assert.match(r.out, /On main: 1 new commit:\n {2}• Keys doc\nUpdated to main \([0-9a-f]{7}\)\. Only docs and tests changed\.\n$/)
       // It writes when it last checked (the daily check then waits a day), and nothing else in HOME.
       assert.equal(JSON.parse(readFileSync(join(dir, 'home', '.clued', 'update.json'), 'utf8')).ok, true)
       assert.deepEqual(execFileSync('find', [join(dir, 'home'), '-type', 'f'], { encoding: 'utf8' }).trim().split('\n'), [join(dir, 'home', '.clued', 'update.json')])
-      assert.match(run(dir, '--help').out, /^clued update: pull the newest clued from GitHub \(fast-forward only\)/)
+      assert.match(run(dir, '--help').out, /^clued update: update clued to its newest release from GitHub \(fast-forward only\)/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('the newest release by default; clued update main, then clued update release (ahead: kept); anything else is a usage error', () => {
+    const dir = temp()
+    try {
+      const { up, clone } = clones(dir)
+      commit(up, 'app/main.ts', 'v2\n', 'Two', true)
+      tag(up, 'v0.2.0')
+      commit(up, 'app/chat.ts', 'x\n', 'After the release', true)
+      let r = run(dir)
+      assert.equal(r.code, 0, r.out)
+      assert.equal(r.out, 'Checking GitHub for a newer clued…\nclued v0.2.0 is out: 1 new commit:\n  • Two\nUpdated to clued v0.2.0. A clued already running says "↻ clued was updated": /reload in it to use the new code.\n')
+      assert.equal(git(clone, 'rev-parse', 'HEAD'), git(up, 'rev-parse', 'v0.2.0^{commit}'))
+      r = run(dir)
+      assert.equal(r.out, 'Checking GitHub for a newer clued…\nclued is up to date: v0.2.0 is the newest release.\n')
+      r = run(dir, 'main')
+      assert.equal(r.code, 0, r.out)
+      assert.equal(r.out, `Checking GitHub for a newer clued…\nFollowing main from now on: every change as it merges. /update release goes back to releases.\nOn main: 1 new commit:\n  • After the release\nUpdated to main (${git(up, 'rev-parse', '--short=7', 'HEAD')}). A clued already running says "↻ clued was updated": /reload in it to use the new code.\n`)
+      assert.equal(JSON.parse(readFileSync(join(dir, 'home', '.clued', 'update.json'), 'utf8')).follow, 'main')
+      r = run(dir, 'release')
+      assert.equal(r.code, 0, r.out)
+      assert.match(r.out, /\nThis clued is 1 commit ahead of v0\.2\.0, the newest release, so it stays as it is: it moves at the next release newer than this code\.\n$/)
+      assert.equal(git(clone, 'rev-parse', 'HEAD'), git(up, 'rev-parse', 'HEAD'))
+      r = run(dir, 'nightly')
+      assert.equal(r.code, 2)
+      assert.match(r.out, /^clued update: update clued to its newest release/)
+      assert.equal(JSON.parse(readFileSync(join(dir, 'home', '.clued', 'update.json'), 'utf8')).follow, 'release')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

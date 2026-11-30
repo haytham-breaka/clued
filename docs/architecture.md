@@ -33,7 +33,7 @@ The chat comes from Claude Code's own session file (under `~/.claude/projects/`)
 - `cache/`: Mermaid diagrams drawn by `mmdc` (`cache/mermaid/`), images turned into PNG to draw them (`cache/images/`), and the images in tool results, a screenshot say (`cache/tool-images/`, deleted after `CLUED_IMAGE_DAYS` unused), each named by what it was made from. Safe to delete at any time.
 - `bug/<time>/`: the images of a `/bug` report, copied there to drag into the issue on GitHub. Deleted after 7 days.
 - `reload`: the session id, for a moment during `/reload`.
-- `update.json`: when clued last checked GitHub for a newer version, and whether it could (see [updates](usage.md#updates)).
+- `update.json`: when clued last checked GitHub for a newer version, and whether it could; and `"follow": "main"` after `/update main` (see [updates](usage.md#updates)).
 
 Apart from that trimming (and `reload`, gone once the app is back), clued never deletes any of these itself. To change the limits, set these before you start clued (0 turns a limit off):
 
