@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { keyOf } from '../../hooks/model.ts'
-import { chatRowsWith, rowOf, withApp, writeSession } from './harness.ts'
+import { chatRowsWith, rowOf, WAIT_MS, withApp, writeSession } from './harness.ts'
 
 /** Any frame of the spinner a message something works on shows. */
 const SPIN = '[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]'
@@ -28,15 +28,17 @@ describe('panel', () => {
       const from = app.output().length
       const glyphs = new Set<string>()
       const row = new RegExp(`(${SPIN})(?:\\x1b\\[[0-9;]*m)* (?:\\x1b\\[[0-9;]*m)*stream it`, 'g')
-      for (const t0 = Date.now(); glyphs.size < 4 && Date.now() - t0 < 1500; await new Promise(r => setTimeout(r, 100)))
+      // It turns every 120 ms: four glyphs come in half a second, later on a busy machine (or with
+      // tmux's copy of the output behind), so the wait is for them, up to the usual limit.
+      for (const t0 = Date.now(); glyphs.size < 4 && Date.now() - t0 < WAIT_MS; await new Promise(r => setTimeout(r, 100)))
         for (const m of app.output().slice(from).matchAll(row)) glyphs.add(m[1]!)
       assert.ok(glyphs.size >= 4, `the spinner turned: ${[...glyphs].join('')}`)
       // Nothing comes from Claude now: the lead's row goes quiet, and its time (at the row's end, the
       // note before it shortened in a narrow panel) counts on.
       const leadTime = () => Number(panel().join('\n').match(/Claude \(lead\)[^\n]*?(\d+)s[ │]*$/m)?.[1] ?? NaN)
-      await app.waitFor(() => leadTime() >= 2, 5000)
+      await app.waitFor(() => leadTime() >= 2)
       const first = leadTime()
-      await app.waitFor(() => leadTime() > first, 3000)
+      await app.waitFor(() => leadTime() > first)
       app.release('stream')
       await app.waitFor('Streaming the answer slowly, now finished.')
     }))
@@ -75,7 +77,7 @@ describe('panel', () => {
       await app.send('read me')
       await app.waitFor('1 next ▸')
       // About 3 seconds for a short reply.
-      await app.waitFor(t => /Unread  Read +none│/.test(t), 10_000)
+      await app.waitFor(t => /Unread  Read +none│/.test(t))
       // Losing focus stops the clock: the next reply stays unread.
       app.raw('\x1b[O')
       await app.send('and me')
@@ -83,7 +85,7 @@ describe('panel', () => {
       await new Promise(r => setTimeout(r, 3500))
       assert.match(app.screen(), /1 next ▸/)
       app.raw('\x1b[I')
-      await app.waitFor(t => /Unread  Read +none│/.test(t), 10_000)
+      await app.waitFor(t => /Unread  Read +none│/.test(t))
     }))
 
   test('Ctrl+N and "next ▸" go to the next unread reply', () =>
@@ -289,7 +291,8 @@ describe('panel', () => {
       assert.match(s, /build ok/)
       app.keys('Escape')
       app.release('bg')
-      s = await app.waitFor('The background job is done.')
+      // Its ✓ in the panel comes as the turn ends, a frame or more after the reply's words.
+      s = await app.waitIdle('The background job is done.')
       assert.match(s, /Claude · \d\d:\d\d · followed up/)
       assert.match(s, /✓ background agent please/)
       await app.waitFor(/✓ \w+ \(implementer\)/)

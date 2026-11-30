@@ -15,8 +15,10 @@ const widePanel = ({ home }: { home: string }) => {
 }
 
 describe('scheduled jobs', () => {
+  // Unfocused: a reply counts as read after a few seconds on screen, and Unread losing its row then
+  // moves the Scheduled rows under it, between finding a row and clicking it.
   test('the section lists the jobs; a click opens one, Esc goes back; a firing counts as a run; ✕ cancel asks Claude', () =>
-    withApp({ setup: widePanel, height: 44, width: 150 }, async app => {
+    withApp({ setup: widePanel, height: 44, width: 150, unfocused: true }, async app => {
       let s = await app.screen()
       assert.ok(!s.includes('Scheduled'), 'no section without a job')
       await app.send('please schedule jobs')

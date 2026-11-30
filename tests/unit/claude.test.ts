@@ -82,6 +82,9 @@ chmodSync(join(dir, 'claude'), 0o755)
 
 test('Claude: spawns claude headless, reads every kind of event, writes messages and answers', async () => {
   process.env.PATH = `${dir}:${process.env.PATH}`
+  // Run from inside Claude Code (as an agent runs the tests), CLAUDE_CODE_ENTRYPOINT is already set,
+  // and the app passes it on as it is: this test is about the default, so it starts with none.
+  delete process.env.CLAUDE_CODE_ENTRYPOINT
   const got: ClaudeEvent[] = []
   let claude!: Claude
   const exited = new Promise<void>(resolve => {

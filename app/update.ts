@@ -383,6 +383,8 @@ export class Updater {
   private filesAt = ''
   private stamp = ''
   private fetching: Promise<GitResult> | null = null
+  /** The daily check under way: a poll that comes meanwhile doesn't start another. */
+  private checking: Promise<void> | null = null
   private ready: Promise<void>
 
   constructor(o: UpdaterOpts) {
@@ -452,8 +454,17 @@ export class Updater {
     return JSON.stringify([this.changed, this.offerUpdate, this.repo?.incoming, this.repo?.subjects[0], this.repo && blockerOf(this.repo)])
   }
 
-  /** The daily check: a quiet fetch, when it's due and the clone is one to update. */
-  async daily() {
+  /**
+   * The daily check: a quiet fetch, when it's due and the clone is one to update. One at a time: polls
+   * can overlap (the first one and the first interval, or a slow fetch), and each would find it due
+   * until the first has noted it, a fetch later.
+   */
+  daily(): Promise<void> {
+    this.checking ??= this.check().finally(() => (this.checking = null))
+    return this.checking
+  }
+
+  private async check() {
     if (checkOff(this.env) || !this.places || this.fetching) return
     const now = this.now()
     if (!checkDue(readChecked(this.home), now)) return

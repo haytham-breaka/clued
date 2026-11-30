@@ -116,6 +116,8 @@ export async function launch(opts: LaunchOpts = {}) {
     FAKE_DIR: dir,
     LANG: 'C.UTF-8',
     LC_ALL: 'C.UTF-8',
+    // The tests' time zone: a test that works out a day or an hour gets the app's.
+    ...(process.env.TZ ? { TZ: process.env.TZ } : {}),
     ...(cov ? { NODE_V8_COVERAGE: cov } : {}),
     ...opts.env,
   }
@@ -125,7 +127,7 @@ export async function launch(opts: LaunchOpts = {}) {
   if (opts.leftover) writeFileSync(reader, `import { writeFileSync } from 'node:fs'\nlet got = ''\nprocess.stdin.setRawMode(true)\nprocess.stdin.on('data', d => { got += d })\nsetTimeout(() => { writeFileSync(${JSON.stringify(join(dir, 'leftover.log'))}, got); process.exit(0) }, 800)\n`)
   const then = opts.leftover ? `; s=$?; ${q(process.execPath)} ${q(reader)}; exit $s` : ''
   const cmd = `cd ${q(work)} && ${then ? '' : 'exec '}env -u TERM_PROGRAM -u KITTY_WINDOW_ID -u WT_SESSION ${envArgs} node --no-warnings ${q(join(REPO, 'app', 'main.ts'))} ${args}${then}`
-  const tmuxEnv = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', TERM: 'xterm-256color', SHELL: '/bin/sh' }
+  const tmuxEnv = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', TERM: 'xterm-256color', SHELL: '/bin/sh', ...(process.env.TZ ? { TZ: process.env.TZ } : {}) }
   const tmux = (...a: string[]) => execFileSync('tmux', ['-u', '-S', join(dir, 'tmux.sock'), '-f', '/dev/null', ...a], { encoding: 'utf8', env: tmuxEnv })
   // remain-on-exit keeps the pane (and its exit status) once the app quits; set-clipboard on puts
   // what the app copies (OSC 52) in a tmux buffer, for clipboard().
@@ -152,7 +154,7 @@ export async function launch(opts: LaunchOpts = {}) {
   /** The screen with its colours: each row's SGR escapes as tmux keeps them. */
   const styled = () => tmux('capture-pane', '-e', '-p').split('\n')
 
-  let lastClick = { row: 0, col: 0, at: 0 }
+  let lastClick = { row: 0, col: 0 }
   const app = {
     dir,
     home,
@@ -220,7 +222,7 @@ export async function launch(opts: LaunchOpts = {}) {
     },
     /** Every line the fake Claude got (and its start line with args). */
     claudeLog(): any[] {
-      return readIf(join(dir, 'claude.log')).split('\n').filter(Boolean).map(l => JSON.parse(l))
+      return jsonLines(readIf(join(dir, 'claude.log')))
     },
     /** The user messages the app sent Claude: their visible text and hidden note. */
     sent(): { text: string; note: string; images: number }[] {
@@ -296,12 +298,12 @@ export async function launch(opts: LaunchOpts = {}) {
      */
     async settle(ms = 400) {
       const until = Date.now() + ms
-      let last = screen()
+      let last = still(screen())
       while (Date.now() < until) {
         await sleep(40)
         const now = capture()
-        if (now.screen === last && now.isWhole) return
-        last = now.screen
+        if (still(now.screen) === last && now.isWhole) return
+        last = still(now.screen)
       }
     },
     /** Where `text` is, once the screen holds still (or a given position); throws when it isn't there. */
@@ -314,10 +316,11 @@ export async function launch(opts: LaunchOpts = {}) {
     /** Clicks (press and release) on the first cell of `text` (plus `dx`), or at a row and column. */
     async click(at: string | { row: number; col: number }, opts: Find = {}) {
       const p = await app.at(at, opts)
-      // Two clicks on one spot within 400 ms are a double-click to the app (it selects a word).
-      const wait = lastClick.row === p.row && Math.abs(lastClick.col - p.col) <= 1 ? lastClick.at + 450 - Date.now() : 0
-      if (wait > 0) await sleep(wait)
-      lastClick = { ...p, at: Date.now() }
+      // Two clicks on one spot within 400 ms are a double-click to the app (it selects a word), timed as
+      // it reads them: on a busy machine it reads the last one late. Its effect was waited for since,
+      // so it has read it by now: the next goes 450 ms from now.
+      if (lastClick.row === p.row && Math.abs(lastClick.col - p.col) <= 1) await sleep(450)
+      lastClick = p
       app.raw(`\x1b[<0;${p.col};${p.row}M\x1b[<0;${p.col};${p.row}m`)
       await sleep(80)
       return p
@@ -337,11 +340,16 @@ export async function launch(opts: LaunchOpts = {}) {
       app.raw(`\x1b[<0;${to.col};${to.row}m`)
       await sleep(80)
     },
-    /** Pages the chat up until `text` is on screen. */
+    /**
+     * Pages the chat up until `text` is on screen. Each page is looked at once it is drawn: on a busy
+     * machine a look at the page before would page on past the text. A page that doesn't move is the top.
+     */
     async scrollTo(text: string, pages = 12) {
       for (let i = 0; i < pages && !screen().includes(text); i++) {
+        const before = still(screen())
         app.keys('PageUp')
-        await sleep(80)
+        const moved = await app.waitFor(s => still(s) !== before, 2000).then(() => true, () => false)
+        if (!moved) break
       }
       return app.waitFor(text, 2000)
     },
@@ -394,8 +402,22 @@ export async function launch(opts: LaunchOpts = {}) {
   return app
 }
 
+/**
+ * The screen with what moves on its own made still: the spinners' frames and the numbers (times,
+ * counts). What is left changes only when the layout does.
+ */
+const still = (s: string) => s.replace(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/g, '⠋').replace(/\d+/g, '0')
+
 function readIf(path: string): string {
   return existsSync(path) ? readFileSync(path, 'utf8') : ''
+}
+
+/**
+ * The lines of a log the fakes append JSON lines to, parsed. A read can come while a line is being
+ * written (a long one goes in more than one write): what follows the last newline isn't a line yet.
+ */
+export function jsonLines(text: string): any[] {
+  return text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter(Boolean).map(l => JSON.parse(l))
 }
 
 /** A Claude Code session file for the fake HOME, so -c and --resume have history. */

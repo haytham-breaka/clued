@@ -100,13 +100,11 @@ describe('updates: what is never touched, and what fails', () => {
         const { clone } = at(app.dir)
         const head = git(clone, 'rev-parse', 'HEAD')
         // The daily check ran, and failed: taken as tried (an hour until the next), not as done.
-        await app.waitFor(() => /"ok":false/.test(app.read('home/.clued/update.json')))
-        // (The app's first poll and its first interval fire together with a poll this short, and may both fetch.)
-        await sleep(300)
-        const tried = fetches(app).length
-        assert.ok(tried >= 1)
+        await app.waitFor(() => /"ok":false/.test(app.read('home/.clued/update.json')) && fetches(app).length > 0)
+        // Once, though the app's first poll and its first interval fire together with a poll this short;
+        // and not again on the next polls: an hour until the next try.
         await sleep(800)
-        assert.equal(fetches(app).length, tried, 'not again on the next polls: an hour until the next try')
+        assert.equal(fetches(app).length, 1, 'one fetch, and not again on the next polls: an hour until the next try')
         assert.ok(!app.screen().includes('clued update available'))
         await app.send('/update')
         const s = await app.waitFor('Try /update again later')

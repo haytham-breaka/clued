@@ -4,10 +4,10 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { chatRowsWith, rowOf, withApp, writeSession } from './harness.ts'
+import { chatRowsWith, jsonLines, rowOf, withApp, writeSession } from './harness.ts'
 
 const sessionFile = (a: { home: string; work: string }, id: string) => join(a.home, '.claude', 'projects', a.work.replace(/[^a-zA-Z0-9]/g, '-'), `${id}.jsonl`)
-const sideLog = (app: { read: (rel: string) => string }) => app.read('side.log').split('\n').filter(Boolean).map(l => JSON.parse(l))
+const sideLog = (app: { read: (rel: string) => string }) => jsonLines(app.read('side.log'))
 const history = (a: { home: string; work: string }) =>
   writeSession(a.home, a.work, 'old-b', [
     { type: 'user', timestamp: new Date(Date.now() - 60_000).toISOString(), message: { role: 'user', content: [{ type: 'text', text: 'set up the helper agents' }, { type: 'text', text: '[clued] This message is topic T1.' }] } },

@@ -368,6 +368,20 @@ describe('update against git', () => {
     }
   })
 
+  test('polls that overlap (the first one and the first interval, with a short poll) check once', async () => {
+    const w = world()
+    try {
+      // Failing, so a second check would fetch again rather than see the refs move.
+      git(w.clone, 'remote', 'set-url', 'origin', join(w.dir, 'gone.git'))
+      const u = w.updater({}, () => 7 * DAY_MS)
+      await Promise.all([u.poll(), u.poll(), u.poll()])
+      assert.equal(w.fetches.length, 1)
+      assert.deepEqual(readChecked(w.home), { at: 7 * DAY_MS, ok: false })
+    } finally {
+      w.done()
+    }
+  })
+
   test('the daily check skips a clone with local changes or on another branch, and survives no network', async () => {
     const w = world()
     try {

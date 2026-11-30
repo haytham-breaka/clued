@@ -5,9 +5,9 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { rowOf, withApp } from './harness.ts'
+import { jsonLines, rowOf, withApp } from './harness.ts'
 
-const cli = (app: { read: (rel: string) => string }) => app.read('plugin.log').split('\n').filter(Boolean).map(l => JSON.parse(l).args.join(' '))
+const cli = (app: { read: (rel: string) => string }) => jsonLines(app.read('plugin.log')).map(l => l.args.join(' '))
 const reloads = (app: { claudeLog: () => any[] }) => app.claudeLog().filter(e => e.request?.subtype === 'reload_plugins').length
 const plugins = (dir: string) => JSON.parse(readFileSync(join(dir, 'plugins.json'), 'utf8')) as { id: string; enabled: boolean }[]
 

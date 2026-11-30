@@ -43,7 +43,7 @@ describe('hold before sending', () => {
       // The second one out; the others go in the order they were written.
       await app.click('✕ delete', { area: 'chat', nth: 1 })
       await app.waitFor('Deleted. It never went to Claude.')
-      const s = await app.waitFor(s => s.includes('Echo: first held') && s.includes('Echo: third held'), 10_000)
+      const s = await app.waitFor(s => s.includes('Echo: first held') && s.includes('Echo: third held'))
       assert.ok(!s.includes('◌ sending in'))
       assert.ok(!s.includes('second held'))
       const sent = app.sent()
@@ -96,7 +96,7 @@ describe('hold before sending', () => {
       // Sent for real now: the image, and the note says what it replies to.
       app.type('[image 1] see this typo')
       app.keys('Enter')
-      await app.waitFor('I got 1 image(s).', 10_000)
+      await app.waitFor('I got 1 image(s).')
       const last = app.sent().at(-1)!
       assert.equal(last.text, '[image 1] see this typo')
       assert.equal(last.images, 1)
@@ -316,7 +316,7 @@ describe('↑ in an empty box takes your last message back', () => {
       assert.ok(!s.includes('◌ sending in'))
       // Sent again: the image and the reply go with it.
       app.keys('Enter')
-      await app.waitFor('I got 1 image(s).', 10_000)
+      await app.waitFor('I got 1 image(s).')
       const last = app.sent().at(-1)!
       assert.equal(last.text, '[image 1] look here')
       assert.equal(last.images, 1)
@@ -364,7 +364,7 @@ describe('↑ in an empty box takes your last message back', () => {
       assert.ok(!app.sent().some(m => m.text.startsWith('The user deleted')))
       // Sent again: it takes the topic number the taken-back one had, with its image.
       app.keys('Enter')
-      await app.waitFor(s => s.includes('I got 1 image(s).'), 10_000)
+      await app.waitFor(s => s.includes('I got 1 image(s).'))
       const last = app.sent().at(-1)!
       assert.equal(last.text, '[image 1] never mind this')
       assert.match(last.note, /This message is topic T2\./)

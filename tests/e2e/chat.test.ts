@@ -59,7 +59,8 @@ describe('chat', () => {
   test('a reply the tag settled but that never arrived is asked for again, once, by the app', () =>
     withApp({ unfocused: true }, async app => {
       await app.send('think it only')
-      const s = await app.waitFor('Here is the reply to T1 again.')
+      // Its ✓ in the panel comes as the turn ends, a frame or more after the reply's words.
+      const s = await app.waitIdle('Here is the reply to T1 again.')
       assert.match(s, /↻ asked Claude again for a reply that never arrived/)
       assert.match(s, /✓ think it only/)
       assert.ok(!s.includes('⚠'), 'no longer shown as lost')
@@ -133,7 +134,7 @@ describe('chat', () => {
       const secs = () => Number(app.screen().match(/Working (\d+)s/)?.[1] ?? NaN)
       await app.waitFor(() => secs() >= 1)
       const was = secs()
-      await app.waitFor(() => secs() > was, 3000)
+      await app.waitFor(() => secs() > was)
       // The earlier message, kept laid out between those frames: the pointer on it shows its actions,
       // and off it, they go.
       await app.hover('my own words', { area: 'chat' })
@@ -397,7 +398,8 @@ describe('chat', () => {
       // Written to Claude Code, not taken in yet: ✓ sent, until Claude's next step (and it can still be deleted).
       assert.match(rowOf(s, '⏸ queued'), /⏸ queued: Claude reads it at its next step +✕ delete · ✓ sent/)
       app.release('slow')
-      s = await app.waitFor('Also got: and another thing')
+      // Both answered once the turn is over: the panel ticks a message when its turn ends.
+      s = await app.waitIdle('Also got: and another thing')
       assert.match(s, /The slow work is done\./)
       assert.ok(!s.includes('⏸ queued'))
       assert.ok(!s.includes('✓ sent'), 'both taken in')
@@ -429,7 +431,7 @@ describe('chat', () => {
       assert.doesNotMatch(s, /and one more +in queue/)
       assert.ok(!s.includes('⏸ queued'))
       app.release('step2')
-      s = await app.waitFor('Also got: and one more')
+      s = await app.waitIdle('Also got: and one more')
       assert.match(s, /✓ and one more/)
     }))
 

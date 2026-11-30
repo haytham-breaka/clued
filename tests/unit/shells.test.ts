@@ -1,4 +1,4 @@
-import { describe, test } from 'node:test'
+import { afterEach, beforeEach, describe, mock, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -260,7 +260,10 @@ describe('the Background section', () => {
     readList: [], isReadTab: false, readTab: noop, work: 'folded', setWork: noop, agents: [], turnOf: () => undefined,
     openAgent: noop, agentView: '', jumpTo: noop, openRequest: noop, requestView: '', jobs: [], openJob: noop, jobView: '', scroll: {}, height: 60, ...extra,
   })
+  // The panel reads the clock as it draws: held still, so "1m 5s" is 1m 5s however long the test takes.
   const now = Date.now()
+  beforeEach(() => mock.timers.enable({ apis: ['Date'], now }))
+  afterEach(() => mock.timers.reset())
   const s = (x: Partial<Shell>): Shell => ({ id: 'u', command: 'npm test', description: '', state: 'running', startedAt: now - 65_000, for: [], ...x })
   const text = (p: PanelCtx, width = 56) => panelLines(p, width).lines.map(l => l.map(x => x.text).join(''))
 

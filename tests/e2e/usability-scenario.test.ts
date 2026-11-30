@@ -10,6 +10,7 @@ import { prepare } from '../../eval/usability/scenario.ts'
 import { viewOf } from '../../eval/usability/core.ts'
 import { sideQuestions } from '../../eval/usability/run.ts'
 import { rowOf } from './harness.ts'
+import type { App } from './harness.ts'
 
 // The app's kept state. saveKept() writes the file in place, so a read while it writes can see half of
 // it: inside a wait that is "not yet", not an error.
@@ -19,6 +20,16 @@ function keptOf(home: string): any {
   } catch {
     return { board: { topics: [] } }
   }
+}
+
+/**
+ * The panel's rows held where they are, for a click on one: a long reply on screen counts as read up
+ * to a minute after the setup (the time to read it), and Unread losing its row then moves every
+ * section under it, between finding a row and clicking it. Out of focus, nothing more is read.
+ */
+async function holdPanel(app: App) {
+  app.raw('\x1b[O')
+  await app.settle()
 }
 
 describe('the usability scenario', () => {
@@ -38,6 +49,7 @@ describe('the usability scenario', () => {
       assert.match(s, /✎ edit/)
       assert.equal(viewOf(s), 'chat')
       // The review agent's view says what it changed; Esc goes back.
+      await holdPanel(app)
       await app.click('James (reviewer)', { area: 'panel' })
       s = await app.waitFor('Edited src/payments/refund.ts')
       assert.equal(viewOf(s), 'view: James (reviewer)')
@@ -92,6 +104,7 @@ describe('the usability scenario', () => {
   test('a click on the question under Waiting on you starts the answer too', async () => {
     const { app } = await prepare({ width: 160, height: 45, variant: 'idle' })
     try {
+      await holdPanel(app)
       await app.click('Before I start: should the', { area: 'panel' })
       const s = await app.waitFor('Type your answer to Claude')
       assert.match(s, /↩ Answering Claude Before I start: should the cache be per user or global\?/)
@@ -130,7 +143,9 @@ describe('the usability scenario', () => {
       await app.click('👍', { area: 'chat' })
       const go = await app.waitLog(e => e.type === 'user' && JSON.stringify(e).includes('[clued reaction] 👍'))
       assert.match(JSON.stringify(go), /on your message “Nothing has called the three \/v1 routes since March\.[^”]*”\. The user is saying yes: go ahead as you proposed\./)
-      // m-image: the chart's caption opens the file in the (stubbed) viewer.
+      // m-image: the chart's caption opens the file in the (stubbed) viewer. Once Claude has answered
+      // the 👍: its reply coming in moves a chat scrolled up (rows are counted from the bottom).
+      await app.waitIdle('Got it: “[clued reaction]')
       await app.scrollTo('[image: p95 latency per endpoint]')
       await app.click('[image: p95 latency per endpoint]', { area: 'chat' })
       await app.waitFor(() => /chart\.png/.test(app.read('open.log') + app.read('notify.log')))

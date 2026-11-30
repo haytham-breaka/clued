@@ -4,7 +4,7 @@
 
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { rowOf, withApp } from './harness.ts'
 
@@ -116,13 +116,18 @@ describe('/setup', () => {
       assert.match(flat, /settings\.json\.bak-clued-\d{4}-\d\d-\d\d first/)
       assert.match(s, /⚠ Cascadia Mono NF isn't installed yet/)
       assert.match(s, /Replace \(y\) {4}Cancel \(n\)/)
+      // The backup is stamped with the day it is made: the day before 'y', or after it (at midnight).
+      const stamp = (day: Date) => `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`
+      const days = [stamp(new Date())]
       app.type('y')
       s = await app.waitFor(s => /✓ Font face {11}Windows Terminal draws with “Cascadia Mono NF, Simplified/.test(s))
+      days.push(stamp(new Date()))
       const after = app.read(join(...SETTINGS, 'settings.json'))
       assert.equal(after, WT_JSON.replace('"Consolas"', '"Cascadia Mono NF, Simplified Arabic Fixed"'))
-      const day = new Date()
-      const stamp = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`
-      assert.equal(app.read(join(...SETTINGS, `settings.json.bak-clued-${stamp}`)), WT_JSON)
+      const backups = readdirSync(join(app.dir, ...SETTINGS)).filter(f => f.startsWith('settings.json.bak-clued-'))
+      assert.equal(backups.length, 1, backups.join(', '))
+      assert.ok(days.includes(backups[0]!.slice('settings.json.bak-clued-'.length)), `${backups[0]} is stamped ${days.join(' or ')}`)
+      assert.equal(app.read(join(...SETTINGS, backups[0]!)), WT_JSON)
       // No registry change for the face, and no PowerShell for any of it.
       assert.doesNotMatch(app.read('reg.log'), /add HKCU\\Software\\Microsoft\\Windows NT/)
       app.keys('Escape')

@@ -9,10 +9,10 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
-import { rowOf, withApp, writeSession } from './harness.ts'
+import { jsonLines, rowOf, withApp, writeSession } from './harness.ts'
 import type { App } from './harness.ts'
 
-const sideLog = (app: App) => app.read('side.log').split('\n').filter(Boolean).map(l => JSON.parse(l))
+const sideLog = (app: App) => jsonLines(app.read('side.log'))
 /** Ends the app's Claude Code (the fake), as when it crashes or is killed: not a /reload. */
 function killClaude(app: App) {
   const pid = execFileSync('pgrep', ['-P', String(app.pid), '-f', 'fake-claude'], { encoding: 'utf8' }).trim().split('\n')[0]!
