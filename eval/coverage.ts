@@ -11,6 +11,7 @@
 //
 //   node --no-warnings eval/coverage.ts --set images --reps 10 --concurrency 5 --judge --budget 60 --out ~/clued-eval-data/<date>/coverage/images
 //   node --no-warnings eval/coverage.ts --rescore DIR[,DIR2…] --out DIR3 [--judge]     # score (and judge) saved runs again, together
+//   node --no-warnings eval/coverage.ts --set images --arms A,As,As2 --arm-guide As2=guide-as2.txt …   # an arm with a guide of its own
 //
 // The method and the results: eval/RESULTS.md, "Coverage of the remaining features (2026-11-30)".
 
@@ -26,7 +27,7 @@ import { lostRepliesPrompt, splitAnswer, unmarkedTo } from './frozen/inbox.ts'
 import { tagIds } from './frozen/model.ts'
 import { afterResult, newReplies } from './run.ts'
 import { BTW_NOTE, btwArgs } from '../app/btw.ts'
-import { agentViewNote, appReaction, continueTextOf, failures, heardLine, imageInfo, isApp, JUDGE_SYSTEM, judgePrompt, kindOf, localPathOf, metrics, score, shaOf, summary, transcript, visualsOf } from './coverage-core.ts'
+import { agentViewNote, appReaction, runsArm, continueTextOf, failures, heardLine, imageInfo, isApp, JUDGE_SYSTEM, judgePrompt, kindOf, localPathOf, metrics, score, shaOf, summary, transcript, visualsOf } from './coverage-core.ts'
 import type { CovMessage, CovRun, CovScenario, Judge, Row, SetName } from './coverage-core.ts'
 import type { Board } from '../types/index.d.ts'
 
@@ -40,9 +41,11 @@ type Opts = {
   set: SetName | 'all'; scenarios?: string[]; arms?: string[]; reps: number; repStart: number; concurrency: number; seed: number
   model: string; judgeModel: string; budget: number; runCap: number; maxTurns: number; judge: boolean; out: string; quietMs: number; timeoutMs: number
   rescore?: string[]
+  /** Arms that append a guide of their own (a text file, used as it is) instead of eval/frozen's appGuide(). */
+  armGuide: Record<string, string>
 }
 function parseArgs(argv: string[]): Opts {
-  const o: Opts = { set: 'all', reps: 1, repStart: 1, concurrency: 1, seed: 7, model: 'sonnet', judgeModel: 'opus', budget: 5, runCap: 2, maxTurns: 30, judge: false, out: '', quietMs: 6000, timeoutMs: 15 * 60_000 }
+  const o: Opts = { set: 'all', reps: 1, repStart: 1, concurrency: 1, seed: 7, model: 'sonnet', judgeModel: 'opus', budget: 5, runCap: 2, maxTurns: 30, judge: false, out: '', quietMs: 6000, timeoutMs: 15 * 60_000, armGuide: {} }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
     const v = () => argv[++i] ?? ''
@@ -63,10 +66,32 @@ function parseArgs(argv: string[]): Opts {
     else if (a === '--quiet-ms') o.quietMs = Number(v())
     else if (a === '--timeout-min') o.timeoutMs = Number(v()) * 60_000
     else if (a === '--rescore') o.rescore = v().split(',').filter(Boolean)
+    else if (a === '--arm-guide') Object.assign(o.armGuide, armGuides(v()))
     else throw new Error(`unknown option ${a}`)
   }
   if (!o.out) throw new Error('--out: where results.json and raw/ go (outside the repo)')
   return o
+}
+
+/** `ARM=file,…`: each arm's guide file, as an absolute path. */
+export function armGuides(spec: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const part of spec.split(',').filter(Boolean)) {
+    const at = part.indexOf('=')
+    if (at < 1 || at === part.length - 1) throw new Error(`--arm-guide: ARM=file, not ${part}`)
+    const arm = part.slice(0, at)
+    if (!isApp(arm)) throw new Error(`--arm-guide: ${arm} is a plain arm, which appends no guide`)
+    out[arm] = resolve(part.slice(at + 1))
+  }
+  return out
+}
+
+/** The guide an arm appends: its own file (--arm-guide), else the frozen app guide, with the skill line when the skill is installed. */
+export function guideOf(arm: string, o: Pick<Opts, 'armGuide'>): { text: string; from: string } {
+  if (kindOf(arm) === 'plain') return { text: '', from: '' }
+  const file = o.armGuide[arm]
+  if (file) return { text: readFileSync(file, 'utf8').trim(), from: file }
+  return { text: guideMod.appGuide(kindOf(arm) === 'app-skill'), from: 'eval/frozen/guide.ts' }
 }
 
 function loadScenarios(): CovScenario[] {
@@ -184,9 +209,10 @@ async function runOne(sc: CovScenario, arm: string, rep: number, o: Opts, cap: n
   const dir = realpathSync(mkdtempSync(join(TMP, 'tl-eval-')))
   cpSync(FIXTURE, dir, { recursive: true })
   if (kind === 'app-skill') cpSync(SKILL, join(dir, '.claude', 'skills', 'diagram-design'), { recursive: true })
-  const guide = kind === 'plain' ? '' : guideMod.appGuide(kind === 'app-skill')
+  const g = guideOf(arm, o)
+  const guide = g.text
   const t0 = Date.now()
-  const run: CovRun = { scenario: sc.id, set: sc.set, arm, rep, startedAt: new Date(t0).toISOString(), wallMs: 0, timedOut: false, sent: [], texts: [], tools: [], results: [], side: [], restarts: [], askedLost: [], watched: [], images: {}, mermaid: {}, checks: [], costUsd: 0, stderr: '', agents: { launched: [], sendTo: [], ids: [] } }
+  const run: CovRun = { scenario: sc.id, set: sc.set, arm, rep, startedAt: new Date(t0).toISOString(), wallMs: 0, timedOut: false, sent: [], texts: [], tools: [], results: [], side: [], restarts: [], askedLost: [], watched: [], images: {}, mermaid: {}, checks: [], costUsd: 0, stderr: '', agents: { launched: [], sendTo: [], ids: [] }, ...(guide ? { guide: { sha: sha(guide).slice(0, 12), chars: guide.length, from: g.from } } : {}) }
   const raw: string[] = []
   const deadline = t0 + o.timeoutMs
   let sessionId = ''
@@ -501,6 +527,7 @@ function save(o: Opts, rows: Row[], spent: number, stopped: string) {
   const btwSha = sha(readFileSync(join(HERE, '..', 'app', 'btw.ts'), 'utf8'))
   writeFileSync(join(o.out, 'results.json'), JSON.stringify({
     options: o, spentUsd: spent, stopped, sources: { 'eval/frozen/guide.ts': guideSha, 'app/btw.ts': btwSha, appGuide: guideMod.appGuide(false).length, appGuideSkill: guideMod.appGuide(true).length },
+    armGuides: Object.fromEntries(Object.entries(o.armGuide).map(([arm, f]) => { const t = readFileSync(f, 'utf8').trim(); return [arm, { file: f, sha: sha(t).slice(0, 12), chars: t.length, text: t }] })),
     runs: rows.map(r => ({ ...r.run, score: r.score, judge: r.judge, metrics: metrics(r), transcript: transcript(r.sc, r.run) })),
     failures: failures(rows),
   }, null, 2))
@@ -537,7 +564,7 @@ async function main() {
   const rand = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32)
   for (let rep = o.repStart; rep < o.repStart + o.reps; rep++)
     for (const sc of scs) {
-      const arms = (o.arms ?? sc.arms ?? ['A', 'B']).filter(a => !sc.arms || sc.arms.includes(a))
+      const arms = (o.arms ?? sc.arms ?? ['A', 'B']).filter(a => runsArm(sc, a))
       for (const arm of arms.map(a => ({ a, k: rand() })).sort((x, y) => x.k - y.k).map(x => x.a)) tasks.push({ sc, arm, rep })
     }
   console.log(`${tasks.length} runs planned; budget $${o.budget}; concurrency ${o.concurrency}; model ${o.model}`)

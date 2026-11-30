@@ -17,16 +17,18 @@ export const APP_LINES = [
   'busy); "🎉" good news. A reaction can come with a reply; none for praise alone.',
   'To show an image or chart, write a PNG (solid background, strong contrast: it is also opened in image viewers) and',
   'put ![what it is](/absolute/path.png) on its own line; a ```mermaid block is drawn as a diagram. Use one unasked when',
-  'a picture explains better than text: a flow, an architecture, a comparison, numbers.',
+  'a picture explains better than text: a flow, an architecture, a comparison, numbers (chart them, e.g. a mermaid',
+  'xychart-beta, not just a table).',
   'To show a code change in a reply, write a ```diff block with a unified diff, including the --- a/path and +++ b/path',
   'headers, so the app can draw it.',
 ].join(' ')
 
 /** Only when /setup installed the diagram-design skill (~/.claude/skills/diagram-design): see app/diagram-skill.ts. */
 export const DIAGRAM_LINE = [
-  'Draw explanatory and architecture diagrams with the diagram-design skill, skipping its plan pause (mermaid is fine',
-  'for quick flows): HTML in a temp folder, a PNG from its scripts/export_png.py (its venv python at',
+  'Draw architecture and module diagrams with the diagram-design skill (call the Skill tool first; skip its plan pause):',
+  'HTML in a temp folder, a PNG from its scripts/export_png.py (its venv python at',
   '~/.local/share/diagram-design-venv/bin/python if present, else python3), shown with ![…](/absolute/path.png).',
+  'Use mermaid for sequences, state flows and charts.',
 ].join(' ')
 
 /** The guide for a session: `diagramSkill` when the skill is installed. */

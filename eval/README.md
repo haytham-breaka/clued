@@ -154,6 +154,34 @@ node --no-warnings eval/run.ts --scenarios burst --reps 5 --concurrency 2 --seed
 - Besides cost, tokens, context, calls, time, answered and attributed rates, checks and the judge: answered counting reply parts written mid-turn, made-up tag ids, marks naming unknown ids, and asks-again per run.
 - A per-scenario table and each clued arm's overhead. `failures` in `results.json` lists every message that missed a fact, an attribution, a check or the judge, with the reply text.
 
+## Coverage: pictures, reactions, /btw, continue
+
+`coverage.ts` runs the features `run.ts` leaves out on `fixture-coverage/` (scenarios in `scenarios-coverage.json`); `coverage-core.ts` is its deterministic half, tested in `tests/unit/coverage-eval.test.ts`. The method and results are in RESULTS.md, under "Coverage of the remaining features" and "The diagram skill and charts".
+
+- **Arms.** `A` clued, `As` clued with the diagram-design skill installed (in the run's project, `.claude/skills/`), `B` plain. Any other label is a variant of the kind its name starts with (`Ac` clued, `As2` with the skill, `Bx` plain) and runs wherever a scenario runs that kind.
+- **`--arm-guide ARM=file,…`** gives an arm a guide of its own: the file's text is appended as it is, instead of `frozen/guide.ts`'s `appGuide()`. Each run records its guide's sha and length (`guide`), and `results.json` keeps every arm guide's text under `armGuides`.
+- **The skill, counted.** A message's answer used the skill when a tool call between it and the next message loaded it (the Skill tool) or ran its files (`export_png.py`), Claude's or an agent's.
+- **The summary** compares each clued arm with `B`, and every other clued arm with `A`.
+
+```sh
+node --no-warnings eval/coverage.ts --set images --arms A,Ac,As,Asc --arm-guide Ac=g/Ac.txt,Asc=g/Asc.txt --reps 10 --concurrency 5 --model opus --judge --budget 250 --out ~/clued-eval-data/<date>/images-opus
+node --no-warnings eval/coverage.ts --rescore DIR1,DIR2 --out DIR3        # one results.json from two invocations
+```
+
+**The picture judge** (`picture-judge.ts`, deterministic half in `picture-judge-core.ts`, tested in `tests/unit/picture-judge.test.ts`) looks at the pictures themselves, which the coverage judge reads only as Mermaid source or a caption:
+
+- **What it sees.** Each picture as the user would: a Mermaid block drawn with the app's own look (`app/diagrams.ts`: its theme, background and mmdc), an image as the PNG Claude wrote. It gets the question and what a good answer holds, never the arm, the guide or the tool.
+- **`--rate`:** each picture alone, 1-5 for readability, layout, contrast, accuracy and overall.
+- **`--pairs ARM:BASE[:maker]`:** each run's picture against the base arm's for the same question (matched by repeat), sides in a seeded order; which is better on each criterion, or the same. `:skill` keeps only the pictures the skill made.
+- **`--answers ARM:BASE@scenario`:** whole answers side by side, text and pictures as shown: which serves the user better, and whether each alone would do.
+- Calls are cached by content in `<out>/cache/` and logged in `<out>/ledger.jsonl`; `--budget` stops new calls.
+
+```sh
+node --no-warnings eval/picture-judge.ts --in DIR[,DIR…] --out DIR --rate --pairs Asc:A:skill --answers Ac:A@img-chart --budget 30
+```
+
+**Before a release, not with each PR.** Guide changes for pictures (the diagram skill line, charts) are checked in one pass before a release: the images set on both models, the picture judge and the hard set. The runs, and what passes, are in RESULTS.md, "What the pre-release pass should run" (2026-11-30).
+
 ## Visibility: can you see what was answered?
 
 `visibility.ts` re-scores saved runs for a different question: for each message, can you see whether it was answered, by which reply, and what is still open? It runs no sessions. The method and results are in RESULTS.md, under "Can you see what was answered?".

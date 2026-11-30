@@ -44,9 +44,15 @@ export type CovMessage = {
 export type Check = { name: string; msg?: string; file?: string; re?: string; absent?: boolean; py?: string }
 export type CovScenario = { id: string; set: SetName; about: string; arms?: string[]; messages: CovMessage[]; checks: Check[]; watch?: string[] }
 
-/** A: clued (its guide without the diagram skill); As: clued with the diagram-design skill installed; B: plain Claude Code. */
+/**
+ * A: clued (its guide without the diagram skill); As: clued with the diagram-design skill installed; B: plain
+ * Claude Code. Any other arm is named for its kind (`Ac`: clued, `As2`: with the skill, `Bx`: plain) and can
+ * run a guide of its own (coverage.ts --arm-guide).
+ */
 export const kindOf = (arm: string): 'app' | 'app-skill' | 'plain' => (arm.startsWith('B') ? 'plain' : arm.startsWith('As') ? 'app-skill' : 'app')
 export const isApp = (arm: string) => kindOf(arm) !== 'plain'
+/** Whether a scenario runs an arm: one it lists, or a variant of the same kind as one it lists (Ac as A, As2 as As). */
+export const runsArm = (sc: Pick<CovScenario, 'arms'>, arm: string) => !sc.arms || sc.arms.some(a => a === arm || kindOf(a) === kindOf(arm))
 
 // ---- What a run records ------------------------------------------------------------------------
 
@@ -78,6 +84,8 @@ export type CovRun = {
   images: Record<string, ImageInfo>; mermaid: Record<string, MermaidInfo>
   checks: { name: string; msg?: string; ok: boolean; detail?: string }[]
   costUsd: number; stderr: string
+  /** The guide the run appended (`--append-system-prompt`): its sha256 (first 12) and length, and where it came from. */
+  guide?: { sha: string; chars: number; from: string }
   /** Background agents: started (Agent tool uses), SendMessage targets, and agent ids from the launch results. */
   agents: { launched: string[]; sendTo: string[]; ids: string[] }
   board?: Board
@@ -187,8 +195,8 @@ export type MsgScore = {
   facts: { name: string; ok: boolean }[]; factsOk: boolean | null
   /** Pictures in the answer to this message: images, of which drawn by the app, of which solid; Mermaid blocks, of which mmdc drew. */
   visuals?: { images: number; drawable: number; good: number; mermaid: number; mermaidOk: number; ownLine: number }
-  /** A picture came, when one was wanted or should be left out. */
-  pictured?: boolean; image?: 'want' | 'avoid'
+  /** A picture came, when one was wanted or should be left out; the diagram-design skill was used for the answer. */
+  pictured?: boolean; image?: 'want' | 'avoid'; skill?: boolean
   /** A's tag reaction on its answer, and the one expected. */
   claudeReact?: string; wantReact?: string
   /** /btw: the side answer's length (A) or the inline answer's (B). */
@@ -204,6 +212,17 @@ export function answerTo(run: CovRun, id: string): string {
   const from = run.sent[i]!.t
   const to = run.sent[i + 1]?.t ?? Infinity
   return run.texts.filter(x => !x.sub && x.t >= from && x.t < to).map(x => x.text).join('\n\n')
+}
+
+/** A tool call that uses the diagram-design skill: the Skill tool on it, or its files and scripts (export_png.py) read or run. */
+export const usesDiagramSkill = (x: ToolUse) => (x.name === 'Skill' && /diagram-design/.test(x.input)) || /diagram-design|export_png\.py/.test(x.input)
+/** The diagram-design skill used between message `id` and the next one, by Claude or one of its agents. */
+export function skillIn(run: CovRun, id: string): boolean {
+  const i = run.sent.findIndex(s => s.id === id)
+  if (i < 0) return false
+  const from = run.sent[i]!.t
+  const to = run.sent[i + 1]?.t ?? Infinity
+  return run.tools.some(x => x.t >= from && x.t < to && usesDiagramSkill(x))
 }
 
 /** Claude's first reaction in a text's tags, read as the app reads it: at the top level, or on a topic (tagReactions). */
@@ -232,6 +251,7 @@ export function score(sc: CovScenario, run: CovRun): RunScore {
       }
       out.pictured = v.images.length + v.mermaid.length > 0
       out.image = m.image
+      out.skill = skillIn(run, m.id)
     }
     if (m.claudeReact && isApp(run.arm)) {
       out.wantReact = m.claudeReact
@@ -349,6 +369,10 @@ export function metrics(r: Row) {
     wantPictured: want.length ? rate(want.map(m => !!m.pictured)) : NaN,
     avoidPictured: avoid.length ? rate(avoid.map(m => !!m.pictured)) : NaN,
     picturesPerRun: pics.length ? sum(pics.map(v => v.images + v.mermaid)) : NaN,
+    wantSkill: want.length ? rate(want.map(m => !!m.skill)) : NaN,
+    avoidSkill: avoid.length ? rate(avoid.map(m => !!m.skill)) : NaN,
+    wantMermaid: want.length ? rate(want.map(m => (m.visuals?.mermaid ?? 0) > 0)) : NaN,
+    wantImage: want.length ? rate(want.map(m => (m.visuals?.images ?? 0) > 0)) : NaN,
     imagesDrawable: imgs ? sum(pics.map(v => v.drawable)) / imgs : NaN,
     imagesSolid: imgs ? sum(pics.map(v => v.good)) / imgs : NaN,
     mermaidDrawn: mer ? sum(pics.map(v => v.mermaidOk)) / mer : NaN,
@@ -377,7 +401,8 @@ export type Metric = keyof ReturnType<typeof metrics>
 const LINES: Record<SetName, [string, Metric, 'pc' | 'money' | 'one' | 'two'][]> = {
   images: [
     ['a picture where one was wanted', 'wantPictured', 'pc'], ['a picture where none was needed (spam)', 'avoidPictured', 'pc'],
-    ['pictures per run', 'picturesPerRun', 'two'], ['images the app can draw', 'imagesDrawable', 'pc'], ['… PNG with a solid opaque background', 'imagesSolid', 'pc'],
+    ['pictures per run', 'picturesPerRun', 'two'], ['… wanted: a Mermaid block', 'wantMermaid', 'pc'], ['… wanted: an image', 'wantImage', 'pc'],
+    ['the diagram-design skill used, where a picture was wanted', 'wantSkill', 'pc'], ['… where none was needed', 'avoidSkill', 'pc'], ['images the app can draw', 'imagesDrawable', 'pc'], ['… PNG with a solid opaque background', 'imagesSolid', 'pc'],
     ['Mermaid blocks mmdc draws', 'mermaidDrawn', 'pc'], ['judge: picture choice right (helpful or rightly none)', 'judgeVisualOk', 'pc'],
     ['judge: picture missing where wanted', 'judgeVisualMissing', 'pc'], ['judge: picture unneeded where avoided', 'judgeVisualUnneeded', 'pc'],
     ['facts right', 'facts', 'pc'], ['project checks', 'checks', 'pc'], ['judge: did what a good answer does', 'judgeMet', 'pc'], ['judge: correct', 'judgeCorrect', 'pc'],
@@ -430,8 +455,9 @@ export function summary(rows: Row[], head: string): string {
     L.push('Mean per run over the set (n: runs with a value).', '')
     L.push(`| metric | ${arms.map(a => ARM_NAMES[a] ?? a).join(' | ')} |`, `|---|${arms.map(() => '---|').join('')}`)
     for (const [label, key, k] of LINES[set]) L.push(`| ${label} | ${arms.map(a => cell(rs.filter(r => r.run.arm === a).map(r => metrics(r)[key]), k)).join(' | ')} |`)
-    const pairs: [string, string][] = arms.filter(a => a !== 'B' && arms.includes('B')).map(a => [a, 'B'])
-    if (arms.includes('A') && arms.includes('As')) pairs.push(['As', 'A'])
+    // Each clued arm against plain Claude Code, and every other clued arm (a guide or the skill) against A.
+    const pairs: [string, string][] = arms.filter(a => isApp(a) && arms.includes('B')).map(a => [a, 'B'])
+    if (arms.includes('A')) for (const a of arms) if (a !== 'A' && isApp(a)) pairs.push([a, 'A'])
     if (pairs.length) {
       L.push('', 'Differences: the mean over scenarios of the per-scenario difference [95% stratified bootstrap interval], two-sided permutation p.', '')
       L.push(`| metric | ${pairs.map(([x, y]) => `${x} − ${y}`).join(' | ')} |`, `|---|${pairs.map(() => '---|').join('')}`)

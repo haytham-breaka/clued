@@ -1,5 +1,209 @@
 # Results
 
+## The diagram skill, charts on Opus, and iTerm2's bidi (2026-11-30)
+
+**Question.** The coverage eval (next section) left three bugs this fixes:
+- **Bug 7:** the diagram-design skill was offered in 105 runs and never used. Claude always took the guide's "mermaid is fine for quick flows".
+- **Bug 8:** asked "how did our monthly revenue go?", Opus answered with a table 9 times in 10.
+- **Bug 1:** iTerm2 mixes the panel and the chat on rows with Arabic.
+
+For bugs 7 and 8: which guide wording gets the skill used for architecture diagrams, and charts from Opus, without pictures where none are needed? And are the skill's pictures better than Mermaid's?
+
+**Short answer.**
+- **The skill line is new, and the skill is now used where it is meant to be:**
+  - The new line: "Draw architecture and module diagrams with the diagram-design skill (call the Skill tool first; skip its plan pause): … Use mermaid for sequences, state flows and charts."
+  - The skill was used for the architecture question in 10 of 10 runs on Sonnet and 10 of 10 on Opus. The old line got 0 of 20.
+  - It was never used anywhere else. The state flow, the payment walkthrough and the chart stayed Mermaid in 60 of 60 runs per model.
+- **The skill's pictures are better.** Shown each pair side by side, blind, the judge (Opus, looking at the PNGs) preferred the skill's architecture picture to Mermaid's in 18 of 18 pairs. That held on readability, layout and contrast too. Rated alone, overall: 4.6 against 4.0 (Sonnet), 4.4 against 4.0 (Opus).
+- **But it costs much more per architecture answer:**
+  - Sonnet: $0.19 against $0.065 (2.9×), and 64 s against 25 s.
+  - Opus: $0.59 against $0.13 (4.5×), and 138 s against 35 s.
+  - Over all seven scenarios: +$0.031 per run on Sonnet, +$0.085 on Opus.
+  - The old line cost +$0.012 and +$0.023 per run for nothing.
+- **Charts on Opus: 10 of 10 with the new wording, against 4 of 10.**
+  - The wording: "numbers (chart them, e.g. a mermaid xychart-beta, not just a table)".
+  - mmdc drew every chart (40 of 40).
+  - The first wording tried, "(a chart, not just a table)", alone got 4 of 10, no better than today. That is why the example is in.
+  - Sonnet: 10 of 10 before and after.
+- **No pictures where none are needed:** 0 of 80 such messages per model with the new guide, as before.
+- **Is a table fine?** Mostly yes, but a chart is better. Shown 21 table answers next to chart answers, blind, the judge preferred the chart in 20. It called every table answer fine on its own (21 of 21).
+- **Hard set, Sonnet, 5 runs per scenario.** The first candidate (the skill line, and "(a chart, not just a table)") against today's guide:
+  - cost −$0.0010 per run (p 0.42);
+  - the first call +19 tokens;
+  - the judge 100% answered and correct in both arms.
+
+  The shipped wording is 32 characters longer than that candidate. It has not been run on the hard set: that waits for the pre-release pass (below).
+- **The guide grows by 96 characters with the skill (4,496 to 4,592), and 60 without (4,173 to 4,233).** That is about 25 and 15 tokens. The test's caps rise to 4,600 and 4,250.
+
+### Set-up
+
+**The eval.**
+- **Harness:** `eval/coverage.ts` on the images set: 7 scenarios. Three want a picture:
+  - a state flow (`img-flow`);
+  - the architecture (`img-arch`);
+  - the revenue chart (`img-chart`).
+
+  Three want none: a port, a rename, an explanation. `img-mixed` has four messages, one of them wanting a picture.
+- **Claude Code 2.1.332**, 10 runs per arm and model, every run judged blind as in the coverage eval.
+- **New in the harness:**
+  - `--arm-guide` gives an arm a guide file of its own;
+  - each answer records whether the skill was used;
+  - `eval/picture-judge.ts` shows the judge the PNGs themselves: Mermaid drawn with the app's own look, an image as Claude wrote it. It never names the arm, the guide or the tool.
+
+**Arms (guides in the data folder, `guides/`):**
+
+| arm | guide | skill installed |
+|---|---|---|
+| A | today's | no |
+| As | today's, with today's skill line | yes |
+| Ac | "numbers (a chart, not just a table)" | no |
+| Asc | Ac + the new skill line | yes |
+| Ac2 | "numbers (chart them, e.g. a mermaid xychart-beta, not just a table)" (shipped) | no |
+| Asc2 | Ac2 + the new skill line (shipped) | yes |
+
+**Pilots of the skill line** (Sonnet: img-arch, img-flow and img-mixed, 2-3 runs each). Five wordings:
+
+| wording | skill used for the architecture | for the state flow | picture for the payment walkthrough |
+|---|---|---|---|
+| 1. "architecture or explanatory diagram with a real layout … Keep mermaid for small sequences, state flows and charts" | 1 of 2 | 0 of 2 | 2 of 2, Mermaid |
+| 2. "every diagram … mermaid only for charts" | 2 of 2 | 2 of 2 | **0 of 2: no picture at all** |
+| 3. "Mermaid's layout gets cramped past a few boxes …" | 0 of 2 | 0 of 2 | 2 of 2, Mermaid |
+| 4. "always use the skill, not mermaid, for how modules or services connect" | 3 of 3 | 0 of 3 | 1 of 3 (the skill), 2 of 3 none |
+| **5. "architecture and module diagrams … call the Skill tool first … mermaid for sequences, state flows and charts" (shipped)** | **3 of 3** | 0 of 3 | 3 of 3, Mermaid |
+
+Two things decide it:
+- **Naming the Skill tool.** Wordings 1 and 3 describe when to use the skill, and Claude still writes Mermaid.
+- **Naming what stays Mermaid.** Without that list, Claude drops the picture rather than run the skill for a quick walkthrough (2 and 4).
+
+**Chart wordings on Opus** (img-chart, 10 runs each):
+
+| wording | chart | table only |
+|---|---|---|
+| today's "numbers." (A) | 4 | 6 |
+| today's, with today's skill line (As) | 2 | 8 |
+| "numbers (a chart, not just a table)" (Ac) | 4 | 6 |
+| … with the new skill line, which says "mermaid for … charts" (Asc) | 9 | 1 |
+| "numbers (chart them, e.g. a mermaid xychart-beta, not just a table)" (Ac2) | **10** | 0 |
+| "numbers: draw a chart (mermaid xychart-beta) even when a table is there too" (Ac3, not shipped) | 10 | 0 |
+
+Naming how to draw the chart is what works. Ac2 is the shorter of the two.
+
+### Results: the shipped guide against today's
+
+The images set, 70 runs per arm and model. Today's arms ran in one invocation, the shipped arms in a later one, on the same Claude Code.
+
+| | Sonnet A (today) | Sonnet Ac2 | Sonnet As (today + skill) | Sonnet Asc2 | Opus A | Opus Ac2 | Opus As | Opus Asc2 |
+|---|---|---|---|---|---|---|---|---|
+| a picture where one was wanted (40) | 98% | 100% | 100% | 100% | 85% | **100%** | 80% | **100%** |
+| … the chart (10) | 9 | 10 | 10 | 10 | 4 | **10** | 2 | **10** |
+| a picture where none was needed (40) | 0% | 0% | 0% | 0% | 0% | 0% | 0% | 0% |
+| the skill used: the architecture (10) | | | 0 | **10** | | | 0 | **10** |
+| the skill used anywhere else (60) | | | 0 | 0 | | | 0 | 0 |
+| Mermaid blocks mmdc drew | 39/39 | 40/40 | 40/40 | 31/31 | 32/32 | 40/40 | 30/30 | 30/30 |
+| skill PNGs on a solid background | | | | 10/10 | | | | 10/10 |
+| judge: picture choice right | 99% | 100% | 100% | 100% | 91% | 100% | 89% | 100% |
+| judge: did what a good answer does | 98% | 96% | 99% | 98% | 95% | 96% | 85% | 93% |
+| judge: correct | 99% | 99% | 99% | 100% | 97% | 100% | 100% | 99% |
+| cost per run | $0.056 | $0.056 | $0.068 | $0.087 | $0.118 | $0.115 | $0.141 | $0.200 |
+| … the architecture | $0.066 | $0.065 | $0.082 | $0.192 | $0.131 | $0.131 | $0.149 | $0.587 |
+| … its wall time | 24 s | 25 s | 25 s | 64 s | 33 s | 35 s | 46 s | 138 s |
+
+**"Did what a good answer does"** moves by a few points in every arm, and not with the pictures.
+- Nearly all the misses are on "Thanks, that's all I needed." in img-mixed: the judge marks a reply that adds a reminder about the fixture's bugs (A 2, As 3, Ac 5, Asc 8 of 10 on Sonnet).
+- On Opus, As's −10 pt is that and the chart it left out.
+
+**The pictures, judged by eye** (`eval/picture-judge.ts`, Opus as the judge). The skill's pictures come from Asc, the first candidate, which has the same skill line as the shipped guide.
+
+| | Sonnet | Opus |
+|---|---|---|
+| the architecture: skill against Mermaid, side by side: skill better overall | 9 of 9 | 9 of 9 |
+| … better on readability / layout / contrast | 9 / 9 / 9 | 9 / 9 / 9 |
+| rated alone (1-5): the skill's overall, layout, contrast | 4.6, 4.6, 4.9 | 4.4, 4.4, 4.3 |
+| … Mermaid's (A) | 4.0, 4.0, 4.2 | 4.0, 4.0, 4.1 |
+| Mermaid elsewhere, overall: state flow / payment walkthrough / chart | 3.9 / 3.9 / 4.9 | 4.0 / 4.0 / 4.5 |
+
+**Two things to know about the skill's pictures:**
+- **They are light, not dark.** All 39 came out on the skill's default paper, `#f5f5f5`. That includes every pilot, and both models. They were never on the dark `clued` profile that /setup loads and that `docs/usage.md` describes. The style guide copied into each run had the clued profile's header and tokens. Claude starts from the skill's templates and keeps their colours. In a dark terminal the picture is a bright panel. The judge was not told the chat is dark, so its "contrast" means the picture by itself.
+- **The judge can tell them apart.** It isn't told which tool made a picture, but the two looks differ, so the side-by-side is blind to the arm, not to the style.
+
+**Table or chart: the judge's view (Opus).** The 21 Opus answers that were a table and a summary were each put next to a chart answer to the same question, sides shuffled. The judge was asked which serves the user better, "neither format is preferred in itself":
+- the chart answer was better in 20 pairs, and the table answer in 1;
+- every table answer was "fine alone" (21 of 21), and 20 of 21 chart answers were.
+
+So a table with a one-line summary is acceptable, and a chart is better.
+
+### Hard set (Sonnet)
+
+`eval/run.ts --set hard`, 5 runs per scenario, judged. Arm A is the first candidate (+64 characters with the skill line); Acur is today's `eval/frozen`.
+
+| metric | A, first candidate | Acur, today | A − Acur |
+|---|---|---|---|
+| cost per run | $0.0850 | $0.0860 | −$0.0010 [−0.0032, +0.0013] p 0.42 |
+| context at the first call | 20,979 | 20,960 | +19 tokens |
+| output tokens | 1,803 | 1,847 | −44 p 0.36 |
+| answered, mid-turn parts included | 100% | 100% | 0 |
+| attributed (plain-text rubric) | 95% | 95% | +0.6 pt p 0.65 |
+| project checks | 98% | 99% | |
+| judge: answered fully / correct / clear / corrections followed | 100 / 100 / 100 / 100% | 100 / 100 / 100 / 100% | 0 |
+
+### What the pre-release pass should run
+
+The owner asked for evals before a release, not with each PR. These runs confirm both changes on the shipped guide. Take `eval/freeze.sh` first: the snapshot in this PR already has the shipped guide.
+
+1. **The images set, both models, the shipped guide against plain Claude Code and today's numbers:**
+   ```sh
+   node --no-warnings eval/coverage.ts --set images --arms A,As,B --reps 10 --concurrency 5 --model sonnet --judge --budget 150 --out ~/clued-eval-data/<date>/images-sonnet
+   node --no-warnings eval/coverage.ts --set images --arms A,As,B --reps 10 --concurrency 5 --model opus --judge --budget 250 --out ~/clued-eval-data/<date>/images-opus
+   ```
+   Pass if:
+   - As uses the skill for img-arch in at least 9 of 10 runs, and nowhere else;
+   - A and As draw the img-chart chart in at least 9 of 10 on both models;
+   - no picture comes where none is needed (0 of 40 per arm).
+2. **The pictures, by eye:**
+   ```sh
+   node --no-warnings eval/picture-judge.ts --in <images dir> --out <dir>/pictures --rate --arms A,As --pairs As:A:skill --answers -pic:+pic@img-chart --budget 40
+   ```
+   Pass if the skill's architecture picture wins most pairs.
+3. **The hard set, Sonnet, 5 runs per scenario, the shipped guide against the one before this PR.** Keep a copy of the old snapshot as an untracked `eval/frozen-old` (`git show <commit before this PR>:eval/frozen/guide.ts`, with `model.ts` and `inbox.ts` from the same commit):
+   ```sh
+   node --no-warnings eval/run.ts --set hard --arms Aold,A --arm-frozen Aold=eval/frozen-old --reps 5 --concurrency 3 --judge --seed 7 --budget 60 --out ~/clued-eval-data/<date>/hard
+   ```
+   Pass if cost is within noise and the judge rows are unchanged.
+
+Expect about $45 for (1) on Sonnet, $90 on Opus, $5 for (2) and $9 for (3).
+
+### iTerm2 bidi (bug 1)
+
+PR #141.
+- **Why marks can't fix it.** iTerm2 drops LRM, RLM and the isolates on input: `iTermIsIgnorableCharacter` covers U+200C-200F, U+202A-202E and U+2060-206F.
+- **The fix.** Terminal mode now writes U+2800 BRAILLE PATTERN BLANK, one cell and strong left-to-right, on rows with right-to-left text. It goes at the row's first blank, on either side of each `│`, and before a panel row's time.
+- **Checks.** The 4 todo tests from #124 pass in all 6 modes. The `app` and `off` output is unchanged.
+
+### Limits
+
+- **Today's arms and the shipped arms ran about an hour apart,** in separate invocations, on the same Claude Code.
+- **Each model ran in two invocations** (repeats 1-5 and 6-10), merged with `--rescore`.
+  - The first was stopped after its repeat 5. Its 2 (Sonnet) and 1 (Opus) completed repeat-6 runs were left out.
+  - A few runs it had in flight were killed. Their cost, about $1-2, is not counted below.
+- **The skill pictures the judge rated come from Asc.** Asc2's skill line is the same text, and its img-arch runs used the skill 10 of 10, but its pictures weren't put to the picture judge.
+- **The hard set ran the first candidate, not the shipped text.** The shipped text is 32 characters longer, in the same sentence: the chart's example.
+- **Skill images saved under `/tmp`:** two concurrent runs could in principle write the same path. No run's picture showed another run's content.
+
+### Spend: $126 (plus about $1-2 of killed runs)
+
+| item | runs | spend |
+|---|---|---|
+| pilots: five skill wordings (Sonnet), the first chart wording (Opus) | 40 | $5.15 |
+| images set: A, As, Ac, Asc, Sonnet | 280 | $23.45 |
+| images set: the same, Opus | 280 | $44.76 |
+| chart wordings Ac2, Ac3 (Opus, img-chart) | 20 | $2.17 |
+| images set: Ac2, Asc2 (shipped), Sonnet | 140 | $12.27 |
+| images set: Ac2, Asc2, Opus | 140 | $24.66 |
+| hard set, Sonnet | 90 | $8.62 |
+| picture judge (smoke test, Sonnet, Opus) | | $4.59 |
+
+`--budget` was only a runaway stop; none tripped. Raw data: `~/clued-eval-data/2026-11-30/diagrams-bidi/`: each invocation's folder with `results.json`, `summary.md` and `raw/`; the merged `images-*-all/` and `final-*-all/`; `pictures-*/`; `hard-sonnet/`; and every arm's guide in `guides/`.
+
 ## Coverage of the remaining features (2026-11-30)
 
 **Question.** No eval covered eight of clued's features:

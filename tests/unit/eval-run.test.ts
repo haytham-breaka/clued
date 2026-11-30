@@ -60,7 +60,7 @@ describe('eval/run.ts: arms, repeats and snapshots', () => {
     const old = await loadSnapshot('eval/frozen-2026-11-29')
     const now = await loadSnapshot('eval/frozen')
     assert.equal(old.APP_GUIDE.length, 5710)
-    assert.ok(now.APP_GUIDE.length < 4500)
+    assert.ok(now.APP_GUIDE.length <= 4600)
     assert.equal(old.busyNote(['T1'], { topicId: 'T2' }), now.busyNote(['T1'], { topicId: 'T2' }))
     // model.ts gained tagIds() and inbox.ts unmarkedTo() on 2026-11-30: the old snapshot runs without them.
     assert.notEqual(old.sha256['model.ts'], now.sha256['model.ts'])

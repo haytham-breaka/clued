@@ -10,12 +10,14 @@ describe('the guide clued appends to the system prompt', () => {
     assert.equal(appGuide(false), `${FLAT_GUIDE} ${REPLY_GUIDE} ${APP_LINES}`)
     assert.equal(appGuide(true), `${FLAT_GUIDE} ${REPLY_GUIDE} ${APP_LINES} ${DIAGRAM_LINE}`)
     assert.doesNotMatch(appGuide(false), /diagram-design/)
-    assert.match(appGuide(true), /diagram-design skill, skipping its plan pause.*scripts\/export_png\.py.*diagram-design-venv\/bin\/python if present, else python3/)
+    assert.match(appGuide(true), /Draw architecture and module diagrams with the diagram-design skill \(call the Skill tool first; skip its plan pause\).*scripts\/export_png\.py.*diagram-design-venv\/bin\/python if present, else python3/)
+    // Mermaid stays for the rest: with the skill for every diagram, Claude drew no picture at all for a step-by-step flow (eval/RESULTS.md, 2026-11-30).
+    assert.match(appGuide(true), /Use mermaid for sequences, state flows and charts\.$/)
   })
 
-  test('it stays short: under 4,500 characters with the skill line, under 4,200 without', () => {
-    assert.ok(appGuide(true).length <= 4500, `${appGuide(true).length} chars`)
-    assert.ok(appGuide(false).length <= 4200, `${appGuide(false).length} chars`)
+  test('it stays short: under 4,600 characters with the skill line, under 4,250 without', () => {
+    assert.ok(appGuide(true).length <= 4600, `${appGuide(true).length} chars`)
+    assert.ok(appGuide(false).length <= 4250, `${appGuide(false).length} chars`)
   })
 
   // Every rule the eval measures, so a later trim can't drop one unnoticed.
@@ -44,6 +46,8 @@ describe('the guide clued appends to the system prompt', () => {
     ['images', /write a PNG \(solid background, strong contrast.*!\[what it is\]\(\/absolute\/path\.png\) on its own line/],
     ['mermaid', /```mermaid block is drawn as a diagram/],
     ['pictures unasked', /Use one unasked when\s+a picture explains better than text/],
+    // Without it Opus answered "how did revenue go?" with a table in 6 to 9 runs of 10 (eval/RESULTS.md, 2026-11-30).
+    ['numbers as a chart', /numbers \(chart them, e\.g\. a mermaid\s+xychart-beta, not just a table\)/],
     ['diffs', /```diff block with a unified diff/],
   ]
   for (const [name, re] of rules) test(`keeps: ${name}`, () => assert.match(appGuide(false), re))

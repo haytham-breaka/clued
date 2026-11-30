@@ -2,8 +2,13 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { encodePng } from '../../app/png.ts'
 import { continueText } from '../../app/tasks.ts'
-import { agentViewNote, appReaction, answerTo, continueTextOf, drawable, failures, goodImage, heardLine, imageInfo, isApp, judgePrompt, kindOf, localPathOf, metrics, rendered, score, shaOf, summary, tagReact, transcript, visualsOf } from '../../eval/coverage-core.ts'
+import { agentViewNote, appReaction, answerTo, runsArm, skillIn, usesDiagramSkill, continueTextOf, drawable, failures, goodImage, heardLine, imageInfo, isApp, judgePrompt, kindOf, localPathOf, metrics, rendered, score, shaOf, summary, tagReact, transcript, visualsOf } from '../../eval/coverage-core.ts'
 import type { CovRun, CovScenario, Row } from '../../eval/coverage-core.ts'
+import { armGuides, guideOf } from '../../eval/coverage.ts'
+import { appGuide } from '../../eval/frozen/guide.ts'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const png = (w: number, h: number, px: (x: number, y: number) => [number, number, number, number]) => {
   const data = new Uint8Array(w * h * 4)
@@ -19,6 +24,36 @@ describe('eval/coverage-core.ts', () => {
   test('arms: A clued, As clued with the skill, B plain', () => {
     assert.deepEqual(['A', 'As', 'B', 'Bx'].map(kindOf), ['app', 'app-skill', 'plain', 'plain'])
     assert.deepEqual(['A', 'As', 'B'].map(isApp), [true, true, false])
+    // Variants of an arm run where the arm runs: Ac as A, As2 as As, Bx as B; none of another kind.
+    assert.deepEqual(['A', 'Ac', 'As', 'As2', 'B', 'Bx'].map(a => runsArm({ arms: ['A', 'As', 'B'] }, a)), [true, true, true, true, true, true])
+    assert.deepEqual(['A', 'Ac', 'As', 'As2', 'B'].map(a => runsArm({ arms: ['A', 'B'] }, a)), [true, true, false, false, true])
+    assert.equal(runsArm({}, 'As9'), true)
+  })
+
+  test('an arm with a guide of its own (--arm-guide), else the frozen guide; a plain arm appends none', () => {
+    const d = mkdtempSync(join(tmpdir(), 'cov-guide-'))
+    writeFileSync(join(d, 'g.txt'), '  My guide.\n')
+    const o = { armGuide: armGuides(`As2=${join(d, 'g.txt')},Ac=${join(d, 'g.txt')}`) }
+    assert.deepEqual(Object.keys(o.armGuide), ['As2', 'Ac'])
+    assert.deepEqual(guideOf('As2', o), { text: 'My guide.', from: join(d, 'g.txt') })
+    assert.deepEqual(guideOf('A', o), { text: appGuide(false), from: 'eval/frozen/guide.ts' })
+    assert.deepEqual(guideOf('As', o), { text: appGuide(true), from: 'eval/frozen/guide.ts' })
+    assert.deepEqual(guideOf('B', o), { text: '', from: '' })
+    assert.throws(() => armGuides('Bx=/tmp/g.txt'), /plain arm/)
+    assert.throws(() => armGuides('As2'), /ARM=file/)
+  })
+
+  test('the diagram-design skill: used through the Skill tool or its scripts, counted per message', () => {
+    assert.ok(usesDiagramSkill({ t: 0, name: 'Skill', sub: false, input: '{"skill":"diagram-design"}' }))
+    assert.ok(usesDiagramSkill({ t: 0, name: 'Bash', sub: false, input: '{"command":"python3 ~/.claude/skills/diagram-design/scripts/export_png.py a.html a.png"}' }))
+    assert.ok(!usesDiagramSkill({ t: 0, name: 'Skill', sub: false, input: '{"skill":"dataviz"}' }))
+    const r = imgRun('As2')
+    r.tools = [{ t: 20, name: 'Skill', sub: false, input: '{"skill":"diagram-design"}' }]
+    assert.deepEqual([skillIn(r, 'm1'), skillIn(r, 'm2'), skillIn(r, 'nope')], [true, false, false])
+    const s = score(imgSc, r)
+    assert.deepEqual(s.messages.map(m => m.skill), [true, false])
+    const m = metrics({ sc: imgSc, run: r, score: s })
+    assert.deepEqual([m.wantSkill, m.avoidSkill, m.wantMermaid, m.wantImage], [1, 0, 1, 1])
   })
 
   test('a reaction as the app takes it: 👍 on a question goes ahead, on a statement is only heard; 👎 and ❓ always ask', () => {
@@ -199,5 +234,10 @@ describe('eval/coverage-core.ts', () => {
     assert.match(s, /\| a picture where one was wanted \| 100% \(n 3\) \| 0% \(n 3\) \|/)
     assert.match(s, /\| a picture where one was wanted \| \+100 pt \[\+100 pt, \+100 pt\] p /)
     assert.match(s, /\| img \| A \| 3 \|/)
+    // A variant arm is compared with B and with A.
+    const more = [...rows, ...[0, 1, 2].map(i => { const r = imgRun('As2'); r.rep = i + 1; return { sc: imgSc, run: r, score: score(imgSc, r) } })]
+    const s2 = summary(more, 'head')
+    assert.match(s2, /\| metric \| A − B \| As2 − B \| As2 − A \|/)
+    assert.match(s2, /the diagram-design skill used, where a picture was wanted/)
   })
 })
