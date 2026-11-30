@@ -584,7 +584,8 @@ describe('clued bug', () => {
     assert.equal(await main([], f.io, answers('', 'Panel flickers', 'It flickers', 'on resize', '', join(d, 'shot.png'), join(d, 'notes.txt'), '', '', 'y'), o.s), 0)
     const s = o.text()
     assert.match(s, /^clued bug: report a bug in clued\nIt opens a new issue on GitHub, filled in, for you to check and submit there\. Nothing is sent from here\.\n\nTitle: A title is needed/)
-    assert.match(s, /\n {2}clued {8}0\.1\.0 \(abc1234\)\n/)
+    const version = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version as string
+    assert.ok(s.includes(`\n  clued        ${version} (abc1234)\n`), `clued ${version} row`)
     assert.match(s, /\n {2}Model {8}opus\n/)
     assert.match(s, /\n {2}Settings {5}CLUED_BIDI=app\n/)
     assert.match(s, /\n {2}Window {7}100×30\n/)
