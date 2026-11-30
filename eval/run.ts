@@ -92,8 +92,11 @@ export function afterResult(snap: Pick<Snapshot, 'splitAnswer' | 'keyOf' | 'unma
   const read = strict ? st.since.filter(id => !st.unread.includes(id)) : st.since
   const to = strict ? snap.unmarkedTo!(read, snap.tagIds!(text)) : st.since
   for (const p of snap.splitAnswer(text, to)) p.to.forEach(id => st.replied.add(id))
-  // A reaction-only reply to the latest message is its reply.
-  const reacted = /"react"\s*:/.test(text) ? sent.at(-1)?.id : undefined
+  // A reaction-only reply to the latest message is its reply, for the rest of the run: the app keeps
+  // Claude's reactions (S.kept.reactions) and never asks again for a message it reacted to.
+  const last = /"react"\s*:/.test(text) ? sent.at(-1) : undefined
+  const reacted = last?.id
+  if (last?.topicId) st.replied.add(last.topicId)
   const lost = sent.filter(s => {
     if (!s.topicId || st.askedAgain.has(s.id) || s.id === reacted || st.replied.has(s.topicId)) return false
     if (strict && st.unread.includes(s.topicId)) return false

@@ -188,6 +188,16 @@ describe('eval/run.ts: asking again for replies that never came', () => {
     assert.deepEqual(play(await loadSnapshot('eval/frozen'), early, [first]), [['T2', 'T5', 'T7', 'T8']])
   })
 
+  test('a reaction-only reply is the reply for the rest of the run, as the app keeps it: the next result never asks for it again', async () => {
+    const now = await loadSnapshot('eval/frozen')
+    const parts = [1, 2, 3, 4, 5, 6, 7].map(i => `<<reply T${i}>>\nDone ${i}.`).join('\n')
+    const ids = [1, 2, 3, 4, 5, 6, 7, 8].map(i => `{"id":"T${i}","status":"done"}`).join(',')
+    // T8 (the latest message) gets only Claude's 👍, no words; the next turn is about something else.
+    const first = `${parts}\n<clued>{"react":"👍","topics":[${ids}]}</clued>`
+    const next = 'Nothing else changed.\n<clued>{"topics":[]}</clued>'
+    assert.deepEqual(play(now, [], [first, next]), [[], []])
+  })
+
   test('a message Claude Code has not taken in is not lost: it is the next turn\'s, and that answer replies to it', async () => {
     const now = await loadSnapshot('eval/frozen')
     // T8 sent after Claude's last tool call: the answer covers T1-T7 (T7 in its unmarked text), and T8 waits for its own turn.

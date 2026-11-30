@@ -26,7 +26,7 @@ import { lostRepliesPrompt, splitAnswer, unmarkedTo } from './frozen/inbox.ts'
 import { tagIds } from './frozen/model.ts'
 import { afterResult, newReplies } from './run.ts'
 import { BTW_NOTE, btwArgs } from '../app/btw.ts'
-import { agentViewNote, appReaction, continueTextOf, failures, heardLine, imageInfo, isApp, JUDGE_SYSTEM, judgePrompt, kindOf, localPathOf, metrics, score, shaOf, summary, tagReact, transcript, visualsOf } from './coverage-core.ts'
+import { agentViewNote, appReaction, continueTextOf, failures, heardLine, imageInfo, isApp, JUDGE_SYSTEM, judgePrompt, kindOf, localPathOf, metrics, score, shaOf, summary, transcript, visualsOf } from './coverage-core.ts'
 import type { CovMessage, CovRun, CovScenario, Judge, Row, SetName } from './coverage-core.ts'
 import type { Board } from '../types/index.d.ts'
 
@@ -255,9 +255,6 @@ async function runOne(sc: CovScenario, arm: string, rep: number, o: Opts, cap: n
         board = settleTurn(board, r.text, Date.now(), { flat: true }).board
         const sent = run.sent.filter(s => s.topicId).map(s => ({ id: s.id, topicId: s.topicId, text: s.shown }))
         const lost = afterResult({ splitAnswer, keyOf, unmarkedTo, tagIds }, board, r.text, sent, replies)
-        // The app keeps Claude's reactions (S.kept.reactions) and never asks again for a message it
-        // reacted to; run.ts's afterResult() only spares it in the turn of the reaction, so keep it here.
-        if (tagReact(r.text) && sent.at(-1)?.topicId) replies.replied.add(sent.at(-1)!.topicId!)
         if (lost.length) run.askedLost!.push({ t, topics: lost.map(s => s.topicId!) })
         if (lost.length) {
           main.write({ type: 'user', message: { role: 'user', content: lostRepliesPrompt(lost.map(s => s.topicId!)) }, parent_tool_use_id: null, session_id: '' })
