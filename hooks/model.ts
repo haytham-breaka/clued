@@ -563,7 +563,8 @@ export const describeThread = (t: Thread) => `#${t.id} ${t.name}`
 /** What a reaction asks of Claude: a turn now (go, stop, explain), or nothing (fyi). */
 export type ReactionSignal = 'go' | 'stop' | 'explain' | 'fyi'
 
-const YES = ['👍', '✅', '👌', '🚀', '💯']
+/** A yes: on a message that asked something, a go-ahead. */
+export const YES = ['👍', '✅', '👌', '🚀', '💯']
 const NO = ['👎', '❌', '🛑']
 const HUH = ['❓', '🤔', '😕']
 
@@ -588,14 +589,67 @@ export const REACTION_PREFIX = '[clued reaction]'
 /** The reaction text after its prefix, for this name or the old one; undefined when it isn't a reaction. */
 export const reactionText = (text: string) => text.match(/^\[(?:clued|threadline) reaction\]/) ? text.replace(/^\[(?:clued|threadline) reaction\]/, '') : undefined
 
-/** The message a reaction that asks for a turn sends Claude. */
-export function reactionPrompt(signal: Exclude<ReactionSignal, 'fyi'>, emoji: string, text: string, topicIds: readonly string[]): string {
-  const on = `${emoji} on your message “${firstLine(text, 80)}”`
+/** A message as plain prose, one line per paragraph: no tag, reply marks, code blocks, list markers or emphasis (`_` stays: it is in names). */
+const prose = (text: string) =>
+  stripTag(text)
+    .replace(/^[ \t]*<<reply\s+[^>]*>>[ \t]*$/gim, '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .split(/\n\s*\n/)
+    .map(p => p.replace(/^\s{0,3}(#{1,6}|[-*+]|\d+[.)]|>)\s+/gm, '').replace(/[*`]+|~~/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s)
+/** A sentence that asks: it ends in "?" (maybe inside closing quotes or brackets). */
+const ASKS = /\?["'”’)\]]*$/
+
+/** About this many characters of a message a 👎 quotes: what it proposed or asked. */
+export const PROPOSAL_MAX = 300
+
+/** A quote shorter than this also takes sentences from the paragraph before, for context ("Shall I?" alone says little). */
+const PROPOSAL_CONTEXT = 120
+
+/**
+ * What a message proposed or asked, which usually comes at its end: its last question in the last two paragraphs
+ * (else its last sentence) to the end of the message, after as many sentences before it in its paragraph as fit
+ * (and from the paragraph before, while the quote is under PROPOSAL_CONTEXT).
+ */
+export function proposalOf(text: string, max = PROPOSAL_MAX): string {
+  const paras = prose(text)
+  if (!paras.length) return ''
+  const sentences = (p: string) => p.split(/(?<=[.?!]["'”’)\]]*)\s+(?=\S)/)
+  let at = paras.length - 1
+  for (let i = paras.length - 1; i >= Math.max(0, paras.length - 2); i--)
+    if (sentences(paras[i]!).some(x => ASKS.test(x))) {
+      at = i
+      break
+    }
+  const ss = sentences(paras[at]!)
+  const q = Math.max(0, ss.findLastIndex(x => ASKS.test(x)))
+  let out = [...ss.slice(q), ...paras.slice(at + 1)].join(' ')
+  const fits = (x: string) => out.length + x.length + 1 <= max
+  let i = q - 1
+  for (; i >= 0 && fits(ss[i]!); i--) out = `${ss[i]} ${out}`
+  if (i < 0 && at > 0)
+    for (const x of sentences(paras[at - 1]!).reverse()) {
+      if (out.length >= PROPOSAL_CONTEXT || !fits(x)) break
+      out = `${x} ${out}`
+    }
+  return clip(out, max)
+}
+
+/**
+ * The message a reaction that asks for a turn sends Claude. `asking`: the message proposed or asked something (it
+ * ends in a question, or its topic waits on the user); a 👎 on it then says no to that, quoting it from its end.
+ * `liked`: the user's own earlier yes on this same message, which a 👎 takes back.
+ */
+export function reactionPrompt(signal: Exclude<ReactionSignal, 'fyi'>, emoji: string, text: string, topicIds: readonly string[], opts: { asking?: boolean; liked?: string } = {}): string {
   const topics = topicIds.length ? ` Topics: ${topicIds.join(', ')}.` : ''
-  const ask = {
-    go: 'The user is saying yes: go ahead as you proposed.',
-    stop: "The user disagrees, or something is not right. Before more work, ask briefly what to change.",
-    explain: "The user doesn't follow. Explain it again, more simply and briefly.",
-  }[signal]
-  return `${REACTION_PREFIX} ${on}. ${ask}${topics}`
+  const flat = prose(text).join(' ')
+  if (signal !== 'stop') {
+    const ask = signal === 'go' ? 'The user is saying yes: go ahead as you proposed.' : "The user doesn't follow. Explain it again, more simply and briefly."
+    return `${REACTION_PREFIX} ${emoji} on your message “${clip(flat, 80)}”. ${ask}${topics}`
+  }
+  const which = opts.liked ? `it takes back their ${opts.liked} on this same message` : 'it is about this message only, not an earlier reaction'
+  if (opts.asking)
+    return `${REACTION_PREFIX} ${emoji} on your message ending “${proposalOf(text)}”. The user is saying no to what you proposed or asked there; ${which}. Don't do it, and undo nothing unless they ask. If that message also reported changes you made, the no may be about them instead: ask briefly which. Else ask briefly what they'd prefer instead, or offer the alternative you'd suggest. Leave the topic on them ("me").${topics}`
+  return `${REACTION_PREFIX} ${emoji} on your message “${clip(flat, 160)}”. The user says this result isn't right; ${which}. Ask briefly what is wrong with it, and change or undo nothing until they say.${topics}`
 }

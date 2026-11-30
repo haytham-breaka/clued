@@ -31,6 +31,7 @@ import {
   settleTurn,
   stripTag,
   tagIds,
+  YES,
 } from '../hooks/model.ts'
 import { agentLines, chatLines, heldLines, jobLines, requestLines, revealPart, shellLines, stepLabel, systemLines } from './chat.ts'
 import type { ChatCtx, TurnCache } from './chat.ts'
@@ -2766,7 +2767,9 @@ function react(t: Turn, emoji: string, part?: number) {
   if (signal === 'fyi') S.heard.push(`${emoji} on your message “${preview(answer, 60)}”`)
   else {
     for (const x of topics) x.status = 'claude'
-    submit(reactionPrompt(signal, emoji, preview(answer, 200), topics.map(x => x.id)), { reaction: emoji })
+    // A 👎 on a message the user liked before takes that like back; on any other it says no to this one alone.
+    const liked = signal === 'stop' ? list.find(r => r.by === 'me' && YES.includes(r.emoji))?.emoji : undefined
+    submit(reactionPrompt(signal, emoji, answer, topics.map(x => x.id), { asking, ...(liked ? { liked } : {}) }), { reaction: emoji })
     // The reaction is a message about that reply: kept as a link, so Claude's answer to it quotes it.
     const sent = S.turns.at(-1)
     if (sent?.reaction) S.kept.links[sent.key] = { key: t.key, who: 'claude', text: preview(answer, 60), anchor: id.startsWith('part:') ? id : `claude:${t.key}` }

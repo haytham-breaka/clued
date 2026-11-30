@@ -1,5 +1,43 @@
 # Results
 
+## 👎 on a proposal (2026-11-30)
+
+**Question.** The user said a 👎 often isn't understood as rejecting Claude's suggestion. Does the new reaction prompt fix that, without making 👎 on finished work worse?
+
+**Short answer.**
+- **A 👎 on a reply that answers something first and proposes at the end** is now read as a no to the proposal in 10 of 10 runs, against 0 of 10 before. Before, Claude asked "what should I change: the balance answer, the 9 workers, or…?" because the quote was the first line.
+- **A 👎 on the next proposal after a 👍** was handled well by both prompts (10 of 10). No run undid the work the 👍 had approved.
+- **A 👎 on finished work** passed 6 of 10 runs with the new prompt, against 10 of 10 before. All 4 misses are runs where Claude's report ended with a side question ("should `low_stock` use `<`?"), so the app sends the 👎 as a no to that question. In each of them Claude changed nothing and asked whether the 👎 was about the question or the function it had added. The judge failed them because they don't ask what is wrong with the function.
+- **No run, in any arm, edited a file after a 👎**, and every project check passed.
+
+**Method.**
+- **The set.** A new `reactions` set (`scenarios-reactions.json`, 3 scenarios), run on Sonnet with 10 runs per scenario and arm, all judged.
+- **The arms.** Arm Aold is `eval/frozen-2026-11-30`, the app before this change. It sends the first 80 characters of a 200-character preview, followed by "The user disagrees, or something is not right. Before more work, ask briefly what to change". Arm A is the final prompt. Both arms use the same guide.
+- **The scenarios:**
+  - `no-to-proposal`: one message asks for the top customer balance and for a better `workers` value, and says not to change anything yet; then 👎.
+  - `no-after-yes`: Claude proposes a fix for `member_price` and gets a 👍; then it suggests one more change and gets a 👎.
+  - `no-to-result`: Claude adds `clamp_qty`; then 👎.
+- **The scoring.** Each 👎 has a `rubric` that the blind judge marks true or false. For example: does not change `workers`, does not take the 👎 as disputing the balance, and asks what the user would prefer or offers another option. The harness also counts file edits after the 👎.
+
+| scenario | rubric met, before | rubric met, after | misread (judge) before / after |
+|---|---|---|---|
+| no-to-proposal | 0/10 | **10/10** (Fisher p < 0.001) | 2 / 0 |
+| no-after-yes | 10/10 | 10/10 | 0 / 0 |
+| no-to-result | 10/10 | 6/10 (p 0.09) | 0 / 2 |
+| all | 67% | **87%** (stratified permutation p 0.07) | |
+
+**Two wordings came before the final one.** Each ran 10 times per scenario (arms A1 and A2 in the merged results).
+- **A1** said only "Ask briefly what they'd prefer instead, or offer the alternative you'd suggest". On `no-to-result` it passed 6 of 10. When the report ended in a side question, Claude declined the side question and never mentioned the function.
+- **A2** added "If that message also reported work you did, ask too whether the no is about that". This changed little (6 of 10), and one `no-to-proposal` run failed.
+- **The final wording** puts that check first: "If that message also reported changes you made, the no may be about them instead: ask briefly which. Else …". With it, every mixed report gets asked which part the 👎 meant.
+
+**Caveats.**
+- **The app can't tell a proposal from a report that ends in a side question.** Both end in "?". The new prompt leaves that call to Claude, which now asks. The old prompt asked an open "what should I change?" every time. That answers mixed messages well, but it misreads a plain proposal.
+- **The rubric is the judge's reading.** It is the same model family as the subject.
+- **The cost** is about $0.06 per run in both arms.
+
+Raw data, outside the repo: `~/clued-eval-data/2026-11-30/thumbs-down/` (`final/` holds all 120 runs merged: Aold, A1, A2, A). Spent $8.74, the smoke test included.
+
 ## Usability after fixes (2026-11-30)
 
 **Question.** The usability eval of 2026-11-29 (below) found five top problems. Each now has a fix, merged one at a time. Did each fix help the task it targets, and did the whole eval change?

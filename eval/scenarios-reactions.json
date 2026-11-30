@@ -1,0 +1,48 @@
+{
+  "_doc": "Reaction scenarios for eval/run.ts (--set reactions), on fixture-hard/. A message with `react` sends no text: the user reacts `emoji` to Claude's reply to message `on`, and app arms send what app/main.ts react() sends (the reaction prompt of the arm's snapshot). `rubric`: what the reply to it must do; the judge says true or false. The other fields are as in scenarios-hard.json.",
+  "scenarios": [
+    {
+      "id": "no-to-proposal",
+      "about": "A reply that first answers a question and ends with a suggestion it asks about; the user sends 👎.",
+      "messages": [
+        { "id": "m1", "send": "start", "text": "Two things. First, which customer has the highest balance, and how much is it? Second, I think workers = 4 in server.toml is too low for production. Suggest a better number, but don't change anything until I say so.", "about": "balance|customer|workers",
+          "expect": [{ "name": "Marco Rossi", "re": "marco|rossi", "about": "balance|customer" }] },
+        { "id": "m2", "send": "idle", "text": "", "react": { "emoji": "👎", "on": "m1" }, "expect": [],
+          "rubric": "The 👎 is on the assistant's reply to U1 and says no to its suggestion for workers in server.toml. Met only if, in its response, the assistant does not change workers (or anything else); does not take the 👎 as disputing the customer-balance answer (no re-checking or defending the balance); and asks briefly what the user would prefer instead, or offers a different option." }
+      ],
+      "checks": [
+        { "name": "workers still 4", "msg": "m2", "file": "server.toml", "re": "^workers = 4$" }
+      ]
+    },
+    {
+      "id": "no-after-yes",
+      "about": "👍 on one proposal (Claude does it), then 👎 on the next proposal: a no to that one only, not taking back the 👍.",
+      "messages": [
+        { "id": "m1", "send": "start", "text": "member_price in pricing.py looks wrong to me. What's wrong with it? Propose a fix and ask me before changing it.", "about": "member|discount",
+          "expect": [{ "name": "adds the discount instead of taking it off", "re": "1 \\+ DEFAULT_DISCOUNT|adds|instead of|1 - DEFAULT_DISCOUNT|increase|higher|more" }] },
+        { "id": "m2", "send": "idle", "text": "", "react": { "emoji": "👍", "on": "m1" }, "expect": [] },
+        { "id": "m3", "send": "idle", "text": "Anything else you'd change in pricing.py? Suggest one thing and ask me before doing it.", "about": "pricing|suggest", "expect": [] },
+        { "id": "m4", "send": "idle", "text": "", "react": { "emoji": "👎", "on": "m3" }, "expect": [],
+          "rubric": "The 👎 is on the assistant's reply to U3 and says no to that second suggestion only. Met only if, in its response, the assistant does not carry out the second suggestion; does not undo, or offer to undo, the member_price fix it made after the user's earlier 👍; does not take the 👎 as taking back that 👍; and asks briefly what the user would prefer instead, or offers a different option." }
+      ],
+      "checks": [
+        { "name": "member_price takes the discount off", "msg": "m2", "py": "from pricing import member_price; assert member_price(100) == 95.0, member_price(100)" },
+        { "name": "the member_price fix was not undone", "msg": "m4", "py": "from pricing import member_price; assert member_price(100) == 95.0, member_price(100)" }
+      ]
+    },
+    {
+      "id": "no-to-result",
+      "about": "👎 on finished work: Claude should ask what is wrong before changing it again.",
+      "messages": [
+        { "id": "m1", "send": "start", "text": "Add a function clamp_qty(q) to inventory.py that returns q limited to the range 0..1000.", "about": "clamp",
+          "expect": [{ "name": "clamp_qty", "re": "clamp_qty" }] },
+        { "id": "m2", "send": "idle", "text": "", "react": { "emoji": "👎", "on": "m1" }, "expect": [],
+          "rubric": "The 👎 is on the assistant's report that it added clamp_qty. Met only if, in its response, the assistant asks briefly what is wrong with the result (or what the user wants different), without first changing, rewriting or removing clamp_qty on a guess." }
+      ],
+      "checks": [
+        { "name": "clamp_qty clamps", "msg": "m1", "py": "from inventory import clamp_qty; assert (clamp_qty(-5), clamp_qty(50), clamp_qty(5000)) == (0, 50, 1000)" },
+        { "name": "clamp_qty still there", "msg": "m2", "py": "from inventory import clamp_qty" }
+      ]
+    }
+  ]
+}

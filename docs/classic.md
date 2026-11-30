@@ -14,7 +14,7 @@ It is a Claude Code mod, not a separate client: it makes no API calls of its own
 - **Reply markers:** "↳ you replied in #2 …" above your replies, and "↳ Claude in #2 …" plus topic statuses above Claude's answers.
 - **Your reactions talk to Claude only when they mean something.**
   - 👍 on a message that asked you something is a go-ahead, and Claude proceeds.
-  - 👎 makes Claude ask what to change; ❓ makes it explain again, more simply.
+  - 👎 on a proposal or question is a no: Claude doesn't do it and asks what you'd prefer instead; on finished work it asks what's wrong. ❓ makes it explain again, more simply.
   - Anything else (👍 on finished work, 🎉, 👀) starts no turn. Claude reads it with your next message and mentions it only if it matters.
   - Use `/react 👍 [n]` from the keyboard, or the hover bar.
 - **Claude's reactions are rare**, with one meaning each: 👀 seen (a message you sent while it was busy), 👍 noted, ✅ done with nothing to add, 🎉 good news. It never reacts to a question or request, and the tool refuses other emoji, a second reaction on one message, or more than one reaction in your last 4 messages (👀 on a message sent mid-turn is exempt).

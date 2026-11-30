@@ -101,7 +101,8 @@ export function appReaction(emoji: string, answer: string, waitsOnUser: boolean,
   const asking = /\?\s*$/.test(text.trim()) || waitsOnUser
   const signal = reactionSignal(emoji, asking)
   if (signal === 'fyi') return { signal, heard: `${emoji} on your message “${previewOf(text, 60)}”` }
-  return { signal, prompt: reactionPrompt(signal, emoji, previewOf(text, 200), topicIds) }
+  // Since the 👎 fix (#130), main.ts hands reactionPrompt the whole reply and whether it asked.
+  return { signal, prompt: reactionPrompt(signal, emoji, text, topicIds, { asking }) }
 }
 /** The line the next message's note gets for reactions heard since the last reply (main.ts submit()). */
 export const heardLine = (heard: string[]) => `Since your last reply the user reacted: ${heard.join('; ')}. Mention it only if it matters.`

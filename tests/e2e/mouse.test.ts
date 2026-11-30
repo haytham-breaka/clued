@@ -190,7 +190,7 @@ describe('mouse', () => {
       await app.waitFor('▣ Request')
     }))
 
-  test('👍 on a question is a yes: it goes to Claude as a go-ahead; 👎 asks what to change', () =>
+  test('👍 on a question is a yes: it goes to Claude as a go-ahead; 👎 on finished work asks what is wrong, on the question takes the 👍 back', () =>
     withApp({ unfocused: true }, async app => {
       await app.send('ask me which')
       await app.waitIdle('Which one do you want?')
@@ -204,9 +204,15 @@ describe('mouse', () => {
       assert.match(s, /↩ your 👍 on “I can do it two ways/)
       await app.hover('Echo: [clued reaction]', { area: 'chat' })
       await app.click('👎', { area: 'chat' })
-      await app.waitLog(e => JSON.stringify(e.message?.content ?? '').includes('The user disagrees'))
+      await app.waitLog(e => JSON.stringify(e.message?.content ?? '').includes("The user says this result isn't right; it is about this message only"))
       // A click on "you reacted" goes to the reply it was on.
       await app.click('you reacted 👍', { area: 'chat' })
+      await app.waitIdle('Echo: [clued reaction] 👎')
+      // 👎 on the question they liked: a no to it, which takes back that 👍.
+      await app.hover('Which one do you want?', { area: 'chat' })
+      await app.click('👎', { area: 'chat' })
+      const no = await app.waitLog(e => e.type === 'user' && JSON.stringify(e.message.content).includes('[clued reaction] 👎 on your message ending'))
+      assert.match(JSON.stringify(no.message.content), /👎 on your message ending “I can do it two ways\. Which one do you want\?”\. The user is saying no to what you proposed or asked there; it takes back their 👍 on this same message\. Don't do it/)
     }))
 
   test('a reply in parts: reply to one, add another, or reply to all; react to one part', () =>

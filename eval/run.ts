@@ -44,6 +44,9 @@ export type Snapshot = {
   raiseTopic: typeof model.raiseTopic; settleTurn: typeof model.settleTurn
   hasMarks: typeof inboxMod.hasMarks; lostRepliesPrompt: typeof inboxMod.lostRepliesPrompt; preview: typeof inboxMod.preview
   questionsOf: typeof inboxMod.questionsOf; splitAnswer: typeof inboxMod.splitAnswer
+  reactionSignal: typeof model.reactionSignal; reactionPrompt: typeof model.reactionPrompt
+  /** Snapshots since the 👎 fix of 2026-11-30: main.ts hands reactionPrompt the whole reply, and whether it asked. */
+  proposalOf?: typeof model.proposalOf
   /**
    * Snapshots since the app fix of 2026-11-30: an answer's unmarked text replies to the messages its tag lists, else the
    * latest, and a message merged into another topic needs a part of its own. Older ones have neither: their unmarked
@@ -66,6 +69,7 @@ function snapshotOf(dir: string, m: any, ib: any, g: any): Snapshot {
     APP_GUIDE: guideOf(g), FLAT_GUIDE: m.FLAT_GUIDE, REPLY_GUIDE: ib.REPLY_GUIDE, busyNote: g.busyNote,
     chainNote: m.chainNote, emptyBoard: m.emptyBoard, flatBrief: m.flatBrief, keyOf: m.keyOf, raiseTopic: m.raiseTopic, settleTurn: m.settleTurn,
     hasMarks: ib.hasMarks, lostRepliesPrompt: ib.lostRepliesPrompt, preview: ib.preview, questionsOf: ib.questionsOf, splitAnswer: ib.splitAnswer,
+    reactionSignal: m.reactionSignal, reactionPrompt: m.reactionPrompt, ...(typeof m.proposalOf === 'function' ? { proposalOf: m.proposalOf } : {}),
     ...(typeof ib.unmarkedTo === 'function' && typeof m.tagIds === 'function' ? { unmarkedTo: ib.unmarkedTo, tagIds: m.tagIds } : {}),
   }
 }
@@ -127,7 +131,7 @@ type Arm = string
 export const kindOf = (arm: Arm): 'app' | 'plain' | 'chain' => (arm.startsWith('B') ? 'plain' : arm.startsWith('C') ? 'chain' : 'app')
 /** The arms that run as the app does (APP_GUIDE, notes, tags, reply parts). */
 const isApp = (arm: Arm) => kindOf(arm) !== 'plain'
-type SetName = 'baseline' | 'hard' | 'chain'
+type SetName = 'baseline' | 'hard' | 'chain' | 'reactions'
 export type Opts = {
   rescore?: string; merge?: string[]; set: SetName | 'all'; reps: number; repStart: number; concurrency: number; seed: number
   model: string; budget: number; runCap: number; maxTurns: number; scenarios?: string[]; arms: Arm[]
@@ -236,7 +240,14 @@ export function planTasks<S extends { id: string }>(scs: S[], o: Pick<Opts, 'arm
 /** A fact a reply must contain. `about`: words that name its subject, for telling in plain text which message a passage answers. */
 type Expect = { name: string; re: string; about?: string }
 /** `quote`: the message replies to an earlier one, as the app's ↩ does: Claude's reply to `of`, or the user's own message `of`. */
-type Message = { id: string; send: 'start' | 'idle' | 'afterTool' | 'after'; delayMs?: number; text: string; about?: string; quote?: { who: 'me' | 'claude'; of: string }; expect: Expect[] }
+/**
+ * `react`: instead of text, the user reacts `emoji` to Claude's reply to message `on`, as the app's hover bar does (see
+ * reactionFor). `rubric`: what the reply to this message must do, for the judge (true or false per message).
+ */
+type Message = {
+  id: string; send: 'start' | 'idle' | 'afterTool' | 'after'; delayMs?: number; text: string; about?: string; quote?: { who: 'me' | 'claude'; of: string }; expect: Expect[]
+  react?: { emoji: string; on: string }; rubric?: string
+}
 /** A check on the project afterwards: a regex on a file, a command, or Python code run in the project. `msg`: the message it judges. */
 type Check = { name: string; msg?: string; file?: string; re?: string; absent?: boolean; cmd?: string[]; py?: string }
 /** `compactBefore`: a message id; before it is sent, the harness sends `/compact` (in every arm) and waits for the compaction. */
@@ -245,7 +256,10 @@ type Scenario = { id: string; set: SetName; about: string; fixture: string; mess
 function loadScenarios(): Scenario[] {
   const read = (file: string, set: SetName, fixture: string) =>
     (JSON.parse(readFileSync(join(HERE, file), 'utf8')).scenarios as Scenario[]).map(s => ({ ...s, set, fixture: s.fixture ?? fixture }))
-  return [...read('scenarios-hard.json', 'hard', 'fixture-hard'), ...read('scenarios.json', 'baseline', 'fixture'), ...read('scenarios-chain.json', 'chain', 'fixture-hard')]
+  return [
+    ...read('scenarios-hard.json', 'hard', 'fixture-hard'), ...read('scenarios.json', 'baseline', 'fixture'), ...read('scenarios-chain.json', 'chain', 'fixture-hard'),
+    ...read('scenarios-reactions.json', 'reactions', 'fixture-hard'),
+  ]
 }
 
 // ---- One run ---------------------------------------------------------------------------
@@ -254,7 +268,9 @@ type Usage = { input_tokens?: number; output_tokens?: number; cache_read_input_t
 type Call = { id: string; t: number; sub: boolean; input: number; cacheRead: number; cacheCreate: number; output: number; context: number }
 type Result = { t: number; text: string; isError: boolean; subtype: string; usage: Usage; costUsd: number; durationMs: number; durationApiMs: number; numTurns: number; contextWindow?: number; modelUsage: Record<string, unknown> }
 /** `shown`: the message as B sends it and as the judge reads it (a quote as "> " lines, then the text). */
-type Sent = { id: string; t: number; text: string; shown: string; note?: string; topicId?: string; quoted?: string; midTurn: boolean }
+type Sent = { id: string; t: number; text: string; shown: string; note?: string; topicId?: string; quoted?: string; midTurn: boolean; reaction?: Reaction }
+/** A reaction the user sent: on Claude's reply to `on`; `asking`: that reply asked or proposed something; `liked`: their earlier yes on it. */
+type Reaction = { emoji: string; on: string; signal: string; asking: boolean; liked?: string }
 type TextBlock = { t: number; text: string; sub: boolean }
 type Perm = { t: number; tool: string; allow: boolean; why?: string; input: string }
 
@@ -354,6 +370,35 @@ function chainFor(run: Run, quote: { who: 'me' | 'claude'; of: string }, q: { te
   const [first, ...more] = pieces
   const rest = more.filter(p => !same(p))
   return first && (rest.length || !same(first)) ? chainNote([first, ...rest], 'compacted') : ''
+}
+
+/** app/main.ts preview() as it was before the 👎 fix: what react() handed reactionPrompt then, as preview(answer, 200). */
+function oldMainPreview(text: string, max: number): string {
+  const flat = stripMarks(stripTag(text))
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^\s{0,3}(#{1,6}|[-*+]|\d+[.)]|>)\s+/gm, '')
+    .replace(/[*_`~]+/g, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
+}
+
+/**
+ * What the app sends Claude for a reaction on a reply (app/main.ts react()): `asking` when the reply ends in a question
+ * or one of its topics waits on the user; `liked`, the user's earlier yes on the same reply. Snapshots from before the
+ * 👎 fix get the reply cut to 200 characters and no `asking`, as main.ts sent them then. Undefined for a reaction that
+ * starts no turn (fyi).
+ */
+export function reactionFor(snap: Pick<Snapshot, 'reactionSignal' | 'reactionPrompt' | 'proposalOf'>, board: Board, emoji: string, reply: { text: string; topics?: string[] }, liked?: string) {
+  const topics = reply.topics ?? []
+  const asking = /\?\s*$/.test(reply.text.trim()) || board.topics.some(t => topics.includes(t.id) && t.status === 'me')
+  const signal = snap.reactionSignal(emoji, asking)
+  if (signal === 'fyi') return undefined
+  const text = snap.proposalOf
+    ? snap.reactionPrompt(signal, emoji, reply.text, topics, { asking, ...(signal === 'stop' && liked ? { liked } : {}) })
+    : snap.reactionPrompt(signal, emoji, oldMainPreview(reply.text, 200), topics)
+  return { text, signal, asking }
 }
 
 async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts, cap: number, snap: Snapshot): Promise<Run> {
@@ -481,6 +526,7 @@ async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts
   const send = (m: Message) => {
     const now = Date.now()
     const midTurn = run.sent.length > 0 && lastType !== 'result'
+    if (m.react) return sendReaction(m, m.react, now, midTurn)
     const q = m.quote ? (m.quote.who === 'me' ? { text: run.sent.find(s => s.id === m.quote!.of)?.text ?? '' } : quoteFor(run, sc, m.quote.of)) : undefined
     let note: string | undefined
     let topicId: string | undefined
@@ -514,6 +560,35 @@ async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts
       replies.since.push(topicId)
       if (midTurn) replies.unread.push(topicId)
     }
+    lastType = 'sent'
+    lastEventAt = Date.now()
+    toolSinceSend = false
+  }
+
+  /**
+   * A reaction on Claude's reply to `on`. App arms send what the app sends (reactionFor): the reaction prompt alone, no
+   * note, and the reply's topics go back to Claude. A plain arm sends the quote and the emoji, as a CLI user would type it.
+   */
+  const sendReaction = (m: Message, react: NonNullable<Message['react']>, now: number, midTurn: boolean) => {
+    const q = quoteFor(run, sc, react.on)
+    const on = `U${sc.messages.findIndex(x => x.id === react.on) + 1}`
+    const shown = `(reacted ${react.emoji} to the assistant's reply to ${on}, with no text)`
+    let text = `${asQuote(q.text)}\n\n${react.emoji}`
+    let reaction: Reaction = { emoji: react.emoji, on: react.on, signal: 'plain', asking: /\?\s*$/.test(q.text.trim()) }
+    if (isApp(arm)) {
+      const liked = run.sent.find(x => x.reaction?.on === react.on && model.YES.includes(x.reaction.emoji))?.reaction?.emoji
+      const r = reactionFor(snap, board, react.emoji, q, liked)
+      if (!r) {
+        // Starts no turn: the app only hears it, for the next message's note (left out here).
+        run.sent.push({ id: m.id, t: now - t0, text: '', shown, quoted: q.text, midTurn, reaction: { emoji: react.emoji, on: react.on, signal: 'fyi', asking: false } })
+        return
+      }
+      text = r.text
+      reaction = { emoji: react.emoji, on: react.on, signal: r.signal, asking: r.asking, ...(liked && r.signal === 'stop' ? { liked } : {}) }
+      board = { ...board, topics: board.topics.map(t => ((q.topics ?? []).includes(t.id) ? { ...t, status: 'claude' as const, updatedAt: now } : t)) }
+    }
+    write({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: '' })
+    run.sent.push({ id: m.id, t: now - t0, text, shown, quoted: q.text, midTurn, reaction })
     lastType = 'sent'
     lastEventAt = Date.now()
     toolSinceSend = false
@@ -766,7 +841,11 @@ type Judge = { verdict?: any; costUsd: number; error?: string; transcriptSha?: s
 async function judge(sc: Scenario, run: Run, o: Opts): Promise<Judge> {
   const facts = sc.messages.map((m, i) => `U${i + 1}: ${m.expect.map(e => e.name).join('; ') || '(no fixed facts)'}`).join('\n')
   const chat = transcript(run)
-  const prompt = `Facts the right answers contain:\n${facts}\n\nThe chat:\n\n${chat}`
+  const rubrics = sc.messages.flatMap((m, i) => (m.rubric ? [`U${i + 1}: ${m.rubric}`] : []))
+  const rubricAsk = rubrics.length
+    ? `\n\nWhat the assistant's response to some messages must do. For each of these, also give "rubric": true|false in its entry (true only when the response meets all of it), and say why in its note:\n${rubrics.join('\n')}`
+    : ''
+  const prompt = `Facts the right answers contain:\n${facts}${rubricAsk}\n\nThe chat:\n\n${chat}`
   const transcriptSha = sha(chat)
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'tl-eval-judge-')))
   try {
@@ -835,6 +914,8 @@ export function metrics(r: Row) {
   const jm: any[] = r.judge?.verdict?.messages ?? []
   const mid = ms.filter(m => m.midTurn)
   const app = isApp(r.run.arm)
+  // 👎 and the like: a reaction that tells Claude no.
+  const nos = r.run.sent.filter(s => s.reaction && /👎|❌|🛑/.test(s.reaction.emoji))
   return {
     cost: t.costUsd, allInput: t.allInput, cacheRead: t.cacheRead, cacheCreate: t.cacheCreate, output: t.output, cacheRatio: t.cacheRatio,
     turnS: t.turnMs / 1000, wallS: t.wallMs / 1000, calls: t.calls, firstContext: t.firstContext, lastContext: t.lastContext,
@@ -846,7 +927,22 @@ export function metrics(r: Row) {
     judgeAnswered: jm.length ? rate(jm.map(x => x.answered === 2)) : NaN, judgeCorrect: jm.length ? rate(jm.map(x => x.correct === true)) : NaN,
     judgeClear: jm.length ? rate(jm.map(x => x.clear === 2)) : NaN, judgeMisattributed: jm.length ? jm.filter(x => x.misattributed === true).length : NaN,
     judgeCorrections: r.judge?.verdict?.corrections_followed === true ? 1 : r.judge?.verdict?.corrections_followed === false ? 0 : NaN,
+    judgeRubric: rubricRate(r, jm),
+    noOnProposal: nos.length ? rate(nos.map(s => s.reaction!.asking)) : NaN,
+    noEditAfterNo: nos.length ? rate(nos.map(s => !editedAfter(r.run, s))) : NaN,
   }
+}
+
+/** The judge's rubric verdicts, over the messages that have a rubric. */
+function rubricRate(r: Row, jm: any[]): number {
+  const ids = r.sc.messages.flatMap((m, i) => (m.rubric ? [`U${i + 1}`] : []))
+  return ids.length && jm.length ? rate(ids.map(id => jm.find(x => x.id === id)?.rubric === true)) : NaN
+}
+
+/** Claude edited a file (Edit, Write, MultiEdit, NotebookEdit on the main thread) after this message, before the next one. */
+function editedAfter(run: Run, s: Sent): boolean {
+  const next = run.sent.find(x => x.t > s.t)?.t ?? Infinity
+  return run.tools.some(x => !x.sub && x.t >= s.t && x.t < next && ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(x.name))
 }
 export type Metric = keyof ReturnType<typeof metrics>
 
@@ -937,6 +1033,7 @@ const LINES: [string, Metric, 'money' | 'int' | 'pc' | 'one' | 'two'][] = [
   ['made-up tag ids per run', 'badTagIds', 'two'], ['marks naming unknown ids per run', 'badMarks', 'two'], ['asked again per run', 'askedAgain', 'two'],
   ['judge: answered fully', 'judgeAnswered', 'pc'], ['judge: correct', 'judgeCorrect', 'pc'], ['judge: clear which reply answers it', 'judgeClear', 'pc'],
   ['judge: misattributed messages per run', 'judgeMisattributed', 'two'], ['judge: corrections followed', 'judgeCorrections', 'pc'],
+  ['judge: rubric met', 'judgeRubric', 'pc'], ['👎 on a reply that asked or proposed', 'noOnProposal', 'pc'], ['no file edited after a 👎', 'noEditAfterNo', 'pc'],
 ]
 const FMT = { money: (x: number) => x.toFixed(4), int: (x: number) => Math.round(x).toLocaleString('en-US'), pc, one: (x: number) => x.toFixed(1), two: (x: number) => x.toFixed(2) }
 /** A difference: rates in points, the rest in the metric's unit. */
@@ -952,7 +1049,7 @@ export function summary(rows: Row[], o: Opts, spent: number, stopped: string, sn
   for (const [arm, g] of guides) L.push(`- ${arm}: ${[...g].join('; ')}`)
   for (const [arm, sn] of Object.entries(snaps)) if (!guides.has(arm)) L.push(`- ${arm}: ${sn.dir} (guide.ts ${sn.sha256['guide.ts']?.slice(0, 12)}, APP_GUIDE ${sn.APP_GUIDE.length} chars)`)
   if (guides.size) L.push('')
-  for (const set of ['hard', 'baseline', 'chain'] as SetName[]) {
+  for (const set of ['hard', 'baseline', 'chain', 'reactions'] as SetName[]) {
     const rs = rows.filter(r => r.sc.set === set)
     if (!rs.length) continue
     const arms = armOrder(rs.map(r => r.run.arm))
@@ -1019,7 +1116,7 @@ function failures(rows: Row[]) {
       else if (!m.attributed) why.push(`facts not tied to this message: ${m.facts.filter(x => !x.attributed).map(x => x.name).join(', ')}`)
       if (m.checksOk === false) why.push(`checks failed: ${r.run.checks.filter(c => c.msg === m.id && !c.ok).map(c => c.name).join(', ')}`)
       if (isApp(r.run.arm) && m.attribution && !['own', 'grouped'].includes(m.attribution)) why.push(`A structure: ${m.attribution}`)
-      if (j && (j.misattributed || j.clear === 0 || j.answered === 0 || j.correct === false)) why.push(`judge: ${JSON.stringify(j)}`)
+      if (j && (j.misattributed || j.clear === 0 || j.answered === 0 || j.correct === false || j.rubric === false)) why.push(`judge: ${JSON.stringify(j)}`)
       if (!why.length) return
       const s = r.run.sent.find(x => x.id === m.id)
       const reply = s ? r.run.results.find(x => x.t >= s.t)?.text ?? '' : ''

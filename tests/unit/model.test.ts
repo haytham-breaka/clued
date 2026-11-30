@@ -28,6 +28,8 @@ import {
   parseTag,
   prune,
   raiseTopic,
+  proposalOf,
+  PROPOSAL_MAX,
   reactionPrompt,
   reactionSignal,
   reactionText,
@@ -372,7 +374,56 @@ describe('reactions', () => {
   })
   test('reactionPrompt says what the user wants', () => {
     assert.equal(reactionPrompt('go', '👍', 'Shall I?', ['T1', 'T2']), '[clued reaction] 👍 on your message “Shall I?”. The user is saying yes: go ahead as you proposed. Topics: T1, T2.')
-    assert.match(reactionPrompt('stop', '👎', 'x', []), /disagrees.*briefly what to change\.$/)
     assert.match(reactionPrompt('explain', '❓', 'x', []), /Explain it again/)
+    // The quote is the message as prose: no reply mark, tag or markdown.
+    assert.equal(reactionPrompt('go', '👍', '<<reply T1>>\n**Shall** I?\n<clued>{}</clued>', []), '[clued reaction] 👍 on your message “Shall I?”. The user is saying yes: go ahead as you proposed.')
+  })
+  test('👎 on a proposal says no to it, quoting the proposal from the end of a long message', () => {
+    const text = [
+      '<<reply T4>>',
+      `Marco Rossi has the highest balance, 1,240.50. ${'The other customers are well below that, and nothing in the file looks unusual. '.repeat(4)}`,
+      '',
+      '```py\nLOW_STOCK = 5\n```',
+      '',
+      'LOW_STOCK is 5 today, and three items sit at or below it. I would raise it to 10, so a reorder starts a week earlier. Want me to change it?',
+      '<clued>{"topics":[{"id":"T4","status":"me"}]}</clued>',
+    ].join('\n')
+    const p = reactionPrompt('stop', '👎', text, ['T4'], { asking: true })
+    assert.equal(
+      p,
+      '[clued reaction] 👎 on your message ending “LOW_STOCK is 5 today, and three items sit at or below it. I would raise it to 10, so a reorder starts a week earlier. Want me to change it?”. ' +
+        "The user is saying no to what you proposed or asked there; it is about this message only, not an earlier reaction. Don't do it, and undo nothing unless they ask. " +
+        'If that message also reported changes you made, the no may be about them instead: ask briefly which. Else ask briefly what they\'d prefer instead, or offer the alternative you\'d suggest. Leave the topic on them ("me"). Topics: T4.',
+    )
+    // Not the first line: that answers something else.
+    assert.doesNotMatch(p, /Marco/)
+    // On the same message as their 👍, it takes that back.
+    assert.match(reactionPrompt('stop', '👎', 'Shall I?', [], { asking: true, liked: '👍' }), /no to what you proposed or asked there; it takes back their 👍 on this same message\. Don't do it/)
+  })
+  test('👎 on finished work: the result is not right; ask what is wrong', () => {
+    const p = reactionPrompt('stop', '❌', `Done: added clamp_qty() to inventory.py, with tests. ${'x'.repeat(300)}`, ['T2'])
+    assert.match(p, /^\[clued reaction\] ❌ on your message “Done: added clamp_qty\(\) to inventory\.py, with tests\. x+…”\. The user says this result isn't right; it is about this message only, not an earlier reaction\. Ask briefly what is wrong with it, and change or undo nothing until they say\. Topics: T2\.$/)
+    assert.ok(p.length < 400)
+  })
+  test('proposalOf: the last question, with what leads up to it, about 300 characters at most', () => {
+    assert.equal(proposalOf(''), '')
+    assert.equal(proposalOf('Done.'), 'Done.')
+    // No question: the last sentence, with those before it in its paragraph (and, while short, the paragraph above).
+    assert.equal(proposalOf('Intro.\n\nI will use B. I start in an hour unless you say otherwise.'), 'Intro. I will use B. I start in an hour unless you say otherwise.')
+    // A question followed by its options as a list: the question, then the options.
+    assert.equal(proposalOf('Some context.\n\nWhich one do you want?\n\n- A, fast\n- B, safe'), 'Some context. Which one do you want? A, fast B, safe')
+    // A question in quotes still ends a sentence that asks.
+    assert.equal(proposalOf('First. Should I name it "fast?" Then more.'), 'First. Should I name it "fast?" Then more.')
+    // Earlier sentences are dropped once they don't fit; one long question is cut at the end.
+    const long = `${'Background sentence here. '.repeat(20)}Shall I go ahead?`
+    assert.equal(proposalOf(long, 60), 'Background sentence here. Shall I go ahead?')
+    assert.ok(proposalOf(long).length <= PROPOSAL_MAX)
+    assert.equal(proposalOf(`Shall I ${'really '.repeat(80)}go?`).length, PROPOSAL_MAX)
+    assert.match(proposalOf(`Shall I ${'really '.repeat(80)}go?`), /^Shall I really.*…$/)
+    // A short question on its own takes the sentences before it from the paragraph above, for context.
+    assert.equal(proposalOf('Intro here.\n\nI would use Decimal. It rounds half up.\n\nShould I make this change?'), 'I would use Decimal. It rounds half up. Should I make this change?')
+    assert.equal(proposalOf(`${'Long context sentence number one. '.repeat(4)}\n\nShould I?`), 'Long context sentence number one. Long context sentence number one. Long context sentence number one. Long context sentence number one. Should I?')
+    // A question earlier than the last two paragraphs is not the proposal.
+    assert.equal(proposalOf('Is it on?\n\nIt is.\n\nAll done now.'), 'It is. All done now.')
   })
 })

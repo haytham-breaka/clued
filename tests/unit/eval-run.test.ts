@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { afterResult, armOrder, compareStrata, kindOf, loadSnapshot, mergeResults, newReplies, pairsOf, parseArgs, parseMergeSource, planTasks, rescoreOpts } from '../../eval/run.ts'
+import { afterResult, armOrder, compareStrata, kindOf, loadSnapshot, mergeResults, newReplies, pairsOf, parseArgs, parseMergeSource, planTasks, reactionFor, rescoreOpts } from '../../eval/run.ts'
 import type { Snapshot } from '../../eval/run.ts'
 
 describe('eval/run.ts: arms, repeats and snapshots', () => {
@@ -66,6 +66,27 @@ describe('eval/run.ts: arms, repeats and snapshots', () => {
     assert.notEqual(old.sha256['model.ts'], now.sha256['model.ts'])
     assert.deepEqual([typeof old.tagIds, typeof old.unmarkedTo, typeof now.tagIds, typeof now.unmarkedTo], ['undefined', 'undefined', 'function', 'function'])
     await assert.rejects(loadSnapshot('/tmp/no-such-snapshot'), /no model\.ts/)
+  })
+
+  test('a reaction: what each snapshot\'s app sent for it, before the 👎 fix and after', async () => {
+    const before = await loadSnapshot('eval/frozen-2026-11-30')
+    const now = await loadSnapshot('eval/frozen')
+    const board = { ...now.emptyBoard(), topics: [{ id: 'T1', title: 'x', threadId: 0, status: 'me' as const, messageKeys: [], updatedAt: 0 }] }
+    const reply = { text: `Marco Rossi has the highest balance, 2,250.75. ${'More about it here. '.repeat(10)}\n\nI'd raise workers to 8. Want me to change it?`, topics: ['T1'] }
+    // Before: the first 80 characters, and a vague no.
+    const old = reactionFor(before, board, '👎', reply)!
+    assert.equal(old.signal, 'stop')
+    assert.match(old.text, /^\[clued reaction\] 👎 on your message “Marco Rossi has the highest balance, 2,250\.75\. More about it here\. More about i…”\. The user disagrees/)
+    // Now: the proposal, and a clear no.
+    const no = reactionFor(now, board, '👎', reply)!
+    assert.equal(no.asking, true)
+    assert.match(no.text, /on your message ending “(More about it here\. )+I'd raise workers to 8\. Want me to change it\?”\. The user is saying no.*Topics: T1\.$/)
+    assert.doesNotMatch(no.text, /Marco/)
+    assert.match(reactionFor(now, board, '👎', reply, '👍')!.text, /takes back their 👍 on this same message/)
+    // A 👍 on a reply that asks is a go-ahead; on finished work (no question, no topic on the user) it starts no turn.
+    assert.equal(reactionFor(now, board, '👍', reply)!.signal, 'go')
+    assert.equal(reactionFor(now, now.emptyBoard(), '👍', { text: 'Done.', topics: ['T1'] }), undefined)
+    assert.match(reactionFor(now, now.emptyBoard(), '👎', { text: 'Done.' })!.text, /isn't right/)
   })
 })
 

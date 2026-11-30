@@ -30,6 +30,8 @@ describe('eval/coverage-core.ts', () => {
     const fyi = appReaction('👍', 'The fix is ready to apply.', false, ['T1'])
     assert.deepEqual(fyi, { signal: 'fyi', heard: '👍 on your message “The fix is ready to apply.”' })
     assert.equal(appReaction('👎', 'Done.', false, []).signal, 'stop')
+    assert.match(appReaction('👎', 'Done.', false, []).prompt!, /The user says this result isn't right/)
+    assert.match(appReaction('👎', 'Fixed the test. Shall I also bump the version?', false, []).prompt!, /on your message ending “Fixed the test\. Shall I also bump the version\?”\. The user is saying no/)
     assert.match(appReaction('❓', 'Done.', false, []).prompt!, /Explain it again, more simply and briefly\.$/)
     assert.equal(appReaction('🎉', 'Shall I?', false, []).signal, 'fyi')
     assert.equal(heardLine(['🎉 on your message “Done.”']), 'Since your last reply the user reacted: 🎉 on your message “Done.”. Mention it only if it matters.')

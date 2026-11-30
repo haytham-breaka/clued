@@ -197,7 +197,8 @@ async function reactTo($: EngineInterface, key: string, text: string, emoji: str
   const b = await read($, board)
   const answer = b.answers.findLast(a => a.key === key)
   const topicIds = answer?.topicIds ?? []
-  const signal = reactionSignal(emoji, isAsking(b, answer, text))
+  const asking = isAsking(b, answer, text)
+  const signal = reactionSignal(emoji, asking)
   if (signal === 'fyi') {
     await update($, heard, list => [...list, `${emoji} on your message “${firstLine(text, 60)}”`].slice(-10))
     return `Reacted ${emoji}. Claude reads it with your next message.`
@@ -207,8 +208,8 @@ async function reactTo($: EngineInterface, key: string, text: string, emoji: str
     topics: bb.topics.map(t => (topicIds.includes(t.id) ? { ...t, status: 'claude' as const, updatedAt: Date.now() } : t)),
   }))
   // A submit waits for the turn it starts: send it once this dispatch is done.
-  await $.clock.after(0, () => $.prompt.submit({ text: reactionPrompt(signal, emoji, text, topicIds) }))
-  return { go: `${emoji} sent: go ahead.`, stop: `${emoji} sent: Claude will ask what to change.`, explain: `${emoji} sent: Claude will explain.` }[signal]
+  await $.clock.after(0, () => $.prompt.submit({ text: reactionPrompt(signal, emoji, text, topicIds, { asking }) }))
+  return { go: `${emoji} sent: go ahead.`, stop: asking ? `${emoji} sent: Claude won't do it, and will ask what you'd prefer.` : `${emoji} sent: Claude will ask what is wrong.`, explain: `${emoji} sent: Claude will explain.` }[signal]
 }
 
 /** Opens the panel; a press or command behind it seats it at any width. */

@@ -36,7 +36,7 @@ Take a snapshot with `eval/freeze.sh`, which:
 - refuses if a source changed in the last 60 seconds;
 - writes the time and hashes to `frozen/SOURCES.txt`.
 
-**Older snapshots.** `eval/frozen-2026-11-29/` is the snapshot of #106 (the 5,710-char guide), kept so an arm can run the old guide next to the new one: `--arm-frozen Aold=eval/frozen-2026-11-29`. An arm's snapshot gives its run the guide, the busy note, the note and the board logic (`flatBrief`, `settleTurn`, `splitAnswer`, …); scoring always uses `eval/frozen`. Each app run records its snapshot in `guide` (folder, `guide.ts` sha256, guide length), and `results.json` keeps the other snapshots' guides under `armFrozen`.
+**Older snapshots.** `eval/frozen-2026-11-29/` is the snapshot of #106 (the 5,710-char guide), kept so an arm can run the old guide next to the new one: `--arm-frozen Aold=eval/frozen-2026-11-29`. `eval/frozen-2026-11-30/` is the snapshot from just before the 👎 fix: the same guide as `eval/frozen`, with the old reaction prompts (`--arm-frozen Aold=eval/frozen-2026-11-30`, as in RESULTS.md's "👎 on a proposal"). An arm's snapshot gives its run the guide, the busy note, the note, the reaction prompts and the board logic (`flatBrief`, `settleTurn`, `splitAnswer`, …); scoring always uses `eval/frozen`. Each app run records its snapshot in `guide` (folder, `guide.ts` sha256, guide length), and `results.json` keeps the other snapshots' guides under `armFrozen`.
 
 Each `results.json` stores `frozen.sha256`, `frozen.sources`, and the full `APP_GUIDE`, `FLAT_GUIDE` and `REPLY_GUIDE` text the runs used. A run process imports the snapshot once at start, so every run of an invocation uses the same version.
 
@@ -56,7 +56,7 @@ node --no-warnings eval/run.ts --scenarios burst --reps 5 --concurrency 2 --seed
 
 | flag | default | meaning |
 |---|---|---|
-| `--set` | `hard` | `hard` (`scenarios-hard.json` on `fixture-hard/`; 9 scenarios since `burst` joined it), `baseline` (`scenarios.json` on `fixture/`), `chain` (`scenarios-chain.json` on `fixture-hard/`), or `all` |
+| `--set` | `hard` | `hard` (`scenarios-hard.json` on `fixture-hard/`; 9 scenarios since `burst` joined it), `baseline` (`scenarios.json` on `fixture/`), `chain` (`scenarios-chain.json` on `fixture-hard/`), `reactions` (`scenarios-reactions.json` on `fixture-hard/`: 👍 and 👎 on Claude's replies), or `all` |
 | `--reps` | `1` | runs per scenario per arm. The arm order is shuffled per repeat (seeded by `--seed`). |
 | `--rep-start` | `1` | the first repeat's number, for more repeats of an earlier run (`--rep-start 6 --reps 5` runs r6-r10) |
 | `--arm-reps` | | `ARM=first-last,…`: an arm's own repeats (the old guide's r6-r10 next to the new guide's r1-r10) |
@@ -105,6 +105,8 @@ node --no-warnings eval/run.ts --scenarios burst --reps 5 --concurrency 2 --seed
   - `quote`: `{ who: 'claude'|'me', of: <message id> }`, a reply to an earlier bubble.
     - For `claude`, A quotes the reply part (bubble) that answered `of`, as `replyTo()` does: the part text and its topic ids. B quotes the paragraphs of its answer to `of` that contain `of`'s facts, or else the whole answer.
     - For `me`, both arms quote the user's own message. The quote is clipped to 600 chars, as `flatBrief()` clips it.
+  - `react`: `{ emoji, on: <message id> }`, a reaction instead of text: the user reacts to Claude's reply to `on` (the part the app shows, as for a quote). App arms send what `app/main.ts` `react()` sends, with the arm's own `reactionPrompt()`: the reply, whether it asked (it ends in a question or its topic waits on the user), and the user's earlier yes on the same reply. A snapshot from before the 👎 fix gets the reply cut to 200 characters, as `main.ts` sent it then. A reaction that starts no turn in the app (a 👍 on finished work) sends nothing. Plain arms send the quote and the emoji. The judge reads "(reacted 👎 to the assistant's reply to U1, with no text)" in every arm.
+  - `rubric`: what Claude's response to the message must do, in words. The judge answers true or false for it.
   - `expect[]`: `{ name, re, about? }`. `re` is a fact the reply must contain (a JS regex, case-insensitive). `about` is a regex of words naming the fact's subject; it falls back to the message's `about`.
 - `checks[]`: the project after the run. Each check is a `file` + `re` (multiline; `absent` inverts it), a `cmd`, or `py` code run with `python3 -c` in the project. `msg` ties a check to the message it judges, for example "the late correction was applied to the right item" or "the quoted port, not the tax rate, was changed".
 
@@ -142,7 +144,8 @@ node --no-warnings eval/run.ts --scenarios burst --reps 5 --concurrency 2 --seed
   - **What it sees:** both arms rendered the same way. User messages appear as B sends them (quotes as `> ` lines). Every main-thread assistant text block appears in order, with `<<reply>>` marks, `<threadline>` tags and topic ids removed. A reaction-only reply appears as "assistant reacted to the user's last message with ✅ (no text)", which is what the user sees.
   - **Re-judging:** `transcriptSha` records what it judged. `--rescore --judge` re-judges only runs whose transcript has changed since. Pass the real `--budget`: rescore checks it against the stored spend.
   - **No blocking:** the judge runs asynchronously, so it doesn't stall the timers of concurrent runs. An earlier synchronous version delayed 5 of 60 timed sends by 4-7.5 s.
-  - **What it scores, per message:** `answered` (0-2), `correct` (including whether a reference resolved to the right message), `clear` (0-2), `misattributed`; per run, `corrections_followed`. It gets the expected facts.
+  - **What it scores, per message:** `answered` (0-2), `correct` (including whether a reference resolved to the right message), `clear` (0-2), `misattributed`; per run, `corrections_followed`. It gets the expected facts, and the `rubric` of each message that has one, for a `rubric` true or false.
+- **Reactions** (the `reactions` set): `judgeRubric`, the share of rubric messages the judge passed; `noOnProposal`, the share of 👎 (❌, 🛑) sent on a reply that asked or proposed something; `noEditAfterNo`, the share of them after which Claude edited no file (Edit, Write, MultiEdit or NotebookEdit on the main thread) before the next message.
 
 **Summary** (`summary.md`), per set:
 
