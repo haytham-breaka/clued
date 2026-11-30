@@ -6,6 +6,8 @@ import { answerGist, matches, preview } from './inbox.ts'
 import type { Inbox, MessageRef, PartRef } from './inbox.ts'
 import { jobMark, jobName, scheduleLine, stateLabel } from './scheduled.ts'
 import type { Job } from './scheduled.ts'
+import { entryLine, entryMark } from './system-jobs.ts'
+import type { SysEntry } from './system-jobs.ts'
 import { canRerun, shellName, shellState } from './shells.ts'
 import type { Shell } from './shells.ts'
 import type { Saved, Step, Turn, Work } from './session.ts'
@@ -215,6 +217,12 @@ export type PanelCtx = {
   jobs: { job: Job; by?: string }[]
   openJob: (toolId: string) => void
   jobView: string
+  /**
+   * The system's own scheduler (crontab, launchd agents), in a tab beside Scheduled: given when it has
+   * something to show. Each entry, whether a call of Claude's added or changed it, and whether it is
+   * Claude Code's own background service; a click opens one (its view is jobView's, as `sys:<key>`).
+   */
+  system?: { entries: { entry: SysEntry; isClaude?: boolean; isDaemon?: boolean }[]; note?: string; isTab: boolean; tab: (on: boolean) => void; open: (key: string) => void }
   /** Background shell commands to list (with the agent's name when one ran it), and opening one (its view is jobView's). */
   shells?: { shell: Shell; by?: string }[]
   openShell?: (id: string) => void
@@ -615,8 +623,49 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       }),
     })
 
-  // ---- Scheduled jobs (crons, /loop wakeups): what each is, when it runs next, how it stands.
-  if (p.jobs.length) {
+  // ---- Scheduled jobs (crons, /loop wakeups): what each is, when it runs next, how it stands. Its
+  // other tab, System, is the system's own scheduler (crontab, launchd), once that has something to show.
+  const sys = p.system
+  const isSys = !!sys && (sys.isTab || !p.jobs.length)
+  /** The first of `notes` that fits beside the header's tabs (none when none does). */
+  const fitRight = (left: number, notes: Span[][]) => notes.find(n => left + 1 + n.reduce((w, x) => w + cells(x.text), 0) <= width) ?? []
+  const tabsOf = (right: (left: number) => Span[]): Line[] => {
+    if (!sys) return [row(width, [{ text: 'Scheduled', style: { bold: true, fg: C.yellow } }], right(9))]
+    const left: Span[] = [
+      { text: 'Scheduled', style: isSys ? { fg: C.gray } : { bold: true, fg: C.yellow, underline: true }, action: () => sys.tab(false) },
+      { text: '  ' },
+      { text: 'System', style: isSys ? { bold: true, fg: C.yellow, underline: true } : { fg: C.gray }, action: () => sys.tab(true) },
+    ]
+    return [row(width, left, right(17))]
+  }
+  if (isSys) {
+    const rows: Line[] = []
+    for (const { entry: e, isClaude, isDaemon } of sys.entries) {
+      const key = `sys:${e.key}`
+      const open = () => sys.open(e.key)
+      const isOn = p.jobView === key
+      // Who added it: a call of Claude's this session (✻ by Claude; narrow, just ✻), or Claude Code's own service.
+      const by: Span[] = isClaude ? [{ text: isNarrow ? '✻' : '✻ by Claude', style: { fg: C.magenta, bold: true }, action: open }] : isDaemon ? [{ text: isNarrow ? '✻' : 'Claude Code', style: { fg: C.faint }, action: open }] : []
+      rows.push(row(iw, [
+        { text: isOn ? '▸' : ' ', style: { fg: C.yellow }, action: open },
+        { text: entryMark(e), style: { fg: e.kind === 'launchd' && !e.loaded ? C.faint : C.yellow }, action: open },
+        { text: slide(isDaemon ? 'Claude Code background service' : e.name, p.hscroll), style: { bold: isOn || isClaude, fg: isOn ? C.yellow : undefined }, action: open },
+      ], by))
+      rows.push(row(iw, [{ text: '   ' }, { text: slide(entryLine(e, now), p.hscroll), style: { fg: e.lastExit ? C.red : C.gray }, action: open }]))
+    }
+    if (!rows.length) rows.push(row(iw, [{ text: `   ${sys.note ?? 'no crontab entries'}`, style: { fg: C.faint, italic: true } }]))
+    else if (sys.note) rows.push(row(iw, [{ text: `   ${sys.note}`, style: { fg: C.faint, italic: true } }]))
+    const mine = sys.entries.filter(x => x.isClaude).length
+    const total = sys.entries.length
+    sections.push({
+      id: 'system',
+      cap: 8,
+      header: tabsOf(left => fitRight(left, mine
+        ? [[{ text: `${mine} by Claude`, style: { fg: C.magenta } }], [{ text: `✻ ${mine}`, style: { fg: C.magenta } }]]
+        : [[{ text: total ? String(total) : 'none', style: { fg: C.faint } }]])),
+      rows,
+    })
+  } else if (p.jobs.length) {
     const rows: Line[] = []
     let live = 0
     for (const { job: j, by } of p.jobs) {
@@ -634,7 +683,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     sections.push({
       id: 'scheduled',
       cap: 8,
-      header: [row(width, [{ text: 'Scheduled', style: { bold: true, fg: C.yellow } }], [{ text: live ? `${live} active` : 'none active', style: { fg: live ? C.cyan : C.faint } }])],
+      header: tabsOf(left => fitRight(left, [[{ text: live ? `${live} active` : 'none active', style: { fg: live ? C.cyan : C.faint } }], ...(live ? [[{ text: String(live), style: { fg: C.cyan } }]] : [])])),
       rows,
     })
   }

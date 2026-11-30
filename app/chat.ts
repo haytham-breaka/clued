@@ -16,6 +16,8 @@ import { canContinue, currentTask, cutLabel, isQuiet, pulseOf, todosOf } from '.
 import type { AgentTask, Todo } from './tasks.ts'
 import { clock, cronWords, jobMark, scheduleLine, stateLabel } from './scheduled.ts'
 import type { Job } from './scheduled.ts'
+import { calendarCron, entryMark, nextRun, whenWords } from './system-jobs.ts'
+import type { SysEntry } from './system-jobs.ts'
 import { canRerun, shellName, shellState } from './shells.ts'
 import type { Output, Shell } from './shells.ts'
 import type { Part } from './inbox.ts'
@@ -1101,6 +1103,8 @@ export type JobInfo = {
   cancel: () => void
   copy: (text: string) => void
   now: number
+  /** The system's scheduler has an entry that names this job (it shows here, not twice): what it is, and opening it. */
+  system?: { text: string; open: () => void }
 }
 
 /**
@@ -1142,6 +1146,7 @@ export function jobLines(j: Job, info: JobInfo, ctx: ChatCtx, width: number): { 
     : j.durable === false ? 'session-only: it ends when this Claude Code session exits'
     : 'while this Claude Code session runs'
   field('lasts', [{ text: lasts }, { text: j.expiresAt ? ` · auto-expires ${clock(j.expiresAt, info.now)}` : '', style: { fg: C.gray } }])
+  if (info.system) field('system', [{ text: info.system.text, style: { fg: C.gray, underline: true }, action: info.system.open }])
 
   // Who: set it up, runs it, for which message of yours.
   section('Who')
@@ -1177,6 +1182,108 @@ export function jobLines(j: Job, info: JobInfo, ctx: ChatCtx, width: number): { 
   out.push([])
   if (about.length) out.push([pad(2), { text: `── your messages about this job ${'─'.repeat(Math.max(0, width - 36))}`, style: { fg: C.faint } }])
   else out.push(...wrap([{ text: 'Write below to ask Claude about this job, or to change it. Esc goes back to the chat.', style: { fg: C.faint } }], width - 4).map(l => [pad(2), ...l]))
+  const base = out.length
+  const anchors: Record<string, number> = {}
+  for (const [k, v] of Object.entries(rest.anchors)) anchors[k] = v + base
+  const owners: string[] = []
+  rest.owners.forEach((o, i) => (owners[i + base] = o))
+  out.push(...rest.lines)
+  return { lines: out, anchors, owners }
+}
+
+// ---- Inside an entry of the system's scheduler ------------------------------------------------
+
+export type SystemInfo = {
+  /** A call of Claude's added or changed it, this session. */
+  isClaude: boolean
+  /** Claude Code's own background service (`claude daemon install`). */
+  isDaemon: boolean
+  /** The confirm step of ✕ remove is up; a removal is under way. */
+  isConfirming: boolean
+  isRemoving: boolean
+  remove: () => void
+  confirm: () => void
+  keep: () => void
+  copy: (text: string) => void
+  now: number
+}
+
+/**
+ * A crontab line or a launch agent: the whole line (or what its plist says), its schedule in words
+ * and when it runs next, who added it, and ✕ remove, which asks first. Below that, your messages
+ * about it and Claude's replies, as in the main chat.
+ */
+export function systemLines(e: SysEntry, info: SystemInfo, ctx: ChatCtx, width: number): { lines: Line[]; anchors: Record<string, number>; owners: string[] } {
+  const out: Line[] = [[]]
+  const IN = 4
+  const isCron = e.kind === 'cron'
+  const where = isCron ? 'your crontab' : 'launchd'
+  const head: Span[] = [pad(2), { text: `${entryMark(e).trim()} ${isCron ? 'Crontab entry' : 'Launch agent'}`, style: { bold: true, fg: C.yellow } }, { text: isCron ? `  line ${e.lineNo}` : `  ${e.label}`, style: { fg: C.gray } }]
+  if (info.isClaude) head.push({ text: '  ·  ' , style: { fg: C.faint } }, { text: '✻ by Claude', style: { bold: true, fg: C.magenta } })
+  if (!info.isDaemon && !info.isConfirming) head.push({ text: '   ' }, { text: info.isRemoving ? ' removing… ' : ' ✕ remove ', style: { inverse: true, fg: C.red, bold: true }, ...(info.isRemoving ? {} : { action: info.remove }) })
+  out.push(head)
+  // ✕ remove asks first: this one entry, nothing else.
+  if (info.isConfirming) {
+    out.push([])
+    out.push([pad(2), { text: `Remove this ${isCron ? 'line from your crontab' : 'agent: stop it and move its plist to the Trash'}?`, style: { bold: true, fg: C.red } }])
+    out.push([pad(2), { text: ' yes, remove ', style: { inverse: true, fg: C.red, bold: true }, action: info.confirm }, { text: '   ' }, { text: ' keep it ', style: { inverse: true, fg: C.gray, bold: true }, action: info.keep }])
+  }
+  const section = (title: string) => out.push([], [pad(2), { text: title, style: { bold: true } }])
+  const field = (label: string, value: Span[]) => {
+    const rows = wrap(value, Math.max(10, width - IN - 13), [pad(IN + 12)])
+    rows.forEach((l, i) => out.push(i ? l : [pad(IN), { text: label.padEnd(12), style: { fg: C.gray } }, ...l]))
+  }
+
+  // What it is: the line as cron reads it, or the plist's program.
+  section(isCron ? 'The line' : 'What it runs')
+  const whole = isCron ? e.line! : e.command || '(no program)'
+  for (const l of wrap([{ text: whole, style: { fg: C.white } }], Math.max(10, width - IN - 2))) out.push([pad(IN), ...l])
+  out.push([pad(IN), { text: '⧉ copy', style: { fg: C.gray }, action: () => info.copy(whole) }])
+
+  section('Schedule')
+  const next = nextRun(e, info.now)
+  field('when', [{ text: whenWords(e), style: { fg: C.cyan } }])
+  if (next != null) field('next run', [{ text: clock(next, info.now), style: { fg: C.white } }, { text: '  (worked out here, in local time)', style: { fg: C.faint } }])
+  if (isCron && e.schedule) field('cron', [{ text: e.schedule, style: { fg: C.white } }])
+  if (!isCron) {
+    if (e.interval) field('interval', [{ text: `StartInterval ${e.interval} s`, style: { fg: C.white } }])
+    for (const [i, c] of (e.calendar ?? []).entries()) field(i ? '' : 'calendar', [{ text: Object.entries(c).map(([k, v]) => `${k} ${v}`).join(', ') || 'every minute', style: { fg: C.white } }, { text: `  (cron ${calendarCron(c)})`, style: { fg: C.faint } }])
+    if (e.runAtLoad) field('at load', [{ text: 'RunAtLoad: it runs as it is loaded (at login)' }])
+    if (e.keepAlive) field('keep alive', [{ text: 'KeepAlive: launchd starts it again when it stops' }])
+  }
+  if (isCron && e.env?.length) for (const [i, v] of e.env.entries()) field(i ? '' : 'settings', [{ text: v, style: { fg: C.white } }])
+  if (isCron && e.env?.some(v => /^(CRON_TZ|TZ)\s*=/.test(v))) field('', [{ text: 'A time zone is set above it: the next run here is in this machine’s local time.', style: { fg: C.faint } }])
+
+  if (!isCron) {
+    section('State')
+    field('loaded', [{ text: e.loaded ? (e.pid != null ? `yes, running (pid ${e.pid})` : 'yes') : 'no', style: { fg: e.loaded ? C.cyan : C.gray } }])
+    if (e.lastExit != null) field('last exit', [{ text: String(e.lastExit), style: { fg: e.lastExit ? C.red : C.white } }])
+    if (e.disabled) field('disabled', [{ text: 'Disabled in its plist' }])
+    field('file', [{ text: e.file ?? '', style: { fg: C.white } }])
+    if (e.bad) field('', [{ text: `Its plist couldn't be read (${e.bad}).`, style: { fg: C.red } }])
+  }
+
+  section('Who')
+  field('added by', info.isDaemon
+    ? [{ text: 'Claude Code itself: its background service (claude daemon install)', style: { fg: C.gray } }]
+    : info.isClaude
+    ? [{ text: '✻ Claude', style: { fg: C.claudeName, bold: true } }, { text: ', in this session: a call of its added or changed it', style: { fg: C.gray } }]
+    : [{ text: 'not by Claude in this session: it was there already, or was changed outside', style: { fg: C.gray } }])
+  field('runs it', [{ text: isCron ? 'cron, on this machine, apart from Claude Code' : 'launchd, on this Mac, apart from Claude Code' }])
+
+  const note = info.isDaemon
+    ? 'This is Claude Code’s own service, not a job: `claude daemon uninstall` removes it.'
+    : isCron
+    ? '✕ remove takes this one line out of your crontab and keeps the rest as it is (comments and settings too); a copy of the old crontab is saved first, in ~/.clued/removed.'
+    : '✕ remove stops it (launchctl bootout) and moves its plist to the Trash; nothing is deleted.'
+  out.push([])
+  for (const l of wrap([{ text: note, style: { fg: C.gray, italic: true } }], width - 4)) out.push([pad(2), ...l])
+
+  const about = ctx.turns
+  const rest = chatLines(ctx, width)
+  out.push([])
+  if (about.length) out.push([pad(2), { text: `── your messages about this entry ${'─'.repeat(Math.max(0, width - 38))}`, style: { fg: C.faint } }])
+  else out.push(...wrap([{ text: `Write below to ask Claude about this entry of ${where}, or to change it. Esc goes back to the chat.`, style: { fg: C.faint } }], width - 4).map(l => [pad(2), ...l]))
   const base = out.length
   const anchors: Record<string, number> = {}
   for (const [k, v] of Object.entries(rest.anchors)) anchors[k] = v + base

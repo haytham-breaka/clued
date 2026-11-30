@@ -7,6 +7,7 @@ import type { Agent, PanelCtx } from '../../app/panel.ts'
 import type { Turn } from '../../app/session.ts'
 import { C } from '../../app/text.ts'
 import type { Job } from '../../app/scheduled.ts'
+import { agentEntry, parseCrontab } from '../../app/system-jobs.ts'
 
 const NOW = 1_700_000_000_000
 const noop = () => {}
@@ -169,6 +170,65 @@ describe('scheduled jobs', () => {
     assert.equal(row.map(s => s.text).join('').trim().replace(/\s+/, ' '), '⏰ 1')
     row.find(s => s.text === '⏰')!.action!()
     assert.deepEqual(opened, ['tu-2'])
+  })
+})
+
+describe("the system's scheduler (Scheduled's System tab)", () => {
+  const job = (over: Partial<Job> = {}): Job => ({ id: 'a1b2c3d4', toolId: 'tu-1', kind: 'cron', cron: '*/5 * * * *', recurring: true, prompt: 'Check the deploy', createdAt: NOW, nextAt: Date.now() + 60_000, for: [], state: 'scheduled', runs: [], ...over })
+  const [mine, old] = parseCrontab('*/10 * * * * /tmp/sync.sh --quiet\n@reboot /tmp/start.sh\n')
+  const agent = agentEntry('/h/a.plist', '', { Label: 'com.example.sync', StartInterval: 300 }, new Map([['com.example.sync', { status: 1 }]]))
+  const sys = (over: Partial<NonNullable<PanelCtx['system']>> = {}): NonNullable<PanelCtx['system']> => ({ entries: [{ entry: mine!, isClaude: true }, { entry: old! }, { entry: agent }], isTab: true, tab: noop, open: noop, ...over })
+
+  test('its tab beside Scheduled: each entry, two rows, "✻ by Claude" on what Claude added; a click opens one', () => {
+    const opened: string[] = []
+    const p = ctx([], { jobs: [{ job: job() }], system: sys({ open: k => opened.push(k) }), jobView: `sys:${old!.key}` })
+    const lines = text(p, 56)
+    assert.match(lines.find(l => l.startsWith('Scheduled'))!, /^Scheduled  System +1 by Claude$/)
+    assert.match(lines.find(l => l.includes('/tmp/sync.sh'))!, /^ +⏰ \/tmp\/sync\.sh --quiet +✻ by Claude$/)
+    assert.ok(lines.some(l => /^ +every 10 min · next (?:\w{3} )?\d\d:\d\d *$/.test(l)))
+    assert.match(lines.find(l => l.includes('/tmp/start.sh'))!, /▸⏰ \/tmp\/start\.sh *$/)
+    assert.ok(lines.some(l => /^ +at reboot *$/.test(l)))
+    assert.match(lines.find(l => l.includes('com.example.sync'))!, /⌘  com\.example\.sync *$/)
+    assert.ok(lines.some(l => /every 5 min · loaded · last exit 1/.test(l)))
+    assert.ok(!lines.some(l => l.includes('Check the deploy')), 'one tab at a time')
+    panelLines(p, 56).lines.find(l => l.some(s => s.text.includes('/tmp/sync.sh')))!.find(s => s.action)!.action!()
+    assert.deepEqual(opened, [mine!.key])
+    // The tab marked is the one shown; a click on the other switches.
+    const head = panelLines(p, 56).lines.find(l => l[0]?.text === 'Scheduled')!
+    assert.equal(head.find(s => s.text === 'System')!.style?.underline, true)
+    const tabs: boolean[] = []
+    const q = ctx([], { jobs: [{ job: job() }], system: sys({ isTab: false, tab: on => tabs.push(on) }) })
+    const qHead = panelLines(q, 56).lines.find(l => l[0]?.text === 'Scheduled')!
+    assert.match(qHead.map(s => s.text).join(''), /^Scheduled  System +1 active$/)
+    assert.ok(text(q, 56).some(l => l.includes('Check the deploy')))
+    qHead.find(s => s.text === 'System')!.action!()
+    qHead.find(s => s.text === 'Scheduled')!.action!()
+    assert.deepEqual(tabs, [true, false])
+  })
+
+  test('no job of Claude Code\'s: the System tab; nothing listed: its one line ("crontab isn\'t installed here"); without it, Scheduled as it was', () => {
+    assert.match(text(ctx([], { system: sys({ isTab: false }) }), 56).find(l => l.startsWith('Scheduled'))!, /^Scheduled  System/)
+    const empty = text(ctx([], { system: sys({ entries: [], note: "crontab isn't installed here" }) }), 56)
+    assert.match(empty.find(l => l.startsWith('Scheduled'))!, /^Scheduled  System +none$/)
+    assert.ok(empty.some(l => /^ +crontab isn't installed here *$/.test(l)))
+    assert.ok(text(ctx([], { system: sys({ entries: [] }) }), 56).some(l => /^ +no crontab entries *$/.test(l)))
+    // Not given (nothing to show): no tabs, the header as it was.
+    assert.match(text(ctx([], { jobs: [{ job: job() }] }), 56).find(l => l.startsWith('Scheduled'))!, /^Scheduled +1 active$/)
+    // Claude Code's own background service: named so, never "by Claude".
+    const d = text(ctx([], { system: sys({ entries: [{ entry: agent, isDaemon: true }] }) }), 56)
+    assert.match(d.find(l => l.includes('background service'))!, /⌘  Claude Code background service +Claude Code$/)
+  })
+
+  test('narrow: the header keeps its tabs whole (its count shortens, then goes); a cut row shows whole on hover', () => {
+    const lines = panelLines(ctx([], { jobs: [{ job: job() }], system: sys() }), PANEL_NARROW).lines
+    const head = lines.find(l => l[0]?.text === 'Scheduled')!
+    assert.match(head.map(s => s.text).join(''), /^Scheduled  System +✻ 1$/)
+    const cut = panelLines(ctx([], { system: sys() }), 22 + 4).lines.find(l => l.some(s => s.text.includes('/tmp/sync')))!
+    assert.match(cut.map(s => s.text).join(''), /✻$/)
+    const tip = tipOf(cut)
+    assert.ok(tip && tip.map(s => s.text).join('').includes('/tmp/sync.sh --quiet'))
+    const tiny = panelLines(ctx([], { jobs: [{ job: job() }], system: sys({ isTab: false }) }), 24).lines.find(l => l[0]?.text === 'Scheduled')!
+    assert.match(tiny.map(s => s.text).join(''), /^Scheduled  System +1$/)
   })
 })
 

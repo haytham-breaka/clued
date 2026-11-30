@@ -77,6 +77,14 @@ export async function launch(opts: LaunchOpts = {}) {
   // Opening a file in the system's viewer (macOS, Linux): logged, never real.
   // And links and folders in the browser or Explorer (WSL), images on the clipboard (Wayland): the same.
   for (const name of ['open', 'xdg-open', 'explorer.exe', 'wl-copy']) script(name, `printf '%s\\n' "$(basename "$0") $*" >> ${q(join(dir, 'open.log'))}`)
+  // The system's scheduler, never the real one: a crontab kept in crontab.txt (none until a test or
+  // the fake Claude writes one), and launchctl's loaded agents in launchctl.txt (label, status). Each
+  // call is logged; -r is refused (clued never uses it).
+  const cronFile = q(join(dir, 'crontab.txt'))
+  script('crontab', `printf '%s\\n' "crontab $*" >> ${q(join(dir, 'crontab.log'))}\ncase "$1" in\n-l) [ -f ${cronFile} ] && exec cat ${cronFile}; echo "no crontab for fake" >&2; exit 1 ;;\n-) cat > ${cronFile} ;;\n-r) echo "fake crontab: -r refused" >&2; exit 9 ;;\n-e) echo "fake crontab: no editor here" >&2; exit 1 ;;\n*) [ -f "$1" ] && cp "$1" ${cronFile} || exit 1 ;;\nesac`)
+  const agents = q(join(dir, 'launchctl.txt'))
+  script('launchctl', `printf '%s\\n' "launchctl $*" >> ${q(join(dir, 'launchctl.log'))}\ncase "$1" in\nlist) printf 'PID\\tStatus\\tLabel\\n'; [ -f ${agents} ] && awk '{ printf "-\\t%s\\t%s\\n", $2, $1 }' ${agents}; exit 0 ;;\nbootout) l="\${2##*/}"; [ -f ${agents} ] && grep -v "^$l " ${agents} > ${agents}.new; mv ${agents}.new ${agents} 2>/dev/null; exit 0 ;;\n*) exit 0 ;;\nesac`)
+  script('plutil', `exit 1`)
   opts.setup?.({ dir, home, work })
 
   const W = opts.width ?? 120

@@ -32,7 +32,7 @@ import {
   stripTag,
   tagIds,
 } from '../hooks/model.ts'
-import { agentLines, chatLines, heldLines, jobLines, requestLines, revealPart, shellLines, stepLabel } from './chat.ts'
+import { agentLines, chatLines, heldLines, jobLines, requestLines, revealPart, shellLines, stepLabel, systemLines } from './chat.ts'
 import type { ChatCtx, TurnCache } from './chat.ts'
 import { answer, answeredInput, askLines, DISMISSED, newAsk, pick } from './ask.ts'
 import type { Ask } from './ask.ts'
@@ -40,6 +40,8 @@ import type { RequestInfo } from './chat.ts'
 import { cancelText, jobMark, jobName, jobsFromTurns, newJobs, onCall, onExit, onFire, onResult, shownJobs, stateLabel, tick } from './scheduled.ts'
 import { canRerun, newShells, onShellCall, onShellLevel, onShellResult, onShellsExit, onShellTask, readOutput, rerunText, shellName, shellsFromTurns, shellState, shownShells, stopText } from './shells.ts'
 import type { Job } from './scheduled.ts'
+import { claudeCodeOwn, entryMark, SYSTEM_LOOK_MS, SystemJobs } from './system-jobs.ts'
+import type { SysEntry } from './system-jobs.ts'
 import { assignParts, deletedPrompt, hasMarks, inbox, lostRepliesPrompt, matches, partId, partPrints, questionOf, questionsOf, readByTime, stripMarks } from './inbox.ts'
 import type { Inbox, PartRef } from './inbox.ts'
 import { Claude } from './claude.ts'
@@ -265,6 +267,11 @@ const S = {
   /** Background shell commands (Bash run_in_background): their view opens in jobView's place, by the call's id. */
   shells: newShells(),
   jobView: '',
+  /** The Scheduled section's System tab (the system's own scheduler) is chosen; with no job of Claude Code's it shows anyway. */
+  isSysTab: undefined as boolean | undefined,
+  /** The system entry whose ✕ remove waits for your yes (its key), and the one being removed. */
+  sysConfirm: '',
+  sysRemoving: '',
   mainScroll: 0,
   /** The game (Ctrl+G) is open in the chat's place. */
   isGameOpen: false,
@@ -705,6 +712,7 @@ function closeAgent() {
   S.agentView = ''
   S.requestView = ''
   S.jobView = ''
+  S.sysConfirm = ''
   S.chatScroll = S.mainScroll
   draw()
 }
@@ -1224,6 +1232,58 @@ function openShell(id: string) {
   openJob(id)
 }
 const shellView = () => (S.jobView ? S.shells.list.find(x => x.id === S.jobView) : undefined)
+
+// ---- The system's own scheduler (crontab, launchd) ------------------------------------------
+
+/** The crontab and launch agents, read off the frame path; a change draws. */
+const sysJobs = new SystemJobs({ crontab: 'crontab', launchctl: 'launchctl', plutil: 'plutil', home: homedir(), uid: process.getuid?.() ?? 0, onChange: () => draw() })
+/** The ids of the Scheduled section's jobs, for an entry that names one (it shows there, not twice). */
+const jobIds = () => S.jobs.list.map(j => j.id)
+/** The entries the System tab lists: all but those that are a job the Scheduled section shows. */
+const sysShown = () => {
+  const ids = jobIds()
+  return sysJobs.entries.flatMap(e => {
+    const own = claudeCodeOwn(e, ids)
+    return own && 'job' in own ? [] : [{ entry: e, isClaude: sysJobs.byClaude.has(e.key), isDaemon: !!own }]
+  })
+}
+/** The System tab shows once it has something: an entry, or Claude touched the scheduler (then even "crontab isn't installed"). */
+const sysTabOn = () => sysJobs.isTouched || sysShown().length > 0
+/** Which tab the Scheduled section shows: System when chosen, or when there is no job of Claude Code's. */
+const isSysShown = () => sysTabOn() && (!!S.isSysTab || !shownJobs(S.jobs, Date.now()).length)
+const sysView = (): SysEntry | undefined => (S.jobView.startsWith('sys:') ? sysJobs.find(S.jobView.slice(4)) : undefined)
+
+/** Opens a crontab line's or launch agent's view, in the chat's place; the list is read again as it opens. */
+function openSystem(key: string) {
+  if (!sysJobs.find(key)) return toast('That entry is no longer there.')
+  leaveGame()
+  if (!S.agentView && !S.requestView && !S.jobView) S.mainScroll = S.chatScroll
+  S.agentView = ''
+  S.requestView = ''
+  S.jobView = `sys:${key}`
+  S.sysConfirm = ''
+  S.chatScroll = 0
+  S.replyTo = null
+  void sysJobs.refresh('look')
+  draw()
+}
+
+/** ✕ remove's yes: that one entry, as it reads now. The only write clued makes to the scheduler. */
+async function removeSystem(key: string) {
+  if (S.sysRemoving) return
+  S.sysConfirm = ''
+  S.sysRemoving = key
+  draw()
+  try {
+    const r = await sysJobs.remove(key)
+    toast(r.message)
+  } catch (err: any) {
+    toast(`Nothing removed: ${String(err?.message ?? err).slice(0, 120)}`)
+  } finally {
+    S.sysRemoving = ''
+    draw()
+  }
+}
 /**
  * ↻ run again on a command that was stopped or failed: asks Claude, in the chat, to run it in the
  * background again (or to have the agent that ran it do so). The message is about the command (it
@@ -1772,6 +1832,8 @@ function onEvent(e: ClaudeEvent) {
     case 'tool':
       // A scheduling call: the job it makes shows under Scheduled once its result says so.
       onCall(S.jobs, e.tool, Date.now(), { for: t?.followUp ?? openFor() })
+      // crontab, launchctl, a plist in LaunchAgents: the system's scheduler is read again once it has run.
+      sysJobs.onCall(e.tool)
       // Claude's own background command: in the folder Claude Code is in now (it moves with cd), for ↻ run again.
       onShellCall(S.shells, e.tool, Date.now(), { for: t?.followUp ?? openFor(), ...(e.tool.name === 'Bash' ? { cwd: (S.sessionId && lastCwd(cwd, S.sessionId)) || cwd } : {}) })
       // A message to an agent is a task of its own: it waits while the agent runs, and continues
@@ -1827,6 +1889,7 @@ function onEvent(e: ClaudeEvent) {
       unheard = []
       onResult(S.jobs, e.id, e.text, e.isError, e.data, Date.now())
       onShellResult(S.shells, e.id, e.text, e.isError, e.data, Date.now())
+      void sysJobs.onResult(e.id)
       const a = S.agents.get(e.id)
       if (a) {
         // Its agent id, which SendMessage and its transcript go by (a finished one's result can name it).
@@ -1857,6 +1920,7 @@ function onEvent(e: ClaudeEvent) {
     case 'agent-step': {
       const a = agentOf(e.parent)
       onCall(S.jobs, e.tool, Date.now(), { by: e.parent, for: a?.for ?? [] })
+      sysJobs.onCall(e.tool)
       onShellCall(S.shells, e.tool, Date.now(), { by: e.parent, for: a?.for ?? [] })
       if (a) {
         a.steps++
@@ -1877,6 +1941,7 @@ function onEvent(e: ClaudeEvent) {
     case 'agent-tool-result': {
       onResult(S.jobs, e.id, e.text, e.isError, e.data, Date.now())
       onShellResult(S.shells, e.id, e.text, e.isError, e.data, Date.now())
+      void sysJobs.onResult(e.id)
       const a = agentOf(e.parent)
       if (a) touch(a, Date.now())
       const hit = a?.log.find(x => 'step' in x && x.step.tool.id === e.id)
@@ -2244,6 +2309,11 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
     if (runFor && !reply?.quotes.length) {
       S.kept.links[turn.key] = { key: runFor.key, who: 'me', text: preview(runFor.text, 60), anchor: `me:${runFor.key}`, auto: true }
       hidden = `${hidden}\nThe command was run for the user's message${runFor.topicId ? ` ${runFor.topicId}` : ''} ("${preview(runFor.text, 80)}"): this is part of that request${runFor.topicId ? ` (use same_as ${runFor.topicId})` : ''}.`
+    }
+    const sysAt = at.job.startsWith('sys:') ? sysJobs.find(at.job.slice(4)) : undefined
+    if (sysAt) {
+      turn.aboutJob = at.job
+      hidden = `${hidden}\nThe user wrote this from inside the view of an entry of the system's own scheduler (not Claude Code's): ${sysAt.kind === 'cron' ? `their crontab's line ${sysAt.lineNo}, ${JSON.stringify((sysAt.line ?? '').slice(0, 300))}` : `the launch agent ${sysAt.label} (${sysAt.file})`}: it is about that entry.`
     }
     if (job) hidden = `${hidden}\nThe user wrote this from inside the view of your scheduled job ${job.id} (${job.kind === 'wakeup' ? 'ScheduleWakeup' : job.kind === 'remote' ? 'RemoteTrigger' : `CronCreate "${job.cron ?? ''}"`}, ${stateLabel(job)}; prompt "${preview(job.prompt, 120)}"): it is about that job.`
     const inside = opts.agent ? S.agents.get(opts.agent) : at.agent ? S.agents.get(at.agent) : undefined
@@ -3347,9 +3417,10 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
   const req = S.requestView ? S.turns.findLast(t => t.key === S.requestView) : undefined
   const job = S.jobView ? S.jobs.list.find(j => j.toolId === S.jobView) : undefined
   const shell = shellView()
-  const border = { fg: S.search || S.bugView ? C.yellow : req ? C.blue : inside ? C.magenta : job ? C.yellow : shell ? C.cyan : S.isWorking ? C.faint : C.cyan }
-  const label = S.bugView ? ` ⚑ bug report · ${S.bugView.step === 'preview' ? 'preview' : S.bugView.field === 'images' ? 'add an image' : S.bugView.field} ` : S.search ? ' ⌕ search your messages ' : req ? ` ▣ in request ${req.topicId ?? ''}: ${clip(preview(req.text, 60), Math.max(6, w - 30))} ` : inside ? ` ◇ to ${who(inside, S.agents.values())}: ${clip(inside.name, Math.max(6, w - 40))} ` : job ? ` ${jobMark(job)} about the scheduled job: ${clip(jobName(job), Math.max(6, w - 40))} ` : shell ? ` $ about the background command: ${clip(shellName(shell), Math.max(6, w - 44))} ` : ''
-  L.push(label ? [{ text: '╭─', style: border }, { text: label, style: { fg: S.search || job || S.bugView ? C.yellow : req ? C.blue : shell ? C.cyan : C.magenta, bold: true } }, { text: '─'.repeat(Math.max(0, w - 4 - cells(label))) + '╮', style: border }] : [{ text: '╭' + '─'.repeat(w - 2) + '╮', style: border }])
+  const sysE = sysView()
+  const border = { fg: S.search || S.bugView ? C.yellow : req ? C.blue : inside ? C.magenta : job || sysE ? C.yellow : shell ? C.cyan : S.isWorking ? C.faint : C.cyan }
+  const label = S.bugView ? ` ⚑ bug report · ${S.bugView.step === 'preview' ? 'preview' : S.bugView.field === 'images' ? 'add an image' : S.bugView.field} ` : S.search ? ' ⌕ search your messages ' : req ? ` ▣ in request ${req.topicId ?? ''}: ${clip(preview(req.text, 60), Math.max(6, w - 30))} ` : inside ? ` ◇ to ${who(inside, S.agents.values())}: ${clip(inside.name, Math.max(6, w - 40))} ` : job ? ` ${jobMark(job)} about the scheduled job: ${clip(jobName(job), Math.max(6, w - 40))} ` : sysE ? ` ${entryMark(sysE).trim()} about the ${sysE.kind === 'cron' ? 'crontab entry' : 'launch agent'}: ${clip(sysE.name, Math.max(6, w - 44))} ` : shell ? ` $ about the background command: ${clip(shellName(shell), Math.max(6, w - 44))} ` : ''
+  L.push(label ? [{ text: '╭─', style: border }, { text: label, style: { fg: S.search || job || sysE || S.bugView ? C.yellow : req ? C.blue : shell ? C.cyan : C.magenta, bold: true } }, { text: '─'.repeat(Math.max(0, w - 4 - cells(label))) + '╮', style: border }] : [{ text: '╭' + '─'.repeat(w - 2) + '╮', style: border }])
   const top = L.length
   // In pieces: a narrow box drops the least needed ones whole (Esc's warnings and Ctrl+G stay longest).
   const h = (lead: string, more: string, ...tips: [string, number][]): Hint => ({ lead: [{ text: lead, keep: 9 }, ...(more ? [{ text: more, keep: 2 }] : [])], tips: tips.map(([text, keep]) => ({ text, keep })) })
@@ -3366,6 +3437,7 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
     : req ? h('Add to this request', ', or ask about it', back)
     : inside ? h('Ask Claude about this agent', ', or have it continue', back)
     : job ? h('Ask Claude about this job', ', or to change it', back)
+    : sysE ? h('Ask Claude about this entry', ', or to change it', back)
     : shell ? h('Ask Claude about this command', '', back)
     : ask ? { lead: [{ text: 'Pick an answer above', keep: 9 }, { text: ', or type your own here', keep: 6 }], tips: [{ text: 'Enter sends', keep: 3 }, { text: 'Esc dismisses the question', keep: 8 }] }
     : S.isWorking ? { ...h('Claude is working…', ' you can still send messages', ['Esc interrupts', 8], ['Ctrl+G to play', 7]), gap: ' ' }
@@ -3525,7 +3597,7 @@ function paint() {
   // A frame that only moves the spinner (or the game) keeps the last full frame's inbox and panel, their
   // spinners turned: building them again for a long chat was most of such a frame. Within a second,
   // for the times they show, like the chat's layout (see spinOnly).
-  const panelKey = `${W}|${H}|${pw}`
+  const panelKey = `${W}|${H}|${pw}|${sysJobs.version}|${S.isSysTab}`
   const keepPanel = spinOnly && !S.setupView && panelCache?.key === panelKey && Date.now() - panelCache.at < 1000
   if (!keepPanel) {
     // Agents and background commands at work, and ones that just ended (Claude follows up on them next).
@@ -3585,6 +3657,7 @@ function paint() {
         requestView: S.requestView,
         jobs: shownJobs(S.jobs, Date.now()).map(j => ({ job: j, by: j.by ? jobBy(j).name : undefined })),
         openJob,
+        ...(sysTabOn() ? { system: { entries: sysShown(), ...(sysJobs.note ? { note: sysJobs.note } : {}), isTab: isSysShown(), tab: on => { S.isSysTab = on; S.listAt.system = 0; if (on) void sysJobs.refresh('look'); draw() }, open: openSystem } } : {}),
         jobView: S.jobView,
         shells: shownShells(S.shells, Date.now()).map(x => ({ shell: x, by: x.by ? shellBy(x).name : undefined })),
         openShell,
@@ -3641,7 +3714,8 @@ function paint() {
   const reqInfo = req ? requestInfo(req) : undefined
   const job = S.jobView ? S.jobs.list.find(j => j.toolId === S.jobView) : undefined
   const shell = shellView()
-  if (S.jobView && !job && !shell) S.jobView = ''
+  const sysEntry = sysView()
+  if (S.jobView && !job && !shell && !sysEntry) S.jobView = ''
   const jobFor = (job ?? shell)?.for.map(k => S.turns.findLast(t => t.key === k)).filter((t): t is Turn => !!t) ?? []
   // The game's sky fits the chat's place, under its banner, and follows its size; with no room for one,
   // a run pauses. The same seed lays the same sparks (CLUED_GAME_SEED, for the tests).
@@ -3672,6 +3746,13 @@ function paint() {
         { text: ` $ Background · ${clip(shellName(shell, 40), 40)} `, style: { bg: C.cyan, fg: 16, bold: true } },
         { text: `  ${shellState(shell)}`, style: { fg: shell.state === 'failed' ? C.red : C.cyan, bold: true } },
         ...(jobFor[0] ? [{ text: '  ↳ ', style: { fg: C.gray } }, ...messageLink(jobFor[0], 40)] : []),
+      ]
+    : sysEntry
+    ? [
+        { text: '← back', style: { fg: C.cyan, bold: true }, action: closeAgent },
+        { text: ' ', style: {} },
+        { text: ` ${entryMark(sysEntry).trim()} System · ${clip(sysEntry.kind === 'cron' ? 'crontab entry' : sysEntry.label ?? 'launch agent', 40)} `, style: { bg: C.yellow, fg: 16, bold: true } },
+        ...(sysJobs.byClaude.has(sysEntry.key) ? [{ text: '  ✻ by Claude', style: { fg: C.magenta, bold: true } }] : []),
       ]
     : job
     ? [
@@ -3756,10 +3837,11 @@ function paint() {
         return j ? { label: `${jobMark(j)} scheduled job ran: “${jobName(j, 50)}”`, open: () => openJob(j.toolId) } : t.fired ? { label: `⏰ a scheduled job ran${t.fired.prompt ? `: “${preview(t.fired.prompt, 50)}”` : ''}` } : undefined
       },
   }
-  const viewKey = `${cw}|${req?.key ?? ''}|${inside?.id ?? ''}|${S.agentView}|${job?.toolId ?? ''}|${shell?.id ?? ''}`
+  // The system view's lines follow its list (sysJobs.version) and its confirm step, which change without a turn.
+  const viewKey = `${cw}|${req?.key ?? ''}|${inside?.id ?? ''}|${S.agentView}|${job?.toolId ?? ''}|${shell?.id ?? ''}|${sysJobs.version}|${sysEntry ? `${sysEntry.key}|${S.sysConfirm}|${S.sysRemoving}` : ''}`
   // The main chat is laid out on every frame, each message copied from the last frame when nothing
   // it shows can have changed (see chatEpoch). The other views reuse their layout on the spinner's frames.
-  const isMainChat = !shell && !job && !(req && reqInfo) && !inside
+  const isMainChat = !shell && !job && !sysEntry && !(req && reqInfo) && !inside
   const reuse = !isMainChat && !S.isGameOpen && !S.setupView && !S.bugView && spinOnly && chatCache?.key === viewKey && Date.now() - chatCache.at < 1000
   spinOnly = false
   // The game's frames lay out no chat: only the game, 10 times a second.
@@ -3767,7 +3849,19 @@ function paint() {
     chatCache = {
       key: viewKey,
       at: Date.now(),
-      out: shell
+      out: sysEntry
+        ? systemLines(sysEntry, {
+            isClaude: sysJobs.byClaude.has(sysEntry.key),
+            isDaemon: !!claudeCodeOwn(sysEntry, jobIds()),
+            isConfirming: S.sysConfirm === sysEntry.key,
+            isRemoving: S.sysRemoving === sysEntry.key,
+            remove: () => { S.sysConfirm = sysEntry.key; draw() },
+            confirm: () => void removeSystem(sysEntry.key),
+            keep: () => { S.sysConfirm = ''; draw() },
+            copy: text => copyText(text),
+            now: Date.now(),
+          }, { ...ctx, turns: S.turns.filter(t => t.aboutJob === S.jobView) }, cw - 2)
+        : shell
         ? shellLines(shell, {
             by: shellBy(shell),
             for: jobFor,
@@ -3789,6 +3883,10 @@ function paint() {
             cancel: () => cancelJob(job),
             copy: text => copyText(text),
             now: Date.now(),
+            ...(() => {
+              const e = sysJobs.entries.find(x => { const own = claudeCodeOwn(x, [job.id]); return !!own && 'job' in own })
+              return e ? { system: { text: `also in ${e.kind === 'cron' ? `your crontab, line ${e.lineNo}` : `launchd, ${e.label}`}: ${clip((e.line ?? e.command).replace(/\s+/g, ' '), 80)}`, open: () => openSystem(e.key) } } : {}
+            })(),
           }, { ...ctx, turns: S.turns.filter(t => t.aboutJob === job.toolId) }, cw - 2)
         : req && reqInfo
         ? requestLines(req, reqInfo, { ...ctx, askStatus: () => submit('What is the status of this request?') }, cw - 2)
@@ -3814,7 +3912,7 @@ function paint() {
       }
     : setupView
     ? { lines: viewLines(setupView, cw - 2, { pick: i => void pickExtra(setupView, i), yes: () => installExtra(setupView), no: () => { delete setupView.confirm; draw() } }), anchors: {}, owners: [] }
-    : S.isGameOpen ? { lines: gameLines(game, cw - 2, chatRows), anchors: {}, owners: [] } : job || shell || req || inside ? chatCache!.out : local.cards.into(btw.into(chatCache!.out, S.turns.map(t => t.key), cw - 2, { copy: text => copyText(text), spin: ctx.spin }), S.turns.map(t => t.key), cw - 2)
+    : S.isGameOpen ? { lines: gameLines(game, cw - 2, chatRows), anchors: {}, owners: [] } : job || shell || sysEntry || req || inside ? chatCache!.out : local.cards.into(btw.into(chatCache!.out, S.turns.map(t => t.key), cw - 2, { copy: text => copyText(text), spin: ctx.spin }), S.turns.map(t => t.key), cw - 2)
   // Held messages last, in every view: they are the newest, and drawn fresh for their countdown.
   const held = S.held.length && !S.isGameOpen && !S.setupView && !S.bugView
     ? heldLines(S.held.map(h => {
@@ -3875,7 +3973,7 @@ function paint() {
   // Images in view, drawn after the text (not under the ↓ tag); one already there isn't wiped.
   let picsOut = ''
   let picsBefore = ''
-  if (!S.turns.length && !btw.asides.length && !local.cards.list.length && !S.held.length && !S.isGameOpen && !S.setupView && !S.bugView) {
+  if (!S.turns.length && !btw.asides.length && !local.cards.list.length && !S.held.length && !S.isGameOpen && !S.setupView && !S.bugView && !sysEntry) {
     const hello = [
       [{ text: 'clued', style: { bold: true, fg: C.cyan } }, { text: `  on Claude Code · ${cwd.replace(homedir(), '~')}`, style: { fg: C.gray } }],
       [{ text: 'Your messages sit on the right, Claude\'s answers on the left, its work folded into one line.', style: { fg: C.gray } }],
@@ -5050,6 +5148,13 @@ setInterval(() => {
 setInterval(() => {
   if (!S.isWorking && ([...S.agents.values()].some(a => a.state === 'running') || S.shells.list.some(x => x.state === 'running'))) draw()
 }, 1000)
+// The system's scheduler: read once as the app starts, then (for changes made outside) only while
+// its tab shows in an open panel, and not while a call of Claude's on it is still running.
+void sysJobs.refresh('look')
+setInterval(() => {
+  if (!panelShown() || S.isFolded || panelW() < MIN_FULL || !isSysShown() || sysJobs.isBusy) return
+  void sysJobs.refresh('look').then(() => draw())
+}, SYSTEM_LOOK_MS)
 // Scheduled jobs: "in 3 min" counts down, and finished ones leave the panel after a while.
 setInterval(() => {
   if (!S.jobs.list.length) return

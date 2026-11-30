@@ -3,6 +3,7 @@
 // each user message with a scenario chosen by words in it (see `scenario` below). A scenario that has
 // to wait (streaming, a slow turn) waits for a file named release-<name> in $FAKE_DIR.
 
+import { execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -327,6 +328,21 @@ async function scenario(m: Msg) {
   // Scheduled jobs, in the shapes Claude Code 2.1 streams: a recurring cron, a /loop wakeup, and a
   // one-off reminder an agent sets up. On release-fire the cron fires: a command_lifecycle event,
   // then a turn of Claude's own with no user message.
+  // A crontab line, as Claude adds one in its shell: the fake crontab on PATH (the harness's) runs, as
+  // the Bash call would run the real one. The turn waits (release-cron) before its answer, so the
+  // panel can be looked at while Claude works.
+  if (t.includes('add a system cron')) {
+    const cmd = "(crontab -l 2>/dev/null; echo '*/10 * * * * /tmp/sync.sh --quiet') | crontab -"
+    tool('cron-sh', 'Bash', { command: cmd, description: 'Add a crontab line' })
+    let had = ''
+    try {
+      had = execFileSync('crontab', ['-l'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    } catch {}
+    execFileSync('crontab', ['-'], { input: `${had}*/10 * * * * /tmp/sync.sh --quiet\n` })
+    toolResult('cron-sh', '')
+    await release('cron', 20_000)
+    return finish(m, 'Added it to your crontab.')
+  }
   if (t.includes('schedule jobs')) {
     const now = Date.now()
     const next = Math.floor(now / 300_000) * 300_000 + 300_000 + 13_000
