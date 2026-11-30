@@ -52,7 +52,8 @@ import { choice, currentAt, effortLabel, move, newPicker, parseModels, pickerLin
 import type { Model, Picker } from './models.ts'
 import { imageSpans, openerFor } from './images.ts'
 import { InlineImages } from './inline-images.ts'
-import { cleanBugDirs, cleanImages, limits, trimLogFile } from './retention.ts'
+import { cleanBugDirs, cleanImages, cleanUnused, limits, trimLogFile } from './retention.ts'
+import { toolImageDir, toolImages } from './tool-images.ts'
 import { attachable, blocker, BUG_DIR, bugKey, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, focus as bugFocus, gitEmail, IMAGES_WARN, loadPatterns, newView as newBugView, openIssue, osName, placeholder as bugPlaceholder, reportOf, runCmd, setStep as setBugStep, setupSaid, stepField, toggleChat, viewLines as bugLines } from './bug.ts'
 import type { Patterns, View as BugView } from './bug.ts'
 import { onPath } from './diagrams.ts'
@@ -694,6 +695,7 @@ function followAgent(a: Agent): boolean {
       if (hit && 'step' in hit) {
         hit.step.result = e.text
         hit.step.isError = e.isError
+        if (e.images) hit.step.images = e.images
       }
     }
   }
@@ -1923,6 +1925,8 @@ function onEvent(e: ClaudeEvent) {
           if (s.tool.id === e.id) {
             s.result = e.text
             s.isError = e.isError
+            const images = toolImages(e.images)
+            if (images) s.images = images
           }
       break
     }
@@ -1965,6 +1969,8 @@ function onEvent(e: ClaudeEvent) {
       if (hit && 'step' in hit) {
         hit.step.result = e.text
         hit.step.isError = e.isError
+        const images = toolImages(e.images)
+        if (images) hit.step.images = images
       }
       break
     }
@@ -5175,8 +5181,9 @@ setInterval(() => {
   }
 }, TICK_MS)
 /**
- * sent.log trimmed to its last days, and old pasted images no message is kept with deleted
- * (retention.ts): when the app starts, then every hour. The images in the box or held are spared.
+ * sent.log trimmed to its last days, and old pasted images no message is kept with deleted, and the
+ * kept copies of tool results' images no session has shown for as long (retention.ts): when the app
+ * starts, then every hour. The images in the box or held are spared.
  */
 function tidy() {
   const lim = limits()
@@ -5184,6 +5191,7 @@ function tidy() {
   const inUse = [...S.images, ...S.held.flatMap(h => h.from.images)].map(i => i.path)
   cleanImages(`${homedir()}/.clued/images`, `${homedir()}/.clued/sessions`, lim.imageMs, Date.now(), inUse)
   cleanBugDirs(`${homedir()}/${BUG_DIR}`, lim.bugMs)
+  cleanUnused(toolImageDir(), lim.imageMs)
 }
 tidy()
 setInterval(tidy, 3_600_000)

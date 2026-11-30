@@ -30,7 +30,7 @@ The chat comes from Claude Code's own session file (under `~/.claude/projects/`)
 - `panel.json`: the panel's width and whether it's folded, the `/notify`, `/hold` and `/queue` settings, the game's best score, how many runs were played and whether its hint is off, and which one-time `/setup` hints were shown.
 - `sent.log`: every message you send, with its hidden note and the time, one line each, plus edits, deletions and answers to Claude's questions. It's there to debug timing problems; the app never reads it back. When the app starts, and every hour after, it drops the entries older than 7 days and keeps the file to its newest 5 MB.
 - `images/`: images you pasted from the clipboard, saved as PNG files. One a message was sent with stays as long as that session's file names it, so a click on its `[image N]` still opens it. One that no session's file names (pasted and never sent, or its message deleted while held) is deleted once it is 30 days old. An image you attach by its path stays where it is, and clued never deletes it.
-- `cache/`: Mermaid diagrams drawn by `mmdc` (`cache/mermaid/`) and images turned into PNG to draw them (`cache/images/`), each named by what it was made from. Safe to delete at any time.
+- `cache/`: Mermaid diagrams drawn by `mmdc` (`cache/mermaid/`), images turned into PNG to draw them (`cache/images/`), and the images in tool results, a screenshot say (`cache/tool-images/`, deleted after `CLUED_IMAGE_DAYS` unused), each named by what it was made from. Safe to delete at any time.
 - `bug/<time>/`: the images of a `/bug` report, copied there to drag into the issue on GitHub. Deleted after 7 days.
 - `reload`: the session id, for a moment during `/reload`.
 - `update.json`: when clued last checked GitHub for a newer version, and whether it could (see [updates](usage.md#updates)).
@@ -39,7 +39,7 @@ Apart from that trimming (and `reload`, gone once the app is back), clued never 
 
 - `CLUED_LOG_DAYS`: how many days of `sent.log` to keep (7).
 - `CLUED_LOG_MB`: the most `sent.log` may hold, in MB (5).
-- `CLUED_IMAGE_DAYS`: how old an unsent pasted image gets before it is deleted (30).
+- `CLUED_IMAGE_DAYS`: how old an unsent pasted image gets before it is deleted, and how long a tool result's kept image goes unused (30).
 
 To remove everything clued keeps, delete `~/.clued`; your sessions stay in Claude Code.
 

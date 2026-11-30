@@ -289,6 +289,59 @@ describe('images that stay links', () => {
     }))
 })
 
+describe('images in tool results (a screenshot)', () => {
+  const shots = (app: App) => join(app.home, '.clued', 'cache', 'tool-images')
+  const shot = solid(240, 120, [30, 140, 90])
+
+  test('drawn in the step where the terminal can: a screenshot\'s PNG, kept once in ~/.clued/cache/tool-images', () =>
+    withApp({ env: env('sixel'), setup: ({ dir }) => writeFileSync(join(dir, 'shot.png'), shot) }, async app => {
+      await app.send('/work all')
+      await app.send('take a screenshot')
+      const s = await app.waitIdle('The page looks right.')
+      assert.match(s, /Took a screenshot of the page/)
+      assert.match(s, /\[image: screenshot\]/)
+      await waitOutput(app, /\x1bP0;1;0q"1;1;\d+;\d+/g)
+      const kept = readdirSync(shots(app))
+      assert.equal(kept.length, 1, kept.join(', '))
+      assert.ok(readFileSync(join(shots(app), kept[0]!)).equals(shot))
+    }))
+
+  test('with no images: [image: screenshot], its type and size, a click opens it; folded, the step\'s line links it too', () =>
+    withApp({ env: env('off'), setup: ({ dir }) => writeFileSync(join(dir, 'shot.png'), shot) }, async app => {
+      await app.send('/work all')
+      await app.send('take a screenshot')
+      let s = await app.waitIdle('The page looks right.')
+      assert.match(s, new RegExp(`\\[image: screenshot\\] PNG, ${Math.max(1, Math.round(shot.length / 1e3))} KB`))
+      assert.doesNotMatch(app.output(), /\x1bP0;1;0q|\x1b\]1337;File|\x1b_G/)
+      await app.click('[image: screenshot]', { area: 'chat' })
+      const file = readdirSync(shots(app))[0]!
+      await waitOpened(app, file)
+      // The step folded: its result's line, and the image's under it.
+      await app.click('take_screenshot', { area: 'chat' })
+      s = await app.waitFor('└ [image: screenshot]')
+      assert.match(s, /└ Took a screenshot of the page/)
+    }))
+
+  test('a resumed session shows its screenshots too, from the session file', () => {
+    const at = new Date(Date.now() - 60_000).toISOString()
+    return withApp({
+      env: env('off'),
+      args: ['--resume', 'shot-1'],
+      setup: ({ home, work }) => writeSession(home, work, 'shot-1', [
+        { type: 'user', timestamp: at, message: { role: 'user', content: 'check the page' } },
+        { type: 'assistant', timestamp: at, message: { content: [{ type: 'tool_use', id: 's1', name: 'mcp__browser__take_screenshot', input: {} }] } },
+        { type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 's1', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: shot.toString('base64') } }] }] } },
+        { type: 'assistant', timestamp: at, message: { content: [{ type: 'text', text: 'It looks right.' }] } },
+      ]),
+    }, async app => {
+      await app.waitFor('It looks right.')
+      await app.send('/work all')
+      await app.waitFor('[image: screenshot] PNG')
+      assert.ok(readFileSync(join(shots(app), readdirSync(shots(app))[0]!)).equals(shot))
+    })
+  })
+})
+
 describe('an image\'s shape', () => {
   /** Where a Sixel was drawn (its cell) and its size in pixels, the last time. */
   const lastSixel = async (app: App, n: number) => {

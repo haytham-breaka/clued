@@ -242,6 +242,39 @@ export function fieldLines(input: Record<string, unknown>, width: number): Line[
   return rows
 }
 
+/** What a step's image is called: the file a Read read, else a screenshot when the tool says so, else an image. */
+function imageAlt(s: Step): string {
+  const file = s.tool.input.file_path
+  if (s.tool.name === 'Read' && typeof file === 'string' && file) return file.split('/').pop()!
+  return /screenshot|screen_shot/i.test(`${s.tool.name} ${JSON.stringify(s.tool.input)}`) ? 'screenshot' : 'image'
+}
+
+/**
+ * A step's images (a screenshot in its result), as a reply's are: drawn where the terminal can, with
+ * their caption (`drawn`), else `[image: …]` and its type and size, which a click opens. One that
+ * couldn't be kept says so, and a Read's opens the file it read.
+ */
+export function stepImages(s: Step, width: number, left: number, ctx: ChatCtx, drawn: boolean): Line[] {
+  const out: Line[] = []
+  const open = ctx.media?.open
+  for (const img of s.images ?? []) {
+    const alt = imageAlt(s)
+    const what = `${img.type.replace(/^image\//, '').toUpperCase()}, ${sizeText(img.bytes)}`
+    const rows = drawn && img.file ? ctx.media?.image?.(alt, img.file, width, false) : undefined
+    if (rows) {
+      for (const l of rows) out.push([pad(left), ...l])
+      continue
+    }
+    const read = s.tool.name === 'Read' && typeof s.tool.input.file_path === 'string' ? s.tool.input.file_path : undefined
+    const file = img.file ?? read
+    const label = `${drawn ? '' : '└ '}[image: ${alt}]`
+    const link: Span = file ? { text: clip(label, width), style: { fg: C.blue, underline: true }, ...(open ? { action: () => open(file) } : {}) } : { text: clip(label, width), style: { fg: C.faint } }
+    const note = img.file ? ` ${what}` : ` ${what}, couldn't be kept${read ? '' : ' (it is in the session file)'}`
+    out.push([pad(left), link, { text: clip(note, Math.max(0, width - cells(link.text))), style: { fg: C.gray } }])
+  }
+  return out
+}
+
 /** What a step did, exactly: an edit as a diff, a new file's text, a command and its output. */
 export function stepDetail(s: Step, width: number, left: number, ctx: ChatCtx): Line[] {
   const i = s.tool.input
@@ -303,6 +336,8 @@ export function stepDetail(s: Step, width: number, left: number, ctx: ChatCtx): 
   const out = shown.map(l => [{ ...pad(left), ...(l[0]?.noCopy ? { noCopy: true } : {}) }, ...l])
   if (shown.length < rows.length)
     out.push([pad(left), { text: `… ${rows.length - shown.length} more lines, show all`, style: { fg: C.cyan }, action: () => { s.isFull = true; ctx.poke() } }])
+  // Its images after its text, whole: never cut by DETAIL_ROWS.
+  out.push(...stepImages(s, width - 2, left + 2, ctx, true))
   return out
 }
 
@@ -680,6 +715,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
           else if (s.result != null) {
             const r = firstLine(s.result.replace(/\s+/g, ' ').trim(), 200)
             if (r) out.push([pad(IN + 4), { text: clip(`└ ${r}`, width - 6 - IN), style: { fg: s.isError ? C.red : C.faint } }])
+            out.push(...stepImages(s, width - 6 - IN, IN + 4, ctx, false))
           }
         }
       }
@@ -998,6 +1034,7 @@ export function agentLines(a: Agent, about: Turn[], ctx: ChatCtx, width: number)
     else if (s.result != null) {
       const r = firstLine(s.result.replace(/\s+/g, ' ').trim(), 200)
       if (r) out.push([pad(IN + 2), { text: clip(`└ ${r}`, width - 4 - IN), style: { fg: s.isError ? C.red : C.faint } }])
+      out.push(...stepImages(s, width - 4 - IN, IN + 2, ctx, false))
     }
   }
 

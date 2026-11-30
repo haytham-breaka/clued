@@ -16,7 +16,8 @@ import { diffBlock, viewsKey } from './patch.ts'
 export type Media = {
   key: string
   open?: (path: string) => void
-  image?: (alt: string, src: string, width: number) => Line[] | undefined
+  /** `where`: whether the caption says the file's path (a tool result's kept copy needn't). */
+  image?: (alt: string, src: string, width: number, where?: boolean) => Line[] | undefined
   diagram?: (code: string, width: number) => { lines: Line[]; replace: boolean } | undefined
 }
 

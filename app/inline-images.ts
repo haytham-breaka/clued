@@ -243,7 +243,7 @@ export class InlineImages {
     return {
       key: `${this.protocol}${this.cell.w}x${this.cell.h}.${this.version}`,
       ...(open ? { open } : {}),
-      image: (alt, src, width) => this.image(alt, src, width),
+      image: (alt, src, width, where) => this.image(alt, src, width, where),
       diagram: (code, width) => this.diagram(code, width),
     }
   }
@@ -274,13 +274,13 @@ export class InlineImages {
   }
 
   /** An image's rows (its cells kept for it) and its caption, or undefined to keep it a link. */
-  image(alt: string, src: string, width: number): Line[] | undefined {
+  image(alt: string, src: string, width: number, where = true): Line[] | undefined {
     if (this.protocol === 'off') return undefined
     const path = localPath(src)
     if (!path || !EXTS.test(path)) return undefined
     const s = this.source(path)
     if (!s || s.w > MAX_SIDE || s.h > MAX_SIDE || s.w * s.h > MAX_PIXELS) return undefined
-    return this.rows(s, alt || path.split('/').pop()!, path, Math.max(1, width))
+    return this.rows(s, alt || path.split('/').pop()!, path, Math.max(1, width), where)
   }
 
   /** `shown`: the path in the caption and the one a click opens; `where`: whether the caption says it. */

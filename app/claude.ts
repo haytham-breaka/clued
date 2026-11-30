@@ -20,7 +20,7 @@ export type ClaudeEvent =
   | { kind: 'text'; text: string }
   | { kind: 'tool'; tool: ToolUse }
   /** `data`: the result's structured form, when Claude Code sends one (tool_use_result: CronCreate's id and next run). */
-  | { kind: 'tool-result'; id: string; text: string; isError: boolean; data?: unknown }
+  | { kind: 'tool-result'; id: string; text: string; isError: boolean; data?: unknown; images?: unknown }
   | { kind: 'status'; text: string }
   | { kind: 'mode'; mode: string }
   | { kind: 'result'; text: string; isError: boolean; usage: Usage; costUsd: number; durationMs: number; sessionId: string; contextWindow?: number }
@@ -35,7 +35,7 @@ export type ClaudeEvent =
   | { kind: 'agent-step'; parent: string; tool: ToolUse }
   /** A subagent's words, and its tools' results. */
   | { kind: 'agent-text'; parent: string; text: string }
-  | { kind: 'agent-tool-result'; parent: string; id: string; text: string; isError: boolean; data?: unknown }
+  | { kind: 'agent-tool-result'; parent: string; id: string; text: string; isError: boolean; data?: unknown; images?: unknown }
   /** A scheduled job fired (CronCreate, ScheduleWakeup): Claude Code starts a turn of its own, with no message of yours. */
   | { kind: 'fired'; source: string }
   /**
@@ -335,8 +335,10 @@ export class Claude {
         for (const b of content) {
           if (b.type !== 'tool_result') continue
           const text = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n') : ''
+          // Its images (a screenshot), as Claude Code gave them: the app keeps each as a file (tool-images.ts).
+          const images = Array.isArray(b.content) && b.content.some((c: any) => c?.type === 'image') ? { images: b.content } : {}
           // The structured result covers the event's one tool result (Claude Code sends one per event).
-          const data = content.length === 1 && e.tool_use_result != null ? { data: e.tool_use_result } : {}
+          const data = content.length === 1 && e.tool_use_result != null ? { data: e.tool_use_result, ...images } : images
           if (e.parent_tool_use_id) emit({ kind: 'agent-tool-result', parent: String(e.parent_tool_use_id), id: b.tool_use_id, text, isError: !!b.is_error, ...data })
           else emit({ kind: 'tool-result', id: b.tool_use_id, text, isError: !!b.is_error, ...data })
         }

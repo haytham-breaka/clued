@@ -337,6 +337,33 @@ describe('session files', () => {
     assert.deepEqual(S.readAgentFile(CWD, 'sess', 'ag', next).entries.map(({ at: _, ...e }) => e), [{ kind: 'prompt', text: 'And that.' }])
     assert.deepEqual(S.readAgentFile(CWD, 'sess', 'missing', 0), { entries: [], next: 0 })
   })
+  test('images in tool results: kept as files, in a step and in an agent\'s; a line too long to keep is read again for them', () => {
+    const small = Buffer.from('a small png')
+    const big = Buffer.alloc(2_000_000, 9)
+    const shot = (id: string, bytes: Buffer) => user([{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text: 'shot' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: bytes.toString('base64') } }] }])
+    write('shots', [
+      user('look'),
+      assistant([{ type: 'tool_use', id: 'i1', name: 'mcp__browser__take_screenshot', input: {} }, { type: 'tool_use', id: 'i2', name: 'Read', input: { file_path: '/tmp/big.png' } }]),
+      shot('i1', small),
+      shot('i2', big),
+      assistant([{ type: 'text', text: 'Seen.' }]),
+    ])
+    const [t] = S.loadHistory(CWD, 'shots')
+    const [a, b] = t!.steps
+    assert.equal(a!.result, 'shot')
+    assert.deepEqual(a!.images!.map(i => [i.type, i.bytes]), [['image/png', small.length]])
+    assert.ok(readFileSync(a!.images![0]!.file!).equals(small))
+    // Its line was cut (over 1 MB): read again whole, the image is kept as it was.
+    assert.equal(b!.images![0]!.bytes, big.length)
+    assert.ok(readFileSync(b!.images![0]!.file!).equals(big))
+    assert.equal(S.loadHistory(CWD, 'shots')[0]!.steps[1]!.images![0]!.file, b!.images![0]!.file)
+    // An agent's step.
+    const dir = join(S.projectDir(CWD), 'sess', 'subagents')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'agent-shot.jsonl'), [user('Do it.'), assistant([{ type: 'tool_use', id: 'x1', name: 'mcp__browser__take_screenshot', input: {} }]), shot('x1', small)].map(l => JSON.stringify(l)).join('\n') + '\n')
+    const r = S.readAgentFile(CWD, 'sess', 'shot', 0).entries.find(e => e.kind === 'result')
+    assert.ok(r?.kind === 'result' && r.images?.[0]?.file === a!.images![0]!.file)
+  })
   // As Claude Code writes them (seen in real agent transcripts).
   const sent = (message: string, extra = {}) => ({ type: 'user', isSidechain: true, isMeta: true, origin: { kind: 'coordinator' }, timestamp: '2026-11-25T10:01:00.000Z', message: { role: 'user', content: `The coordinator sent a message while you were working:\n${message}\n\nAddress this before completing your current task.` }, ...extra })
   const agentFile = (id: string, lines: unknown[]) => {

@@ -32,6 +32,18 @@ export type LineInfo = { at: number; cut: number }
 /** "48.2 MB", "730 KB": a size for people. */
 export const sizeText = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(bytes >= 1e8 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`)
 
+/** The line that starts at byte `at`, read whole however long it is (for the rare one that must be). */
+export function wholeLine(path: string, at: number): string | undefined {
+  let got: string | undefined
+  try {
+    eachLine(path, l => {
+      got = l
+      return true
+    }, { from: at, maxLine: Infinity })
+  } catch {}
+  return got
+}
+
 /**
  * Calls `each` with every line of the file in turn (empty ones skipped); `each` returns true to stop.
  * Returns where the next read starts: after the last line read whole.

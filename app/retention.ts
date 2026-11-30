@@ -2,7 +2,8 @@
 // reads back, keeps its last 7 days and at most 5 MB. A pasted image goes once it is 30 days old and
 // no session's kept state names it any more: an image a message was sent with stays, so a click on
 // its [image N] still opens it. The folders /bug copies a report's images to (~/.clued/bug/<time>/,
-// to drag into the issue on GitHub) go after 7 days.
+// to drag into the issue on GitHub) go after 7 days. The copies of tool results' images
+// (~/.clued/cache/tool-images/) go once no session has shown them for 30 days.
 //
 // CLUED_LOG_DAYS, CLUED_LOG_MB and CLUED_IMAGE_DAYS change these limits; 0 turns a limit off.
 
@@ -154,6 +155,29 @@ export function cleanImages(dir: string, sessions: string, maxMs: number, now = 
   for (const n of old) {
     if (named.has(n)) continue
     try {
+      unlinkSync(`${dir}/${n}`)
+      gone.push(n)
+    } catch {}
+  }
+  return gone
+}
+
+/**
+ * Deletes the files in `dir` not used for `maxMs` (tool-images.ts sets a file's time each time it is
+ * used): copies the app can make again. Returns their names.
+ */
+export function cleanUnused(dir: string, maxMs: number, now = Date.now()): string[] {
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return []
+  }
+  const gone: string[] = []
+  for (const n of names) {
+    try {
+      const st = statSync(`${dir}/${n}`)
+      if (!st.isFile() || now - st.mtimeMs <= maxMs) continue
       unlinkSync(`${dir}/${n}`)
       gone.push(n)
     } catch {}

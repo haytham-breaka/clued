@@ -130,7 +130,8 @@ test('Claude: spawns claude headless, reads every kind of event, writes messages
   assert.deepEqual(by('output-tokens'), { kind: 'output-tokens', tokens: 12 })
   assert.deepEqual(by('tool', 1), { kind: 'tool', tool: { id: 'u2', name: 'Read', input: {} } })
   assert.deepEqual(by('agent-step'), { kind: 'agent-step', parent: 'a1', tool: { id: 's1', name: 'Grep', input: {} } })
-  assert.deepEqual(by('tool-result', 1), { kind: 'tool-result', id: 'u2', text: 'a\nb', isError: true })
+  // Its images go with it as Claude Code gave them (the app keeps each as a file).
+  assert.deepEqual(by('tool-result', 1), { kind: 'tool-result', id: 'u2', text: 'a\nb', isError: true, images: [{ type: 'text', text: 'a' }, { type: 'image' }, { type: 'text', text: 'b' }] })
   assert.deepEqual(by('tool-result', 2), { kind: 'tool-result', id: 'u3', text: '', isError: false })
   assert.deepEqual(by('agent-tool-result'), { kind: 'agent-tool-result', parent: 'a1', id: 's1', text: 'hit', isError: false })
   assert.deepEqual(by('tool-result', 3), { kind: 'tool-result', id: 'c1', text: 'Scheduled recurring job 72deb24a (Every minute).', isError: false, data: { id: '72deb24a', nextFireAt: 5 } })

@@ -4,7 +4,7 @@ How the screen works and what each part does. For the keys see [keys.md](keys.md
 
 Like `claude`, clued works on the folder you start it in, and sessions are Claude Code's own, kept per folder. `/reload` restarts the app on the same session, for example after an [update](#updates).
 
-A very big session (hundreds of megabytes, from long tool outputs and screenshots) opens on its last part, about 64 MB of it: a line at the top of the chat says how much came before, and `↑ load earlier` there loads as much again each time. A huge tool output or image in it shows its start and how much was left out. Set `CLUED_HISTORY_MB` to load more or less at first. If clued can't open a session, it says why in one line; `CLUED_DEBUG=1` also prints where it failed.
+A very big session (hundreds of megabytes, from long tool outputs and screenshots) opens on its last part, about 64 MB of it: a line at the top of the chat says how much came before, and `↑ load earlier` there loads as much again each time. A huge tool output in it shows its start and how much was left out; a screenshot, however big, shows as [any other](#images-and-diagrams-in-replies). Set `CLUED_HISTORY_MB` to load more or less at first. If clued can't open a session, it says why in one line; `CLUED_DEBUG=1` also prints where it failed.
 
 ## The screen
 
@@ -103,6 +103,7 @@ The limits:
 - For kitty and Sixel, a JPEG, GIF, WebP or SVG is turned into a PNG first by a tool already on your machine (`sips` on macOS, ImageMagick, `ffmpeg`, or `rsvg-convert` for SVG), and kept in `~/.clued/cache/images/`; without one it stays a link. iTerm2 draws an SVG only through such a tool too.
 - An image scrolled partly out of view is cropped to its rows still in view (a JPEG in iTerm2 shows a placeholder until all of it is). Images show in the chat and a request's view; an agent's view, a reply still being written and the panel show the link.
 - Selecting text across an image copies the words around it, not the image.
+- **Images in Claude's steps:** a screenshot (or any image) in a tool's result, such as a browser tool's or a Read of a PNG, shows under its step as a reply's image does: drawn where the terminal can, else `[image: screenshot]` with its type and size, which a click opens. A folded step shows the link on its line. Each is kept once in `~/.clued/cache/tool-images/`, and goes after 30 days unused (`CLUED_IMAGE_DAYS`); it comes back from the session file when the session is opened again.
 - You can delete `~/.clued/cache` at any time.
 
 ## Code changes in replies

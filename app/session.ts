@@ -4,7 +4,10 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { writeAtomic } from './atomic.ts'
-import { eachLine, eachLineBack, MAX_LINE, readText } from './jsonl.ts'
+import { eachLine, eachLineBack, MAX_LINE, readText, wholeLine } from './jsonl.ts'
+import type { LineInfo } from './jsonl.ts'
+import { toolImages } from './tool-images.ts'
+import type { StepImage } from './tool-images.ts'
 import { emptyBoard, keyOf, reactionText, stripTag, tagIds } from '../hooks/model.ts'
 import type { Board } from '../types/index.d.ts'
 import type { ToolUse } from './claude.ts'
@@ -28,6 +31,8 @@ export type Step = {
   at?: number
   /** The folder Claude Code was in when it ran a shell command (from the session file). */
   cwd?: string
+  /** The images in its result (a screenshot), each kept as a file (tool-images.ts). */
+  images?: StepImage[]
 }
 
 /** How much of Claude's work a chat shows: one folded line, the file edits as diffs, or every step with its output. */
@@ -363,6 +368,23 @@ export function readHistory(cwd: string, sessionId: string, starts: readonly num
   }
 }
 
+/**
+ * A tool result's images, kept as files (tool-images.ts). A line too long to keep whole has its long
+ * strings cut, the images' among them: that line is read again in full for them (once: then they are kept).
+ */
+function resultImages(b: any, path: string, info: LineInfo): StepImage[] | undefined {
+  if (!Array.isArray(b.content) || !b.content.some((c: any) => c?.type === 'image')) return undefined
+  const again = () => {
+    try {
+      const e = JSON.parse(wholeLine(path, info.at) ?? '')
+      return (e.message?.content ?? []).find((x: any) => x?.type === 'tool_result' && x.tool_use_id === b.tool_use_id)?.content
+    } catch {
+      return undefined
+    }
+  }
+  return toolImages(b.content, undefined, info.cut ? { key: `${path}\0${info.at}\0${info.cut}`, read: again } : undefined)
+}
+
 function readRange(path: string, starts: readonly number[], start: number, to: number): History {
   const turns: Turn[] = []
   let cur: Turn | undefined
@@ -482,6 +504,8 @@ function readRange(path: string, starts: readonly number[], start: number, to: n
           if (!hit) continue
           hit.step.result = typeof b.content === 'string' ? b.content : (b.content ?? []).filter((x: any) => x.type === 'text').map((x: any) => x.text).join('\n')
           hit.step.isError = !!b.is_error
+          const images = resultImages(b, path, info)
+          if (images) hit.step.images = images
           if (one && e.toolUseResult != null && typeof e.toolUseResult === 'object') hit.step.data = e.toolUseResult
         }
         return
@@ -557,7 +581,7 @@ export function lastCwd(cwd: string, sessionId: string): string | undefined {
 export type AgentFileEntry = (
   | { kind: 'step'; tool: { id: string; name: string; input: Record<string, unknown> } }
   | { kind: 'text'; text: string }
-  | { kind: 'result'; id: string; text: string; isError: boolean }
+  | { kind: 'result'; id: string; text: string; isError: boolean; images?: StepImage[] }
   /** A message to it after its first (a SendMessage arriving). */
   | { kind: 'prompt'; text: string }
   /** A task notification it was given: one of its background commands (or its own agents) ended. */
@@ -599,7 +623,7 @@ export function readAgentFile(cwd: string, sessionId: string, agentId: string, f
     let isForkStart = false
     const inherited = new Set<string>()
     // A piece at a time, long outputs cut (jsonl.ts): an agent's file can be as big as a session's.
-    const next = eachLine(path, line => {
+    const next = eachLine(path, (line, info) => {
       let e: any
       try {
         e = JSON.parse(line)
@@ -648,7 +672,8 @@ export function readAgentFile(cwd: string, sessionId: string, agentId: string, f
         else if (e.type === 'assistant' && b.type === 'text' && b.text) entries.push({ kind: 'text', text: String(b.text), at })
         else if (e.type === 'user' && b.type === 'tool_result' && !inherited.has(String(b.tool_use_id))) {
           const text = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n') : ''
-          entries.push({ kind: 'result', id: String(b.tool_use_id), text, isError: !!b.is_error, at })
+          const images = resultImages(b, path, info)
+          entries.push({ kind: 'result', id: String(b.tool_use_id), text, isError: !!b.is_error, ...(images ? { images } : {}), at })
         }
       }
     }, { from, wholeOnly: true })

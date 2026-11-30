@@ -296,6 +296,12 @@ async function scenario(m: Msg) {
     }
     return finish(m, 'Ran the tools.')
   }
+  if (t.includes('take a screenshot')) {
+    // A browser tool's screenshot, as Claude Code gives it: text and the image, base64, in the result.
+    tool('shot-1', 'mcp__browser__take_screenshot', { fullPage: false })
+    toolResult('shot-1', [{ type: 'text', text: 'Took a screenshot of the page' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: readFileSync(`${dir}/shot.png`).toString('base64') } }])
+    return finish(m, 'The page looks right.')
+  }
   if (t.includes('edit a file')) {
     tool('edit-1', 'Edit', { file_path: `${cwd}/notes.txt`, old_string: 'old line\nkeep me', new_string: 'new line\nkeep me' })
     toolResult('edit-1', 'ok')

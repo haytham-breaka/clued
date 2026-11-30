@@ -7,7 +7,7 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import { keyOf } from '../../hooks/model.ts'
 import { withApp, WAIT_MS } from './harness.ts'
@@ -182,7 +182,7 @@ describe('a huge session', () => {
     })
   })
 
-  test('a 33 MB output shows its start, and at its end how much was left out; a 20 MB screenshot leaves the session usable', () =>
+  test('a 33 MB output shows its start, and at its end how much was left out; a 20 MB screenshot is shown as a link and leaves the session usable', () =>
     withApp({ args: ['--resume', 'giant'], height: 50, ready: false, setup: ({ home, work }) => void writeHuge(home, work, 'giant', 3, 1000, true) }, async app => {
       await app.waitFor('answer 3')
       await app.send('/work all')
@@ -190,6 +190,11 @@ describe('a huge session', () => {
       let s = await app.waitFor(/… \d+ more lines, show all/)
       assert.match(s, /giant build log line/)
       assert.match(s, /◔ Read \/tmp\/shot\.png/)
+      // The screenshot's line was too long to keep: read again whole, the image is kept as a file, and
+      // its step says what it is and opens it.
+      s = await app.waitFor(/\[image: shot\.png\] PNG, 15\.0 MB/)
+      const kept = join(app.home, '.clued', 'cache', 'tool-images')
+      assert.deepEqual(readdirSync(kept).map(f => statSync(join(kept, f)).size), [15_000_000])
       await app.click('show all')
       // The chat stays at its bottom: the output's end, right above the screenshot's step.
       s = await app.waitFor('MB not loaded]')
