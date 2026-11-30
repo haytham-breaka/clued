@@ -194,6 +194,8 @@ node --no-warnings eval/visibility.ts --in eval/results/burst --out eval/results
 ```
 
 - **Arm A** replays the recorded stream through the app's own code (`app/claude.ts`, `app/inbox.ts`, `hooks/model.ts`, and `submit`/`onEvent`/`finishTurn` ported from `app/main.ts`). `panelLines()` and `chatLines()` then draw one 120 × 40 screen. **Arm B** draws the same stream as Claude Code's terminal.
+  - **Since 2026-11-30 the screen is laid out as `paint()` lays it out:** the 34-column panel (`PANEL_WIDE`) and its divider, the end of the chat 83 columns wide, then the box with its placeholder ("Claude is working…", "Answer Claude: …") and the status line. Before, the panel was 38 columns and the chat had no box under it.
+  - **A message is Claude's once Claude Code takes it in,** as the app knows from `--replay-user-messages`. The recordings have no echoes, so the replay takes one in as `run.ts`'s ask-again does: at once when Claude is idle, with Claude's next main-thread tool result while it works, and after a result the first one still waiting. Until then it shows in queue (`⏸ queued`), and a reply written before it is taken in stays with the earlier message.
 - **The deterministic half** (replay, screens, rules, scores) is in `visibility-core.ts`, and `tests/unit/visibility.test.ts` tests it. The model calls, the cache and the summary are in `visibility.ts`.
 - **Model calls** (`claude -p`, as the judge above makes them):
   - `--truth-judge`: one Sonnet call per run, for the ground truth;

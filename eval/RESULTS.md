@@ -204,6 +204,145 @@ PR #141.
 
 `--budget` was only a runaway stop; none tripped. Raw data: `~/clued-eval-data/2026-11-30/diagrams-bidi/`: each invocation's folder with `results.json`, `summary.md` and `raw/`; the merged `images-*-all/` and `final-*-all/`; `pictures-*/`; `hard-sonnet/`; and every arm's guide in `guides/`.
 
+## Can you see what was answered? Today's code (2026-11-30)
+
+**Question.** The README's table comes from 2026-11-25 ([the bigger run](#the-bigger-run-2026-11-25) and [Closing the gap](#closing-the-gap-2026-11-25-later)). Since then clued gained pictures, diffs and background work, the guide grew and was then cut (#107, #109, #115), the board's rules changed (#116), and the screen changed (#37, #108, #110-#113). Measured again the same way, on new sessions: is every row still true?
+
+**Short answer.**
+- **Answered or not, from one screen: the same lead.** 99.2% of messages read right with clued (1,815 of 1,830), 85% without (1,556 of 1,830). On 2026-11-25: 99.8% and 86%.
+- **Finding the answer, from one screen: still ahead, but less, and no longer beyond noise.** 87.5% against 81.2% (+2.3 pt per run, p = 0.086), down from 90.8% against 82.7%. At the end of the conversations it is +1.5 pt (p = 0.57); on 2026-11-25 it was +3.8 pt (p = 0.021). Most of clued's misses (120 of 148) are in `interleaved`. The panel's own link, one click away, finds it 99.8% of the time.
+- **What still waits on you: now a clear win.** +15 pt from one screen; leaving out Claude's offers ("I can change that if you like") it is still +5 pt (p < 0.001), where on 2026-11-25 the two tied (−0.2 pt).
+- **Where it's worse, measured again:**
+  - **Reading the whole chat, the answer is found as often as without clued:** 96.9% against 97.3% (p = 0.62). On 2026-11-25 clued was behind, 93.9% against 97.9%.
+  - **Finished messages shown as waiting on you: fewer, but still more than plain:** 31 of 1,273 against 16 of 1,278 (2.4% against 1.3%, p = 0.059). On 2026-11-25: 23 of 659 against 2 of 694.
+  - **New: in `burst`, the answer is found less often from one screen:** 95.6% against 98.7% (p = 0.054), and 91.9% against 98.8% at the end (p = 0.011). On 2026-11-25 the two tied.
+- **#116 changed none of these.** Replayed with the board rules from just before it, every clued screen of these 180 sessions is drawn the same, byte for byte.
+- **Cost: +16% a session** ($0.0841 against $0.0726), up from +9%. Plain Claude Code costs what it did; clued's guide is larger (+1,482 tokens at the first call, against +1,088) and it writes more (+318 output tokens a run, against +173).
+- **Answers: as good as plain, with one miss.** The judge found 459 of 460 of clued's answers correct and 460 of 460 of plain's. clued's one miss is the one misattributed answer of either arm: "List their names." taken as the failing tests (below).
+
+### Method
+
+The same as on 2026-11-25: the same scenarios, runner, readers, truth judge and scoring, on new sessions.
+
+- **Sessions.** `main` ba0f612, Claude Code 2.1.332, `--model sonnet` (`claude-sonnet-5-5`), the hard set, both arms, 10 repeats per scenario per arm (2026-11-25: 5), every run judged blind, `--seed 7`, at most 3 runs at once. 180 runs.
+  - `eval/frozen` was already today's code: its sources' hashes match `main`'s `hooks/model.ts`, `app/inbox.ts`, `app/guide.ts` and `app/main.ts`. The guide is 4,496 chars (2026-11-25: 3,423).
+  - The 8 scenarios and their fixture are unchanged since 2026-11-25. `burst` joined the hard set that day, after the bigger run. Every row below is given for the 8 and for all 9; the burst rows are `burst` alone.
+- **Screens and readers.** `eval/visibility.ts` on the new recordings: the truth judge (Sonnet) on every run, one Haiku glance per moment and arm, and one Haiku full read per run at the end. 2,380 message-moments per arm over the 9 scenarios, 1,830 over the 8 (2026-11-25: 995).
+- **The screen is today's.** `visibility-core.ts` had been ported from `app/main.ts` on 2026-11-25. Brought up to date (in this PR):
+  - **The layout of `paint()` at 120 × 40:** the 34-column panel (it was 38) and its 1-column divider, the end of the chat 83 columns wide, then the box with its placeholder ("Claude is working… you can still send messages", "Answer Claude: “…”") and the status line. The chat has 35 rows (it had 37).
+  - **The options the app passes:** `↩ answer` on a question (#112), `↩ reply` under every reply (#113), Claude's own row in the panel with its last step and time, and the hint rows of today's panel and chat.
+  - **When a message is Claude's.** The app runs Claude Code with `--replay-user-messages` and hands a message over when Claude Code echoes it. The recordings have no echoes, so the replay takes a message in when `run.ts`'s ask-again does: at once when Claude is idle, with Claude's next main-thread tool result while it works, and after a result the first one still waiting. Until then it shows `⏸ queued: Claude reads it at its next step`, and a reply written before it stays with the earlier message, as #42 does in the app.
+  - **Today's `finishTurn()`:** a message not taken in stays open; every tag in a reply sets reactions and links.
+  - **The reader's legend** describes today's screen: every reply in its box (#37 put them back), "✋ waiting for your answer" under a question, and the box.
+  - Over 260 earlier clued runs, no message is left on Claude at the end, so the take-in rule never strands one. The screens on `main` b9db1df, merged during the eval, are the same as on ba0f612: every prompt was found in the cache.
+- **Plain Claude Code's screen** is drawn as on 2026-11-25, unchanged.
+- **A bug found and fixed during the run.** The panel reads `Date.now()` for the time on Claude's row, so the first pass showed the hours since the recording on 190 frames where Claude was working. The panel now reads the moment's time; those 190 frames were read again, and only the second reading is scored.
+
+### Sessions: the 8 scenarios of 2026-11-25, and all 9
+
+| | 2026-11-25 clued | 2026-11-25 plain | clued (8) | plain (8) | clued (9) | plain (9) |
+|---|---|---|---|---|---|---|
+| runs | 40 | 40 | 80 | 80 | 90 | 90 |
+| cost per run | $0.0800 | $0.0732 | $0.0841 | $0.0726 | $0.0856 | $0.0731 |
+| … clued − plain (mean over scenarios) | +$0.0068 (+9%) | | **+$0.0115 (+16%)**, p < 0.001 | | +$0.0124 (+17%), p < 0.001 | |
+| context at the first call, clued − plain | +1,088 tokens | | +1,482 | | +1,480 | |
+| output tokens per run | 1,630 | 1,457 | 1,763 | 1,445 | 1,825 | 1,485 |
+| mid-turn messages answered in the final answer | 56/56 | 56/58 | 100/119 | 113/113 | 163/189 | 181/183 |
+| … or in a reply part written mid-turn | | | **119/119** | 113/113 | 189/189 | 181/183 |
+| judge: answered fully | 100% | 100% | 459/460 | 459/460 | 559/560 | 559/560 |
+| judge: correct | 100% | 100% | 459/460 | 460/460 | 559/560 | 560/560 |
+| judge: misattributed | 0 | 0 | 1 | 0 | 1 | 0 |
+| project checks passed | 100% | 99% | 289/290 | 287/290 | 359/360 | 357/360 |
+| asked again (runs × asks) | | | 12 | | 20 | |
+
+- **Mid-turn answers.** Today's guide asks Claude to write each answer as soon as it is ready, even mid-turn, so 19 of clued's 119 mid-turn answers are in a reply part and not repeated at the end. The app shows each as its own bubble. Plain Claude Code answered every one in its final answer, except 2 in `burst`.
+- **The miss.** In `interleaved` clued r6, Claude's reply just before had asked about the two failing tests. "List their names." (about the German customers) got the tests' names first, then "If you meant the German customers, they're Anna Weber and Lukas Brandt." The judge called it misattributed.
+- **Checks.** "Halve that." in `quotes` asked first instead of editing in 1 clued run and 3 plain runs.
+- **Cost per scenario, clued against plain:** `numbered` +14%, `continuation` +15%, `open-question` +13%, `late-correction` +17%, `midturn-edits` +9%, `quotes` +20%, `midturn-flood` +18%, `interleaved` +18%, `burst` +25%.
+
+### Can you see what was answered? (the 8 scenarios)
+
+1,830 message-moments per arm; 460 at the end. A − B is per run, the mean over scenarios, with the permutation p as before.
+
+| measure | 2026-11-25 clued glance | 2026-11-25 plain glance | A panel (no model) | A glance | B glance | A − B, glance | p |
+|---|---|---|---|---|---|---|---|
+| answered or not | 993/995 | 856/995 | 1,823/1,830 | **1,815/1,830** | **1,556/1,830** | +6.9 pt | <0.001 |
+| … at the end | 279/280 | 240/280 | 460/460 | 456/460 | 383/460 | +10.4 pt | <0.001 |
+| can't tell | | | 0 | 8 | 245 | | |
+| answer found | 90.8% | 82.7% | 99.8% | **87.5%** | **81.2%** | +2.3 pt | 0.086 |
+| … at the end | 89.1% | 83.8% | 100% | 82.0% | 79.6% | +1.5 pt | 0.57 |
+| still open (offers count as waiting) | 959/995 | 765/995 | 1,814/1,830 | 1,755/1,830 | 1,377/1,830 | +15.5 pt | <0.001 |
+| still open, offers left out | 96.7% | 86.3% | 99.2% | 96.0% | 83.9% | +5.2 pt | <0.001 |
+| not answered, but looked answered | 0/141 | 4/135 | 0/245 | 0/245 | 21/247 | −0.26 per run | <0.001 |
+| open, but looked done | 11/336 | 93/301 | 11/557 | 36/557 | 192/552 | −1.95 per run | <0.001 |
+| done, but looked open | 23/659 | 2/694 | 5/1,273 | **31/1,273** | **16/1,278** | +0.19 per run | 0.059 |
+| full read at the end: answered or not | 279/280 | 278/279 | | 459/460 | 458/460 | 0 | 1.0 |
+| full read at the end: answer found | 93.9% | 97.9% | | **96.9%** | **97.3%** | −0.5 pt | 0.62 |
+| full read at the end: still open | | | | 438/460 | 400/460 | +9.7 pt | <0.001 |
+
+**All 9 scenarios (2,380 message-moments per arm; 560 at the end):**
+
+| measure | A panel | A glance | B glance | A − B, glance | p |
+|---|---|---|---|---|---|
+| answered or not | 2,373/2,380 | 2,364/2,380 (99.3%) | 2,016/2,380 (84.7%) | +8.0 pt | <0.001 |
+| answer found | 99.7% | 88.8% | 83.9% | +1.7 pt | 0.17 |
+| … at the end | 99.8% | 83.8% | 83.0% | +0.5 pt | 0.84 |
+| still open, offers left out | 98.4% | 95.8% | 84.1% | +5.8 pt | <0.001 |
+| done, but looked open | 22/1,543 | 52/1,543 | 17/1,544 | +0.39 per run | 0.001 |
+| full read at the end: answer found | | 97.3% | 97.2% | −0.2 pt | 0.87 |
+
+**`burst` alone (10 runs per arm; 550 message-moments, 100 at the end; 2026-11-25: 5 runs, after #30 and #31):**
+
+| measure | 2026-11-25 clued | 2026-11-25 plain | A panel | A glance | B glance | A − B, glance | p |
+|---|---|---|---|---|---|---|---|
+| answered or not | 272/275 | 235/275 | 550/550 | **549/550** | **460/550** | +16.2 pt | <0.001 |
+| answer found | 98.4% | 98.2% | 98.8% | **95.6%** | **98.7%** | −3.3 pt | 0.054 |
+| … at the end | 95.2% | 97.7% | 98.8% | 91.9% | 98.8% | −7.1 pt | 0.011 |
+| done, but looked open | 12/135 | 0/124 | 17/270 | 21/270 | 1/266 | +2.0 per run | 0.004 |
+| full read at the end: answer found | 97.6% | 100% | | 98.8% | 96.4% | +2.4 pt | 0.47 |
+
+**Reading cost.** One clued screen holds 207 words on average over the 8 scenarios, and a plain one 143 (2026-11-25: 168 and 133). The whole chat at the end is 438 words in clued and 291 in plain.
+
+### What changed since 2026-11-25, and why
+
+- **Cost (+9% to +16%).** Plain Claude Code's cost per run is the same ($0.0732, $0.0726). clued's grew: the guide is 4,496 chars against 3,423, +394 tokens at the first call, and clued writes 318 more output tokens a run than plain, against 173. The extra output is the tag plus answers written as parts while Claude works. `burst` costs the most (+25%), with an ask again in 8 of 10 runs. The 2026-11-30 runs of the hard set put it at +18% (+$0.0133, [the shorter guide](#the-shorter-guide-107-and-109-against-the-old-one-2026-11-30)), on other sessions and other plain runs; this run's own plain arm gives +16% (8) and +17% (9).
+- **Finding the answer from one screen (90.8% to 87.5%).** The panel's link still finds it (99.8%), so the replies are there: what changed is how much of them one screen shows. Three changes since 2026-11-25 take room from it, and none was tested on its own here:
+  - every reply part is in its box again (#37 undid #25, the boxless short parts the 90.8% was measured with);
+  - the panel is 34 columns, not 38, so its `→` answer rows are cut shorter;
+  - the box and status line take 5 rows, so the chat shows 35, not 37.
+
+  The misses are in `interleaved` (12 messages; 79% found), where older answers have scrolled up, and in `burst`.
+- **Reading the whole chat (93.9% to 96.9%), now level with plain.** The 2026-11-25 caveat said its gap couldn't be told from noise: the misses were paraphrases ("Anna Weber and Lukas Brandt are from Germany" for "how many?"). On twice the runs there is no gap.
+- **Finished messages shown as waiting (3.5% of done pairs to 2.4%; plain 0.3% to 1.3%).** clued's are the glance reading ✋ or a question where the truth says done: `open-question` 9, `continuation` 8, `interleaved` 6, `late-correction` 5. The panel itself makes 5 such errors. In `burst` the panel makes 17 of 270, and plain's glance 1 of 266.
+- **What still waits on you, offers left out (−0.2 pt to +5.2 pt per run).** clued's glance reads it about as well as before (96.7%, now 96.0%) and plain's a little worse (86.3%, now 83.9%). On twice the runs the per-run difference is clear; on 2026-11-25 it wasn't.
+- **#116 (the board).** Replaying these sessions with `app/inbox.ts` from c9d6543 (#115, just before #116) draws every clued screen the same, so on these sessions its display rules changed nothing. What #116 changed here is when the app asks again, and the runner already used the new rules: 12 asks in the 80 runs of the 8 scenarios, 8 in the 10 of `burst`. Every message was then answered in a reply part. These runs can't say whether the old rules would have asked the same.
+
+### Limits
+
+- **The readers are a model, not people,** and the plain screen is the eval script's. It has no spinner and no box under the chat, where Claude Code shows "esc to interrupt" while it works; clued's screen now has its box ("Claude is working…"). The panel says the same, so the box adds little of its own.
+- **Messages go at once.** The runner writes each message as it is sent, which is clued with `/hold 0` and `/queue off`. clued's defaults hold a message for 3 s and keep it in the app until Claude's turn ends, so a new user would see fewer mid-task messages than these sessions have.
+- **Nothing counts as read.** The app marks a reply read once it has been on screen long enough; the replay keeps everything in Unread, as on 2026-11-25.
+- **The recordings have no text deltas,** so words still streaming never show.
+- **Short sessions (2-12 messages), Sonnet only, 10 runs per scenario.** A difference of a few pairs moves `burst` by a point.
+- **The take-in rule is the runner's,** not Claude Code's own echo: in 1 run of 510 on 2026-11-30 a message sent 2 ms before a tool call wasn't folded in.
+
+### Spend: $19.37 (of the $33 and $10 stops)
+
+| item | calls | $ |
+|---|---|---|
+| 180 sessions | 180 | 14.2829 |
+| blind judge, one per run | 180 | 1.8514 |
+| ground truth, Sonnet, one per run | 180 | 1.9902 |
+| one-screen glance, Haiku | 1,310 | 0.9264 |
+| full read, Haiku, at the end | 180 | 0.2122 |
+| glances in the subsets before the clock fix (wasted) | 190 | 0.1051 |
+
+1,310 glances include the 190 read again after the clock fix; the first readings of those frames (about $0.13) were wasted too. No stop tripped. The replay with the pre-#116 rules and the check on `main` b9db1df made no calls.
+
+**Files.**
+- Outside the repo, in the eval machine's `~/clued-eval-data/2026-11-30/visibility/`: `hard/` (the sessions' `results.json`, `summary.md` and streams), `vis-all/`, `vis-8/` and `vis-burst/` (the visibility results, summaries, prompts, answers and ledger), `vis-pre116/` (the replay with the board rules before #116) and the logs.
+- `eval/visibility-core.ts` draws today's screen; `tests/unit/visibility.test.ts` covers the take-in rule, the box and the panel's clock.
+
 ## Coverage of the remaining features (2026-11-30)
 
 **Question.** No eval covered eight of clued's features:

@@ -7,13 +7,16 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Claude } from '../app/claude.ts'
 import type { ClaudeEvent } from '../app/claude.ts'
-import { chatLines } from '../app/chat.ts'
-import { assignParts, hasMarks, inbox, preview, stripMarks } from '../app/inbox.ts'
+import { chatLines, stepLabel } from '../app/chat.ts'
+import { assignParts, hasMarks, inbox, partId, preview, stripMarks } from '../app/inbox.ts'
 import type { Inbox, MessageState } from '../app/inbox.ts'
-import { panelLines } from '../app/panel.ts'
+import { PANEL_WIDE, panelLines } from '../app/panel.ts'
 import { newTurn } from '../app/session.ts'
 import type { Kept, Turn } from '../app/session.ts'
-import type { Line } from '../app/text.ts'
+import { cells, clip, fitHint } from '../app/text.ts'
+import type { Hint, Line } from '../app/text.ts'
+import { QUIET_MS } from '../app/tasks.ts'
+import type { Pulse } from '../app/tasks.ts'
 import { emptyBoard, raiseTopic, settleTurn, stripTag, tagIds } from '../hooks/model.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -48,31 +51,66 @@ export function readRaw(dir: string, run: SavedRun): Ev[] {
 
 // ---- Arm A: the app's own logic, driven as app/main.ts drives it --------------------------
 
-/** What the app holds at a moment: its turns, what it keeps, whether Claude is working. */
-export type AppState = { turns: Turn[]; kept: Kept; isWorking: boolean }
+/**
+ * What the app holds at a moment: its turns, what it keeps, whether Claude is working, the reply parts
+ * counted read, and when Claude last did anything (the panel's "last step … ago").
+ */
+export type AppState = { turns: Turn[]; kept: Kept; isWorking: boolean; read: Set<string>; leadAt: number }
+
+export const newState = (): AppState => ({ turns: [], kept: { board: emptyBoard(), reactions: {}, links: {} }, isWorking: false, read: new Set(), leadAt: 0 })
+
+/**
+ * app/main.ts waiting(): sent, not taken in yet. The app runs Claude Code with --replay-user-messages, so
+ * it knows when Claude Code takes a message in; the recordings have no echoes, so the replay takes one in
+ * when eval/run.ts's ask-again does: at once when Claude is idle, at Claude's next main-thread tool result
+ * when it works, and after a result the first one waiting (it starts the next turn).
+ */
+const waiting = (t: Turn) => !!t.delivery && !t.reaction
+const openTurn = (S: AppState) => S.turns.findLast(t => !t.isDone && !waiting(t))
+
+/** app/main.ts handOver(): the earlier open turns stop here and the rest of the work goes on under `turn`. */
+function handOver(S: AppState, turn: Turn, now: number) {
+  for (const t of S.turns.filter(x => !x.isDone && x !== turn && !waiting(x))) {
+    turn.pending = [t.pending, turn.pending].filter(Boolean).join('\n\n')
+    t.pending = ''
+    turn.live = t.live + turn.live
+    t.live = ''
+    t.isDone = true
+    t.continued = true
+    t.durationMs = now - t.at
+  }
+}
+
+/** app/main.ts onEvent()'s 'received': Claude Code took the message in. */
+export function receive(S: AppState, turn: Turn, now: number) {
+  delete turn.delivery
+  delete turn.queued
+  if (!turn.isDone) {
+    handOver(S, turn, now)
+    S.isWorking = true
+  }
+}
+
+/** The messages Claude Code hasn't taken in, oldest first. */
+const unread = (S: AppState) => S.turns.filter(t => !t.isDone && waiting(t))
+
+/** The end of app/main.ts submit(): the turn goes out (Claude Code takes it in at once when Claude is idle). */
+function push(S: AppState, turn: Turn, now: number) {
+  const isBusy = S.turns.some(x => !x.isDone)
+  if (isBusy) turn.queued = true
+  turn.delivery = 'sent'
+  S.turns.push(turn)
+  S.isWorking = true
+  if (!isBusy || turn.reaction) receive(S, turn, now)
+}
 
 /** app/main.ts askForLost()'s message: submit() with a reaction turn that names the lost replies. */
 export function submitRetry(S: AppState, text: string, now: number, ids: string[]) {
   const turn = newTurn(text, now)
   turn.reaction = '↻'
   turn.retry = ids
-  queue(S, turn, now)
+  push(S, turn, now)
   return turn
-}
-
-/** As submit() does: a message sent while Claude works joins the running turn. */
-function queue(S: AppState, turn: Turn, now: number) {
-  for (const t of S.turns.filter(x => !x.isDone)) {
-    turn.pending = t.pending
-    turn.queued = true
-    t.pending = ''
-    t.live = ''
-    t.isDone = true
-    t.continued = true
-    t.durationMs = now - t.at
-  }
-  S.turns.push(turn)
-  S.isWorking = true
 }
 
 /** app/main.ts submit(), for a message without request or agent view; `quote` is what the user replied to. */
@@ -87,13 +125,36 @@ export function submit(S: AppState, text: string, now: number, quote?: { who: 'm
   turn.topicId = raised.topicId
   S.kept.board = raised.board
   if (quote?.key) S.kept.links[turn.key] = { key: quote.key, who: quote.who, text: preview(quote.text, 60) }
-  queue(S, turn, now)
+  push(S, turn, now)
   return turn
 }
 
-/** app/main.ts finishTurn() and autoLink(). */
+/** app/main.ts autoLink(): a message the tag says refers to an earlier one is linked to it. */
+function autoLink(S: AppState, json: string) {
+  let entries: { id?: unknown; about?: unknown; same_as?: unknown }[] = []
+  try {
+    entries = ((JSON.parse(json) as { topics?: unknown }).topics ?? []) as typeof entries
+  } catch {
+    return
+  }
+  if (!Array.isArray(entries)) return
+  for (const e of entries) {
+    const target = typeof e.about === 'string' ? e.about : typeof e.same_as === 'string' ? e.same_as : ''
+    if (typeof e.id !== 'string' || !target || target === e.id) continue
+    const at = S.turns.findLastIndex(t => t.topicId === e.id && !t.reaction)
+    if (at < 0) continue
+    const turn = S.turns[at]!
+    if (S.kept.links[turn.key]) continue
+    const topic = S.kept.board.topics.find(t => t.id === target)
+    const earlier = S.turns.slice(0, at).findLast(t => !t.reaction && !t.followUp && (t.topicId === target || topic?.messageKeys.includes(t.key)))
+    if (earlier) S.kept.links[turn.key] = { key: earlier.key, who: 'me', text: preview(earlier.text, 60), anchor: `me:${earlier.key}`, auto: true }
+  }
+}
+
+/** app/main.ts finishTurn(). */
 export function finishTurn(S: AppState, resultText: string, isError: boolean, durationMs: number, now: number) {
-  const open = S.turns.filter(t => !t.isDone)
+  // A message Claude Code hasn't taken in stays open: it runs next, as a turn of its own.
+  const open = S.turns.filter(t => !t.isDone && !waiting(t))
   const last = open.at(-1)
   // app/main.ts: a turn that ends on a part already shown has it as its answer.
   const tail = S.turns.findLast(x => x.tail != null)
@@ -118,39 +179,34 @@ export function finishTurn(S: AppState, resultText: string, isError: boolean, du
     if (isError) last.error = raw.slice(0, 200)
   }
   if (last) last.durationMs = durationMs || last.durationMs
-  S.isWorking = false
+  S.isWorking = S.turns.some(t => !t.isDone)
   if (!raw) return
   S.kept.board = settleTurn(S.kept.board, raw, now, { flat: true }).board
   assignParts(S.turns, S.kept.board)
-  const m = raw.match(/<(?:clued|threadline)>\s*(\{[\s\S]*\})\s*<\/(?:clued|threadline)>/)
-  try {
-    const react = m ? (JSON.parse(m[1]!) as { react?: unknown }).react : undefined
-    const mine = S.turns.findLast(x => !x.reaction && !x.followUp)
-    if (typeof react === 'string' && ['👀', '👍', '✅', '🎉'].includes(react) && mine && !S.kept.reactions[mine.key]?.some(r => r.by === 'claude'))
-      S.kept.reactions[mine.key] = [...(S.kept.reactions[mine.key] ?? []), { emoji: react, by: 'claude' }]
-  } catch {}
-  if (!m) return
-  let entries: { id?: unknown; about?: unknown; same_as?: unknown }[] = []
-  try {
-    entries = ((JSON.parse(m[1]!) as { topics?: unknown }).topics ?? []) as typeof entries
-  } catch {
-    return
+  // A new update on the same messages as the updates just before it: the earlier ones count as read.
+  const newest = S.turns.at(-1)
+  if (newest?.followUp && newest.parts?.length) {
+    const about = (t: Turn) => [...new Set((t.parts ?? []).flatMap(p => p.to))].sort().join(',')
+    for (let i = S.turns.length - 2; i >= 0; i--) {
+      const t = S.turns[i]!
+      if (t.followUp && !t.parts?.length && !t.steps.length) continue
+      if (!t.followUp || !t.parts?.length || about(t) !== about(newest)) break
+      t.parts.forEach((_, k) => S.read.add(partId(t, k)))
+    }
   }
-  if (!Array.isArray(entries)) return
-  for (const e of entries) {
-    const target = typeof e.about === 'string' ? e.about : typeof e.same_as === 'string' ? e.same_as : ''
-    if (typeof e.id !== 'string' || !target || target === e.id) continue
-    const at = S.turns.findLastIndex(t => t.topicId === e.id && !t.reaction)
-    if (at < 0) continue
-    const turn = S.turns[at]!
-    if (S.kept.links[turn.key]) continue
-    const topic = S.kept.board.topics.find(t => t.id === target)
-    const earlier = S.turns.slice(0, at).findLast(t => !t.reaction && !t.followUp && (t.topicId === target || topic?.messageKeys.includes(t.key)))
-    if (earlier) S.kept.links[turn.key] = { key: earlier.key, who: 'me', text: preview(earlier.text, 60), anchor: `me:${earlier.key}`, auto: true }
+  // Claude's reaction and links, from its tags (a text with several parts has one each).
+  for (const m of raw.matchAll(/<(?:clued|threadline)>\s*(\{[\s\S]*?\})\s*<\/(?:clued|threadline)>/g)) {
+    try {
+      const react = (JSON.parse(m[1]!) as { react?: unknown }).react
+      const mine = S.turns.findLast(x => !x.reaction && !x.followUp)
+      if (typeof react === 'string' && ['👀', '👍', '✅', '🎉'].includes(react) && mine && !S.kept.reactions[mine.key]?.some(r => r.by === 'claude'))
+        S.kept.reactions[mine.key] = [...(S.kept.reactions[mine.key] ?? []), { emoji: react, by: 'claude' }]
+    } catch {}
+    autoLink(S, m[1]!)
   }
 }
 
-/** app/main.ts onEvent(), for what these sessions hold (no agents ran in them). */
+/** app/main.ts onEvent(), for what these sessions hold (no agents, background commands or text deltas in them). */
 const TAG = /<(?:clued|threadline)>[\s\S]*?<\/(?:clued|threadline)>/
 /** app/main.ts earlyPart(): a reply written early, shown now (`tail`: nothing after it yet). */
 function earlyPart(S: AppState, t: Turn, now: number, tail: boolean) {
@@ -169,7 +225,8 @@ const keepTail = (S: AppState) => {
 }
 
 export function onEvent(S: AppState, ev: ClaudeEvent, now: number) {
-  let t = S.turns.findLast(x => !x.isDone)
+  if (ev.kind !== 'usage' && ev.kind !== 'output-tokens') S.leadAt = now
+  let t = openTurn(S)
   if (!t && (ev.kind === 'text' || ev.kind === 'tool')) {
     // Claude writing with no message open: a follow-up turn on the latest message.
     t = newTurn('', now)
@@ -183,7 +240,7 @@ export function onEvent(S: AppState, ev: ClaudeEvent, now: number) {
       if (t) {
         keepTail(S)
         t.pending = t.pending ? `${t.pending}\n\n${ev.text}` : ev.text
-        t.live = ''
+        for (const x of S.turns) if (!x.isDone) x.live = ''
         if (hasMarks(t.pending) && TAG.test(t.pending)) earlyPart(S, t, now, true)
       }
       return
@@ -191,7 +248,7 @@ export function onEvent(S: AppState, ev: ClaudeEvent, now: number) {
       if (!t) return
       keepTail(S)
       if (hasMarks(t.pending)) earlyPart(S, t, now, false)
-      t.steps.push({ tool: ev.tool, ...(t.pending ? { said: stripMarks(stripTag(t.pending)) } : {}) })
+      t.steps.push({ tool: ev.tool, at: now, ...(t.pending ? { said: stripMarks(stripTag(t.pending)) } : {}) })
       t.pending = ''
       t.live = ''
       return
@@ -217,25 +274,74 @@ export function parser(emit: (ev: ClaudeEvent) => void): (e: any) => void {
 export const lineText = (l: Line) => l.map(s => s.text).join('').replace(/\s+$/, '')
 export const noop = () => {}
 
-/** One screen of clued, as text: the panel on the left, the end of the chat on the right. */
-export const SCREEN = { cols: 120, rows: 40, panel: 38 }
+/**
+ * One screen of clued at 120 × 40, laid out as app/main.ts paint() does: the panel (PANEL_WIDE columns
+ * at 120 columns and wider) and its divider on the left; on the right the end of the chat, the input
+ * box and the status line.
+ */
+export const SCREEN = { cols: 120, rows: 40, panel: PANEL_WIDE }
+/** app/main.ts: the chat's columns (cw − 2), and the box's (cw − 1), cw being the columns right of the divider. */
+const RIGHT = SCREEN.cols - SCREEN.panel - 1
+const CHAT_W = RIGHT - 2
+const BOX_W = RIGHT - 1
 
-export function screenA(S: AppState, box: Inbox, now: number): { panel: string[]; chat: string[] } {
+/** app/main.ts leadPulse(): the tool Claude waits on, else the time since it last did anything. */
+function leadPulse(S: AppState, now: number): Pulse {
+  const t = openTurn(S)
+  const since = Math.max(S.leadAt, t?.at ?? 0)
+  const s = t?.steps.at(-1)
+  if (s && s.result == null) return { kind: 'tool', tool: s.tool.name, since: s.at ?? since }
+  return { kind: now - since >= QUIET_MS ? 'quiet' : 'step', since }
+}
+
+/** app/main.ts bottomLines(), with the box empty: its border and the placeholder it shows. */
+export function boxLines(S: AppState, box: Inbox): string[] {
+  const inner = BOX_W - 4
+  const h = (lead: string, more: string, ...tips: [string, number][]): Hint => ({ lead: [{ text: lead, keep: 9 }, ...(more ? [{ text: more, keep: 2 }] : [])], tips: tips.map(([text, keep]) => ({ text, keep })) })
+  const asked = S.kept.board.topics.filter(t => t.status === 'me')
+  const open = asked.length === 1 && box.waiting.length === 1 ? preview(box.waiting[0]!.question, 200) : ''
+  const placeholder = fitHint(
+    S.isWorking ? { ...h('Claude is working…', ' you can still send messages', ['Esc interrupts', 8], ['Ctrl+G to play', 7]), gap: ' ' }
+    : open ? { lead: [{ text: `Answer Claude: “${clip(open, 40)}”`, keep: 9 }, { text: ', or write something new', keep: 4 }], tips: [{ text: '/ commands', keep: 2 }] }
+    : h('Message Claude', '', ['/ commands', 5], ['Alt+Enter new line', 3], ['Esc cancels a reply', 4]),
+    inner,
+  )
+  return [`╭${'─'.repeat(BOX_W - 2)}╮`, `│ ${placeholder}${' '.repeat(Math.max(0, inner - cells(placeholder)))} │`, `╰${'─'.repeat(BOX_W - 2)}╯`]
+}
+
+/** app/main.ts paint()'s status rows when no status command is set: the model, the session. */
+export const STATUS = [' Sonnet  new session', '']
+
+export function screenA(S: AppState, box: Inbox, now: number): { panel: string[]; panelAll: string[]; chat: string[]; bottom: string[] } {
+  // The panel reads the clock itself (its times: "last step 4s ago", "14:05"): it reads the moment's.
+  const clock = Date.now
+  Date.now = () => now
+  try {
+    return drawA(S, box, now)
+  } finally {
+    Date.now = clock
+  }
+}
+
+function drawA(S: AppState, box: Inbox, now: number): { panel: string[]; panelAll: string[]; chat: string[]; bottom: string[] } {
   const messages = box.messages
+  const topicTitle = (id: string) => S.kept.board.topics.find(t => t.id === id)?.title
   const panel = panelLines({
     isResultsOnly: false, isWorking: S.isWorking, spin: '⠋', isFolded: false, hscroll: 0, results: noop, fold: noop, side: noop, box,
-    openPart: noop, dismiss: noop, openMessage: noop, openWork: noop, picked: '', query: null, search: noop, isLegend: false,
+    saved: [], openSaved: noop, unsave: noop, image: () => () => undefined,
+    openPart: noop, answer: noop, dismiss: noop, openMessage: noop, openWork: noop, picked: '', query: null, search: noop, isLegend: false,
     legend: noop, next: noop, readParts: noop, unreadParts: noop, readList: [], isReadTab: false, readTab: noop, work: 'folded',
     setWork: noop, agents: [],
-    main: S.isWorking ? { for: S.turns.filter(x => !x.isDone && !x.reaction).flatMap(x => x.followUp ?? [x.key]), last: 'working' } : undefined,
-    turnOf: key => S.turns.findLast(x => x.key === key), openAgent: noop, agentView: '', jumpTo: noop, openRequest: noop,
-    requestView: '', scroll: {}, height: SCREEN.rows, jobs: [], openJob: noop, jobView: '',
+    main: S.isWorking ? { for: S.turns.filter(x => !x.isDone && !x.reaction && !waiting(x)).flatMap(x => x.followUp ?? [x.key]), last: (() => { const s = openTurn(S)?.steps.at(-1); return s ? stepLabel(s, '/tmp/project').text : 'thinking' })(), pulse: leadPulse(S, now) } : undefined,
+    turnOf: key => S.turns.findLast(x => x.key === key), openAgent: noop, agentView: '', continueAgent: noop, jumpTo: noop, openRequest: noop,
+    requestView: '', jobs: [], openJob: noop, jobView: '', shells: [], openShell: noop, rerunShell: noop,
+    scroll: {}, height: SCREEN.rows, topicTitle, startRequest: noop,
   }, SCREEN.panel)
   const lost = new Set(messages.filter(m => m.state === 'lost').map(m => m.turn))
   const replyBy = new Map(messages.filter(m => m.replyId).map(m => [m.turn, m.replyId!]))
   const chat = chatLines({
-    turns: S.turns, kept: S.kept, isResultsOnly: false, picked: '', cwd: '/tmp/project', now, spin: '⠋', toggle: noop, reply: noop,
-    replying: new Set(), react: noop, jump: noop, copy: noop, hover: '', unread: new Set(box.unread.map(p => p.id)),
+    turns: S.turns, kept: S.kept, isResultsOnly: false, isCommand: () => false, picked: '', cwd: '/tmp/project', now, spin: '⠋', toggle: noop, reply: noop,
+    answer: noop, replying: new Set(), react: noop, jump: noop, save: noop, copy: noop, image: () => () => undefined, hover: '', unread: new Set(box.unread.map(p => p.id)),
     waiting: new Set(box.waiting.map(p => p.id)),
     messageOf: (id, answering) => {
       const before = S.turns.slice(0, S.turns.indexOf(answering) + 1)
@@ -245,9 +351,13 @@ export function screenA(S: AppState, box: Inbox, now: number): { panel: string[]
       return before.findLast(t => keys.has(t.key)) ?? S.turns.find(t => keys.has(t.key))
     },
     replyOf: t => replyBy.get(t), isLost: t => lost.has(t), chainOf: () => 0, openChain: noop, askAgain: noop, work: 'folded',
-    poke: noop, isWorking: S.isWorking, agentName: () => undefined, openAgent: noop, setRead: noop, dismiss: noop,
-  }, SCREEN.cols - SCREEN.panel - 3).lines
-  return { panel: panel.lines.map(lineText), chat: chat.map(lineText) }
+    poke: noop, isWorking: S.isWorking, agentName: () => undefined, openAgent: noop, continueAgent: noop, openMessage: noop, setRead: noop, dismiss: noop,
+    // The app passes unsend once Claude Code echoes messages, as it does with --replay-user-messages.
+    unsend: noop, heldBelow: false, firedBy: () => undefined,
+  }, CHAT_W).lines
+  // The panel's rows that fit (its head pinned, the rest scrolled to the top).
+  const all = panel.lines.map(lineText)
+  return { panel: all.slice(0, SCREEN.rows), panelAll: all, chat: chat.map(lineText), bottom: [...boxLines(S, box), ...STATUS] }
 }
 
 /** What the panel says about one message at a moment. */
@@ -266,16 +376,26 @@ export function moments(run: SavedRun): { t: number; label: string; sentIds: str
 export const plainText = (s: string) => stripMarks(stripTag(s)).replace(/\s*\((T\d+(\.\d+)?(,\s*)?)+\)/g, '').replace(/\bT\d+(\.\d+)?\b:?\s*/g, '')
 
 export function replayA(run: SavedRun, events: Ev[]): Frame[] {
-  const S: AppState = { turns: [], kept: { board: emptyBoard(), reactions: {}, links: {} }, isWorking: false }
+  const S = newState()
   // Clock times as the app had them: the run's start plus each event's offset (the panel shows "2m ago").
   const base = Date.parse(run.startedAt)
   let now = base
-  const feed = parser(ev => onEvent(S, ev, now))
+  const parse = parser(ev => onEvent(S, ev, now))
+  // Claude Code takes in what was sent while Claude worked with its next main-thread tool result (as
+  // eval/run.ts reads it); after a result, the first message waiting starts the next turn.
+  const feed = (e: any) => {
+    if (e.type === 'user' && !e.parent_tool_use_id) for (const t of unread(S)) receive(S, t, now)
+    parse(e)
+    if (e.type === 'result') {
+      const next = unread(S)[0]
+      if (next) receive(S, next, now)
+    }
+  }
   const frames: Frame[] = []
   const snap = (m: { t: number; label: string; sentIds: string[] }) => {
     const at = Number.isFinite(m.t) ? base + m.t : now
     const reacted = new Set(Object.entries(S.kept.reactions).filter(([, l]) => l.some(r => r.by === 'claude')).map(([k]) => k))
-    const box = inbox(S.turns, S.kept.board, new Set(), { isWorking: S.isWorking, busy: new Set(), now: at, reacted })
+    const box = inbox(S.turns, S.kept.board, S.read, { isWorking: S.isWorking, busy: new Set(), now: at, reacted })
     const parts = S.turns.flatMap(t => (t.parts ?? []).map((p, i) => ({ id: p.id ?? `${t.key}:${i}`, text: p.text })))
     const panel: PanelView[] = []
     for (const s of run.sent.filter(x => m.sentIds.includes(x.id))) {
@@ -284,12 +404,14 @@ export function replayA(run: SavedRun, events: Ev[]): Frame[] {
       const replyText = ref.replyId ? parts.find(p => p.id === ref.replyId)?.text : undefined
       panel.push({ id: s.id, state: ref.state, stale: !!ref.stale, ...(replyText ? { replyText } : {}), reacted: reacted.has(ref.turn.key) })
     }
-    const { panel: p, chat } = screenA(S, box, at)
-    const chatRows = SCREEN.rows - 3 // the input box and status line take the rest
+    const { panel: p, panelAll, chat, bottom } = screenA(S, box, at)
+    // Right of the divider, bottom up: the status line and the box, the end of the chat above them.
+    const chatRows = SCREEN.rows - bottom.length
     const tail = chat.slice(-chatRows)
-    const rows = Array.from({ length: Math.max(p.length, tail.length) }, (_, i) => `${(p[i] ?? '').padEnd(SCREEN.panel)} │ ${tail[i] ?? ''}`)
+    const right = [...Array<string>(chatRows - tail.length).fill(''), ...tail, ...bottom]
+    const rows = Array.from({ length: SCREEN.rows }, (_, i) => `${(p[i] ?? '').padEnd(SCREEN.panel)}│ ${right[i] ?? ''}`.trimEnd())
     const screen = rows.join('\n')
-    const full = `${p.join('\n')}\n\n${chat.join('\n')}`
+    const full = `${panelAll.join('\n')}\n\n${chat.join('\n')}`
     frames.push({ ...m, t: at - base, panel, screen, screenChars: screen.length, fullChars: full.length, ...(m.label === 'end' ? { full } : {}) })
   }
   const sends = [...run.sent]

@@ -23,7 +23,7 @@ function runOf(arm: 'A' | 'B'): SavedRun {
     scenario: 'tiny', set: 'hard', arm, rep: 1, startedAt: '2026-11-25T10:00:00.000Z',
     sent: [
       { id: 'm1', t: 0, text: scenario.messages[0]!.text, shown: scenario.messages[0]!.text, topicId: 'T1', midTurn: false },
-      { id: 'm2', t: 1200, text: scenario.messages[1]!.text, shown: scenario.messages[1]!.text, topicId: 'T2', midTurn: true },
+      { id: 'm2', t: 1050, text: scenario.messages[1]!.text, shown: scenario.messages[1]!.text, topicId: 'T2', midTurn: true },
       { id: 'm3', t: 5000, text: scenario.messages[2]!.text, shown: scenario.messages[2]!.text, topicId: 'T3', midTurn: false },
     ],
     texts: [], results: [], score: { messages: [] },
@@ -78,7 +78,10 @@ describe('arm A: the app asks again for a reply that never arrived', () => {
   // The first answer's tag settles both messages but writes only m1's part; the app asks for m2's.
   const LOSE = '<<reply T1>>\nThe port is 8137.\n<clued>{"topics":[{"id":"T1","status":"done"},{"id":"T2","status":"done"}]}</clued>'
   const AGAIN = '<<reply T2>>\nworkers is now 6.\n<clued>{"topics":[{"id":"T2","status":"done"}]}</clued>'
+  // m2 goes out while Claude works; Claude Code takes it in with the tool result at 2100.
   const evs: Ev[] = [
+    { t: 2000, e: { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'true' } }] } } },
+    { t: 2100, e: { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: '' }] } } },
     { t: 3000, e: { type: 'assistant', message: { content: [{ type: 'text', text: LOSE }] } } },
     result(3010, LOSE),
     { t: 4000, e: { type: 'assistant', message: { content: [{ type: 'text', text: AGAIN }] } } },
@@ -91,7 +94,7 @@ describe('arm A: the app asks again for a reply that never arrived', () => {
     assert.match(frames.at(-1)!.panel![1]!.replyText!, /workers is now 6/)
     assert.match(frames.at(-1)!.screen, /↻ asked Claude again for a reply that never arrived/)
     // Without the ask, m2 stays lost.
-    assert.equal(replayA({ ...run, retries: [] }, evs.slice(0, 2)).at(-1)!.panel![1]!.state, 'lost')
+    assert.equal(replayA({ ...run, retries: [] }, evs.slice(0, 4)).at(-1)!.panel![1]!.state, 'lost')
   })
 })
 
@@ -119,12 +122,51 @@ describe('arm A: a reply part shows as soon as Claude finishes writing it', () =
   })
 })
 
+describe('arm A: a message sent after Claude\'s last step waits for its own turn', () => {
+  // As the app runs Claude Code (--replay-user-messages): a message is Claude's once Claude Code takes it
+  // in, at Claude's next tool result; one sent after the last of them runs as a turn of its own.
+  const ONE = '<<reply T1>>\nThe port is 8137.\n<clued>{"topics":[{"id":"T1","status":"done"}]}</clued>'
+  const TWO = '<<reply T2>>\nworkers is now 6.\n<clued>{"topics":[{"id":"T2","status":"done"}]}</clued>'
+  const THREE = '<<reply T3>>\nThe port is now 9000.\n<clued>{"topics":[{"id":"T3","status":"done"}]}</clued>'
+  const evs: Ev[] = [
+    { t: 1000, e: { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'cat server.toml' } }] } } },
+    { t: 1100, e: { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'port = 8137' }] } } },
+    { t: 3000, e: { type: 'assistant', message: { content: [{ type: 'text', text: ONE }] } } },
+    result(3010, ONE),
+    { t: 4000, e: { type: 'assistant', message: { content: [{ type: 'text', text: TWO }] } } },
+    result(4010, TWO),
+    { t: 6000, e: { type: 'assistant', message: { content: [{ type: 'text', text: THREE }] } } },
+    result(6010, THREE),
+  ]
+  const base = runOf('A')
+  const run = { ...base, sent: [base.sent[0]!, { ...base.sent[1]!, t: 1200 }, { ...base.sent[2]!, t: 2000, midTurn: true }] }
+  const frames = replayA(run, evs)
+  test('in queue until then, and Claude is working', () => {
+    const before = frames.find(f => f.label === 'before m3')!
+    assert.deepEqual(before.panel!.map(p => [p.id, p.state]), [['m1', 'claude'], ['m2', 'claude']])
+    assert.match(before.screen, /⏸ queued: Claude reads it at its next step/)
+    assert.match(before.screen, /│ Claude is working… you can still send messages/)
+    // The panel's times are the moment's, not the clock's when the eval runs.
+    assert.match(before.screen, /✻ Claude \(lead\)[^\n]* 1s│/)
+    assert.equal(replayA(run, evs).find(f => f.label === 'before m3')!.screen, before.screen)
+  })
+  test('each answer goes to its own message, and the box is free again', () => {
+    const end = frames.at(-1)!
+    assert.deepEqual(end.panel!.map(p => [p.id, p.state]), [['m1', 'done'], ['m2', 'done'], ['m3', 'done']])
+    assert.deepEqual(end.panel!.map(p => p.replyText?.match(/8137|workers|9000/)?.[0]), ['8137', 'workers', '9000'])
+    assert.match(end.screen, /│ Message Claude/)
+    assert.equal(end.screen.split('\n').length, 40)
+  })
+})
+
 describe('arm B: the same stream as Claude Code shows it', () => {
   const frames = framesB(runOf('B'), events)
   test('prompts, tool lines with their result, and text; nothing from after the moment', () => {
     assert.match(frames[0]!.screen, /^> What port/m)
     assert.match(frames[0]!.screen, /⏺ Bash\(cat server\.toml\)/)
-    assert.match(frames[0]!.screen, /⎿ {2}port = 8137 … \+1 lines/)
+    // The tool's result comes after m2 went out.
+    assert.doesNotMatch(frames[0]!.screen, /⎿/)
+    assert.match(frames[1]!.screen, /⎿ {2}port = 8137 … \+1 lines/)
     assert.doesNotMatch(frames[0]!.screen, /8137\./)
     assert.match(frames.at(-1)!.screen, /^ {2}The port is 8137\./m)
     assert.ok(frames.at(-1)!.full)

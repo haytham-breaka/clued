@@ -77,22 +77,23 @@ The chat comes from Claude Code's own session file, so `-c` and `--resume` work 
 
 ## Does it help?
 
-clued and plain Claude Code were given the same 13 scripted conversations: messages sent mid-task, corrections, numbered questions, and references like "the second thing I asked". Sonnet, 5 runs each, 130 runs in all, with a blind judge ([the bigger run](eval/RESULTS.md#the-bigger-run-2026-11-25)). The recordings were then replayed through clued's screen and plain Claude Code's, and a small model (Haiku), told not to scroll, read one screen at a time ([Closing the gap](eval/RESULTS.md#closing-the-gap-2026-11-25-later); the numbers are after its fixes).
+clued and plain Claude Code were given the same scripted conversations: messages sent mid-task, corrections, numbered questions, and references like "the second thing I asked". Sonnet, 8 scenarios, 10 runs each per arm, 160 runs in all, with a blind judge. The recordings were then replayed through clued's screen and plain Claude Code's, and a small model (Haiku), told not to scroll, read one screen at a time ([today's code, 2026-11-30](eval/RESULTS.md#can-you-see-what-was-answered-todays-code-2026-11-30)).
 
 | | clued | plain Claude Code |
 |---|---|---|
-| From one screen: whether each message was answered | 99.8% (993 of 995) | 86% (856 of 995) |
-| From one screen: the answer found | 91% | 83% |
-| A burst of 8 messages before the first reply (5 runs): answered or not / answer found | 99% / 98% | 86% / 98% |
-| Messages sent mid-task that were answered (the 8 hard scenarios) | 56 of 56 | 56 of 58 |
-| Judge: answers correct / answers given to the wrong message | 100% / none | 100% / none |
-| Cost per session (the 8 hard scenarios, 40 runs each) | $0.080 | $0.073 |
+| From one screen: whether each message was answered | 99.2% (1,815 of 1,830) | 85% (1,556 of 1,830) |
+| From one screen: the answer found | 87.5% | 81% |
+| A burst of 8 messages before the first reply (10 runs): answered or not / answer found | 99.8% / 96% | 84% / 99% |
+| Messages sent mid-task that were answered | 119 of 119 (19 in a reply written mid-task) | 113 of 113 |
+| Judge: answers correct / answers given to the wrong message | 99.8% / 1 of 460 | 100% / none |
+| Cost per session | $0.084 | $0.073 |
 
-- **What clued adds:** you can see, for each message, whether it was answered and where. The one-screen "answer found" lead is significant at the end of the conversations (p = 0.02), not over every moment (p = 0.17).
-- **What it doesn't add:** Claude's answers aren't better. The judge found every answer correct in both, and the project checks passed 100% of the time with clued and 99% without.
-- **Where it's worse:** reading the whole chat, the answer was found less often with clued (94% against 98%), and clued showed more finished messages as waiting on you (23 of 659 against 2 of 694).
-- **What it costs:** 9–10% more per session, for about 1,100 tokens of guide and note on the first call and a short tag on each reply. Asking again for a missing reply is an extra turn: in the burst runs, $0.090 a session against $0.071.
-- **Limits:** the readers are a model, not people; plain Claude Code's screen was drawn by the eval script; the sessions are short (up to 12 messages), on Sonnet only; and the panel's fixes were tuned on the same runs they were scored on.
+- **What clued adds:** you can see, for each message, whether it was answered, and what still waits on you: from one screen that is +5 points over plain even leaving Claude's offers ("I can change that if you like") out. The panel links 99.8% of answered messages to their answer, one click away. The one-screen "answer found" lead is small and not beyond noise (+2 points, p = 0.09).
+- **What it doesn't add:** Claude's answers aren't better. The judge found 459 of 460 answers correct with clued and all 460 without; the project checks passed 289 of 290 times with clued and 287 of 290 without.
+- **Where it's worse:** clued still shows more finished messages as waiting on you (31 of 1,273 against 16 of 1,278). In a burst, the answer is found less often from one screen (96% against 99%, 92% against 99% at the end). Reading the whole chat, both find the answer 97% of the time.
+- **What it costs:** 16% more per session, for about 1,500 tokens of guide and note on the first call, a short tag on each reply, and answers written as soon as they are ready. Asking again for a missing reply is an extra turn: in the burst runs, $0.097 a session against $0.078.
+- **Using it:** in the usability eval, an AI user that knew only the top of this README did 169 of 170 tasks on clued's screen ([usability after fixes](eval/RESULTS.md#usability-after-fixes-2026-11-30)).
+- **Limits:** the readers are a model, not people; plain Claude Code's screen was drawn by the eval script; the sessions are short (up to 12 messages), on Sonnet only, and send each message at once, as `/hold 0` and `/queue off` do.
 
 The method, every table and the earlier results are in [eval/RESULTS.md](eval/RESULTS.md), and the runner is in [eval/](eval/). In the eval files, clued appears under its earlier name, threadline.
 
