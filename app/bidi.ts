@@ -26,15 +26,36 @@ import type { Line, Span } from './text.ts'
 export type BidiMode = 'app' | 'terminal' | 'off'
 export type Dir = 'ltr' | 'rtl'
 
+/** iTerm2's version (`3.7.9`), from TERM_PROGRAM_VERSION, or LC_TERMINAL_VERSION through tmux; '' when not iTerm2. */
+function iTermVersion(env: Record<string, string | undefined>): string | undefined {
+  if (env.TERM_PROGRAM === 'iTerm.app') return env.TERM_PROGRAM_VERSION ?? env.LC_TERMINAL_VERSION ?? ''
+  if (env.LC_TERMINAL === 'iTerm2') return env.LC_TERMINAL_VERSION ?? ''
+  return undefined
+}
+
+/** Whether a dotted version is at least `min` (`3.7.10` ≥ `3.7.5`); an unknown one is not. */
+export function atLeast(version: string, min: string): boolean {
+  const a = version.match(/^\d+(?:\.\d+)*/)?.[0].split('.').map(Number)
+  if (!a) return false
+  const b = min.split('.').map(Number)
+  for (let i = 0; i < b.length; i++) if ((a[i] ?? 0) !== b[i]) return (a[i] ?? 0) > b[i]!
+  return true
+}
+
 /**
- * How right-to-left text is drawn. CLUED_BIDI=app|terminal|off wins; else `terminal` where the
- * terminal is known to reorder on its own (iTerm2 among them: it reorders and joins Arabic, and
- * reordered again a line clued had already put in order), and `app` everywhere else.
+ * How right-to-left text is drawn. CLUED_BIDI=app|terminal|off wins. Else `terminal` where the
+ * terminal reorders on its own and can't be told not to: macOS Terminal, Konsole, mlterm, and
+ * iTerm2 before 3.7.5, which reorders each whole screen row (#141 keeps the columns apart there).
+ * iTerm2 3.7.5 and later take the BiDi mode escape (CSI 8 l), so clued orders and joins the text
+ * itself, as everywhere else (`app`): the columns, the order of mixed Arabic and English, لا and
+ * selecting with the mouse then all come out right.
  */
 export function detectMode(env: Record<string, string | undefined> = process.env): BidiMode {
   const set = env.CLUED_BIDI?.trim().toLowerCase()
   if (set === 'app' || set === 'terminal' || set === 'off') return set
-  if (env.TERM_PROGRAM === 'Apple_Terminal' || env.TERM_PROGRAM === 'iTerm.app' || env.LC_TERMINAL === 'iTerm2' || env.KONSOLE_VERSION || env.MLTERM) return 'terminal'
+  const iterm = iTermVersion(env)
+  if (iterm != null) return atLeast(iterm, '3.7.5') ? 'app' : 'terminal'
+  if (env.TERM_PROGRAM === 'Apple_Terminal' || env.KONSOLE_VERSION || env.MLTERM) return 'terminal'
   return 'app'
 }
 

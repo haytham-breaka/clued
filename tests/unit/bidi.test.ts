@@ -26,9 +26,18 @@ describe('the mode', () => {
     assert.equal(detectMode({ TERM_PROGRAM: 'Apple_Terminal' }), 'terminal')
     assert.equal(detectMode({ KONSOLE_VERSION: '240802' }), 'terminal')
     assert.equal(detectMode({ MLTERM: '3.9.3' }), 'terminal')
+    // iTerm2: before 3.7.5 it reorders whole rows and can't be told not to; from 3.7.5 it takes CSI 8 l.
+    assert.equal(detectMode({ TERM_PROGRAM: 'iTerm.app', TERM_PROGRAM_VERSION: '3.7.0' }), 'terminal')
+    assert.equal(detectMode({ TERM_PROGRAM: 'iTerm.app', TERM_PROGRAM_VERSION: '3.6.6' }), 'terminal')
     assert.equal(detectMode({ TERM_PROGRAM: 'iTerm.app' }), 'terminal')
+    assert.equal(detectMode({ TERM_PROGRAM: 'iTerm.app', TERM_PROGRAM_VERSION: '3.7.5' }), 'app')
+    assert.equal(detectMode({ TERM_PROGRAM: 'iTerm.app', TERM_PROGRAM_VERSION: '3.7.10' }), 'app')
+    assert.equal(detectMode({ TERM_PROGRAM: 'iTerm.app', TERM_PROGRAM_VERSION: '3.8.0beta1' }), 'app')
+    assert.equal(detectMode({ TERM_PROGRAM: 'tmux', LC_TERMINAL: 'iTerm2', LC_TERMINAL_VERSION: '3.7.0' }), 'terminal')
+    assert.equal(detectMode({ TERM_PROGRAM: 'tmux', LC_TERMINAL: 'iTerm2', LC_TERMINAL_VERSION: '3.7.9' }), 'app')
     assert.equal(detectMode({ TERM_PROGRAM: 'tmux', LC_TERMINAL: 'iTerm2' }), 'terminal')
     assert.equal(detectMode({ CLUED_BIDI: 'app', TERM_PROGRAM: 'iTerm.app' }), 'app')
+    assert.equal(detectMode({ CLUED_BIDI: 'terminal', TERM_PROGRAM: 'iTerm.app', TERM_PROGRAM_VERSION: '3.7.9' }), 'terminal')
     // Windows Terminal, VTE (told by the app to leave it), kitty, WezTerm, an unknown value.
     for (const env of [{ WT_SESSION: 'x' }, { VTE_VERSION: '7600' }, { TERM_PROGRAM: 'WezTerm' }, { KITTY_WINDOW_ID: '1' }, { CLUED_BIDI: 'maybe' }, {}]) assert.equal(detectMode(env), 'app')
   })
