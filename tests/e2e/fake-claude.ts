@@ -843,6 +843,9 @@ async function scenario(m: Msg) {
   // Arabic in, Arabic out: a reply in Arabic, with English words, inline code and a number in it.
   if (t.includes('بالعربية'))
     return finish(m, ['أهلاً بك! هذا رد بالعربية.', '', 'شغّل `npm test` ثم افتح app/main.ts في 3 دقائق.'].join('\n'))
+  // A long Arabic reply (tests/e2e/bidi-rows.test.ts): Arabic chat rows beside every kind of panel row.
+  if (t.includes('ردا طويلا'))
+    return finish(m, Array.from({ length: 8 }, (_, i) => `السطر ${i + 1}: هذا نص عربي طويل يملأ الفقاعة، مع \`npm test\` و app/main.ts في وسطه.`).join('\n\n'))
   return finish(m, `Echo: ${m.text}`)
 }
 
