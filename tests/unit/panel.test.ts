@@ -2,10 +2,10 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { keyOf } from '../../hooks/model.ts'
 import type { MessageRef } from '../../app/inbox.ts'
-import { isPickedRow, lazyList, panelLines, PANEL_NARROW, tipOf, workersOf } from '../../app/panel.ts'
+import { grownRows, GROW_LINES, isGrownRow, isPickedRow, lazyList, panelLines, PANEL_NARROW, PANEL_WIDE, rowKeyOf, workersOf } from '../../app/panel.ts'
 import type { Agent, PanelCtx } from '../../app/panel.ts'
 import type { Turn } from '../../app/session.ts'
-import { C } from '../../app/text.ts'
+import { C, lineCells } from '../../app/text.ts'
 import type { Job } from '../../app/scheduled.ts'
 import { agentEntry, parseCrontab } from '../../app/system-jobs.ts'
 
@@ -225,8 +225,13 @@ describe("the system's scheduler (Scheduled's System tab)", () => {
     assert.match(head.map(s => s.text).join(''), /^Scheduled  System +✻ 1$/)
     const cut = panelLines(ctx([], { system: sys() }), 22 + 4).lines.find(l => l.some(s => s.text.includes('/tmp/sync')))!
     assert.match(cut.map(s => s.text).join(''), /✻$/)
-    const tip = tipOf(cut)
-    assert.ok(tip && tip.map(s => s.text).join('').includes('/tmp/sync.sh --quiet'))
+    // Shown whole, it grows in place: its words wrapped inside the panel.
+    const key = rowKeyOf(cut)!
+    assert.ok(key)
+    const grown = panelLines(ctx([], { system: sys(), grow: [key] }), 22 + 4).lines.filter(isGrownRow)
+    assert.ok(grown.length > 1)
+    assert.ok(grown.every(l => lineCells(l) <= 22 + 4))
+    assert.ok(grown.map(l => l.map(s => s.text).join('')).join(' ').replace(/✻/g, '').replace(/\s+/g, ' ').includes('/tmp/sync.sh --quiet'))
     const tiny = panelLines(ctx([], { jobs: [{ job: job() }], system: sys({ isTab: false }) }), 24).lines.find(l => l[0]?.text === 'Scheduled')!
     assert.match(tiny.map(s => s.text).join(''), /^Scheduled  System +1$/)
   })
@@ -301,18 +306,21 @@ describe('a narrow panel', () => {
   const ref = (text: string, extra: Partial<MessageRef> = {}): MessageRef => ({ turn: turn(text), state: 'done', updatedAt: NOW, event: 'replied', ...extra })
   const flat = (l: { text: string }[]) => l.map(s => s.text).join('')
 
-  test('a row cut to fit keeps its whole text for the tooltip; one that fits has none', () => {
+  test('a row cut to fit is known, and keeps its clicks when shown whole; one that fits is not', () => {
     const long = ref('Start a background agent to migrate the invoices table', { state: 'progress', active: true })
     const short = ref('hi')
     const { lines } = panelLines(ctx([long, short], { spin: '⠙' }), PANEL_NARROW)
     const cut = lines.find(l => flat(l).includes('Start a back'))!
     assert.match(flat(cut), /…/)
-    assert.match(flat(tipOf(cut)!), /⠙ Start a background agent to migrate the invoices table$/)
-    // The tooltip's spans keep their clicks.
-    assert.ok(tipOf(cut)!.some(s => s.text.includes('invoices') && s.action))
-    assert.equal(tipOf(lines.find(l => flat(l).includes(' hi '))!), undefined)
+    assert.equal(rowKeyOf(cut), 'recent:0')
+    assert.equal(rowKeyOf(lines.find(l => flat(l).includes(' hi '))!), undefined)
+    // Shown whole: every line keeps the row's clicks.
+    const grown = panelLines(ctx([long, short], { spin: '⠙', grow: ['recent:0'] }), PANEL_NARROW).lines.filter(isGrownRow)
+    assert.ok(grown.length > 1)
+    assert.ok(grown.every(l => l.some(s => s.text.trim() && s.action)))
+    assert.match(grown.map(flat).join(' ').replace(/\s+/g, ' '), /⠙ Start a background agent to migrate the invoices table/)
     // Wide enough, nothing is cut.
-    assert.equal(panelLines(ctx([long]), 90).lines.some(l => tipOf(l)), false)
+    assert.equal(panelLines(ctx([long]), 90).lines.some(l => rowKeyOf(l)), false)
   })
 
   test('the times beside a row go before its words: no clock, no "ago", no "done"', () => {
@@ -339,6 +347,116 @@ describe('a narrow panel', () => {
     const picked = lines.filter(isPickedRow)
     assert.equal(picked.length, 1)
     assert.match(flat(picked[0]!), /›✓ first message/)
-    assert.match(flat(tipOf(picked[0]!)!), /^ ›✓ first message, long enough to be cut in a narrow panel +↩$/)
+    assert.match(flat(picked[0]!), /…/)
   })
+})
+
+describe('a cut row shown whole grows in place', () => {
+  const ref = (text: string, extra: Partial<MessageRef> = {}): MessageRef => ({ turn: turn(text), state: 'done', updatedAt: NOW, event: 'replied', ...extra })
+  const flat = (l: { text: string }[]) => l.map(s => s.text).join('')
+  const cellsOf = lineCells
+  const LONG = 'search instinct ai app online and tell me what it costs per month for a small team of five people'
+  const msgs = () => [ref(LONG), ref('hi'), ref('one more short one')]
+
+  for (const width of [PANEL_WIDE, PANEL_NARROW]) {
+    test(`at ${width} columns: its words wrap onto up to ${GROW_LINES} lines inside the panel, the time on the first, the rows under it moved down`, () => {
+      const p = ctx(msgs(), { picked: msgs()[0]!.turn.key, isPickGrown: true })
+      const { lines } = panelLines(p, width)
+      for (const l of lines) assert.ok(cellsOf(l) <= width, `${cellsOf(l)} > ${width}: ${flat(l)}`)
+      const grown = lines.filter(isGrownRow)
+      assert.equal(grown.length, GROW_LINES)
+      // The first line: the picked mark, the start of the words, and the time at the right edge.
+      assert.match(flat(grown[0]!), /^ ›✓ search instinct ai .*↩/)
+      assert.ok(grown.every(isPickedRow))
+      // Under it: aligned under the words (after the scrollbar, the pick and the mark), no time again.
+      for (const l of grown.slice(1)) {
+        assert.match(flat(l), /^ {4}\S/)
+        assert.doesNotMatch(flat(l), /↩/)
+      }
+      // Too long for three lines: it ends in …, at a word.
+      assert.match(flat(grown.at(-1)!).trimEnd(), /…$/)
+      assert.match(grown.slice(1).map(flat).join(' ').replace(/\s+/g, ' '), /^ (instinct ai )?(app )?online and tell me/)
+      // The rows under it come after its lines, whole as before.
+      const at = lines.indexOf(grown.at(-1)!)
+      assert.match(flat(lines[at + 1]!), /✓ hi/)
+      assert.equal(lines.filter(l => flat(l).includes('search instinct')).length, 1)
+    })
+  }
+
+  test('a row that needs only two lines takes two; one that fits takes one', () => {
+    const r = ref('Migrate the invoices table today')
+    const { lines } = panelLines(ctx([r, ref('hi')], { grow: ['recent:0', 'recent:1'] }), PANEL_NARROW)
+    assert.deepEqual(lines.filter(isGrownRow).map(l => flat(l).trimEnd()), ['  ✓ Migrate the invoices ↩', '    table today'])
+    assert.equal(lines.filter(l => flat(l).includes(' hi ')).length, 1)
+  })
+
+  test('grownRows: a row not cut is itself; a word longer than a line is broken', () => {
+    const fits: { text: string }[] = [{ text: 'x' }]
+    assert.deepEqual(grownRows(fits), [fits])
+    const { lines } = panelLines(ctx([ref('a'.repeat(70))], { grow: ['recent:0'] }), PANEL_NARROW)
+    const grown = lines.filter(isGrownRow)
+    assert.equal(grown.length, 3)
+    for (const l of grown) assert.ok(cellsOf(l) <= PANEL_NARROW)
+    assert.match(flat(grown[2]!).trimEnd(), /a…$/)
+  })
+
+  test('every section with cut rows: each grows in place, no line wider than the panel, at both widths', () => {
+    const task = 'Review the payments module for every place that rounds money before tax and report back'
+    const agent: Agent = {
+      id: 'a1', name: task, type: 'reviewer', isBackground: true, for: [], startedAt: Date.now() - 5_000, state: 'running', steps: 2,
+      last: 'Read app/payments/rounding_and_taxes_for_everything.ts', prompt: '', log: [], tasks: [], person: 'Maya',
+    }
+    const job = { toolId: 'j1', kind: 'cron', cron: '*/5 * * * *', recurring: true, prompt: `Check the deploy of the staging server and post what changed since the last run`, state: 'scheduled', createdAt: NOW, runs: [], for: [] } as unknown as Job
+    const shell = { id: 's1', toolId: 't1', command: 'npm test -- --reporter spec --grep "every payment rounds to cents"', description: 'Run the whole payments test suite with the spec reporter', state: 'running', startedAt: Date.now() - 3_000, for: [] }
+    const msg = ref(LONG, { state: 'progress', updatedAt: NOW - 60_000 })
+    const p = ctx([msg, ref('hi')], {
+      agents: [agent], jobs: [{ job }], shells: [{ shell } as never],
+      box: {
+        unread: [{ id: 'u1', preview: `Unread: ${task}`, turn: msg.turn } as never],
+        waiting: [{ id: 'w1', question: `Should I also ${task.toLowerCase()}?`, turn: msg.turn } as never],
+        messages: [msg, ref('hi')],
+      },
+      saved: [{ anchor: 'me:x', who: 'me', text: `Saved: ${task}`, at: NOW } as never],
+      openShell: noop,
+    })
+    for (const width of [PANEL_WIDE, PANEL_NARROW]) {
+      const keys = [...new Set(panelLines(p, width).lines.map(rowKeyOf).filter((k): k is string => !!k))]
+      const sections = new Set(keys.map(k => k.split(':')[0]))
+      for (const id of ['unread', 'waiting', 'saved', 'agents', 'background', 'notstarted', 'scheduled', 'recent']) assert.ok(sections.has(id), `${width}: no cut row in ${id}`)
+      for (const key of keys) {
+        const { lines } = panelLines({ ...p, grow: [key] }, width)
+        for (const l of lines) assert.ok(cellsOf(l) <= width, `${key} at ${width}: ${cellsOf(l)} > ${width}: ${flat(l)}`)
+        const grown = lines.filter(isGrownRow)
+        assert.ok(grown.length >= 2 && grown.length <= GROW_LINES, `${key} at ${width}: ${grown.length} lines`)
+        assert.ok(grown.every(l => rowKeyOf(l) === key))
+      }
+    }
+  })
+
+  test('the box scrolls to keep the picked row whole; the wheel\'s place is kept for the others', () => {
+    const many = Array.from({ length: 12 }, (_, i) => ref(i === 9 ? LONG : `short message ${i}`))
+    // A small panel: the box shows 6 of the 12.
+    const p = ctx(many, { height: 14, picked: many[9]!.turn.key, isPickGrown: true, scroll: { recent: 4 } })
+    const { lines, lists } = panelLines(p, PANEL_NARROW)
+    const box = lines.slice(lists!.recent!.start, lists!.recent!.end)
+    const grown = box.filter(isGrownRow)
+    assert.equal(grown.length, GROW_LINES)
+    // Its last line is the box's last.
+    assert.equal(box.at(-1), grown.at(-1))
+    assert.equal(lists!.recent!.total, 12 + GROW_LINES - 1)
+    // Not picked: the box where the wheel left it.
+    const plain = panelLines({ ...p, isPickGrown: false }, PANEL_NARROW)
+    assert.match(flat(plain.lines[plain.lists!.recent!.start]!), /short message 4/)
+  })
+
+  test('answers under your messages go under a grown row\'s last line', () => {
+    const r = ref(LONG, { replyId: 'p1', replyText: 'It costs 12 dollars a seat.' })
+    const { lines } = panelLines(ctx([r, ref('hi')], { grow: ['recent:0'] }), PANEL_WIDE)
+    const t = lines.map(flat)
+    const last = t.findIndex(l => l.includes('→'))
+    assert.ok(last > 0)
+    assert.ok(isGrownRow(lines[last - 1]!))
+    assert.ok(!isGrownRow(lines[last]!))
+  })
+
 })

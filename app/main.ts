@@ -70,7 +70,7 @@ import { PLUGIN_COMMANDS, Plugins } from './plugin.ts'
 import { cloneDir, fitNotice, isBusy, nextPending, noticeOf, noticeSpans, pollMs, runningWords, settleMs, Updater, viewLines as updateLines, viewText as updateText } from './update.ts'
 import type { ActionId, Running, View as UpdateView } from './update.ts'
 import type { ClaudeEvent, Usage } from './claude.ts'
-import { FOLDED, MIN_FULL, NARROW_AT, PANEL_NARROW, PANEL_WIDE, RECENT_ROWS, ago, isPickedRow, panelLines, tipOf, who } from './panel.ts'
+import { FOLDED, MIN_FULL, NARROW_AT, PANEL_NARROW, PANEL_WIDE, RECENT_ROWS, ago, panelLines, rowKeyOf, who } from './panel.ts'
 import type { PanelList } from './panel.ts'
 import type { Pulse } from './tasks.ts'
 import { agentFor, agentIdOf, agentsFromTurns, busyFor, canContinue, continueText, endRun, firstTask, handingBack, isQuiet, notifiedFor, nudgeText, pulseOf, QUIET_MS, resume as resumeRun, sendFailed, sendTask, taskArrived, touch, workingFor } from './tasks.ts'
@@ -202,8 +202,10 @@ const S = {
   hover: '' as string,
   /** The pointer is over the panel: its list keeps its order until it leaves. */
   isOnPanel: false,
-  /** The screen row of the panel the pointer is on (0: not on the panel): a cut row there shows whole (panelTip). */
+  /** The screen row of the panel the pointer is on (0: not on the panel). */
   panelRow: 0,
+  /** The panel row the pointer is on, when it is cut to fit (see rowKeyOf): it shows whole, wrapped in place. */
+  panelGrow: '',
   /** Your messages' order as last shown (turn keys). */
   recentOrder: [] as string[],
   chatOrigin: 0,
@@ -2941,7 +2943,7 @@ const height = () => out.rows || 30
 const panelShown = () => width() >= 60
 /**
  * The panel's width: the one you dragged it to, else 34, and 26 below NARROW_AT columns so the chat
- * keeps room for its hints and actions (a cut row shows whole on hover, see panelTip).
+ * keeps room for its hints and actions (a cut row shows whole on hover, wrapped in place: see grownRows).
  */
 const panelW = () => (!panelShown() ? 0 : S.isFolded ? FOLDED : Math.min(S.isWidthSet ? S.panelWidth : width() < NARROW_AT ? PANEL_NARROW : PANEL_WIDE, Math.floor(width() / 2)))
 const chatWidth = () => width() - (panelShown() ? panelW() + 1 : 0)
@@ -3604,7 +3606,9 @@ function paint() {
   // A frame that only moves the spinner (or the game) keeps the last full frame's inbox and panel, their
   // spinners turned: building them again for a long chat was most of such a frame. Within a second,
   // for the times they show, like the chat's layout (see spinOnly).
-  const panelKey = `${W}|${H}|${pw}|${sysJobs.version}|${S.isSysTab}`
+  // The rows shown whole (pointed at, picked) change its lines: a frame kept for another would be stale.
+  const isPickGrown = !!S.picked && (!S.text || !!S.search)
+  const panelKey = `${W}|${H}|${pw}|${sysJobs.version}|${S.isSysTab}|${S.panelGrow}|${isPickGrown ? S.picked : ''}`
   const keepPanel = spinOnly && !S.setupView && panelCache?.key === panelKey && Date.now() - panelCache.at < 1000
   if (!keepPanel) {
     // Agents and background commands at work, and ones that just ended (Claude follows up on them next).
@@ -3679,6 +3683,8 @@ function paint() {
         openMessage,
         openWork,
         picked: S.picked,
+        isPickGrown,
+        grow: S.panelGrow ? [S.panelGrow] : [],
         query: S.search ? S.text : null,
         search: startSearch,
         isLegend: S.isLegend,
@@ -4016,7 +4022,6 @@ function paint() {
     frame[r] += `${i === status.length - 1 ? modeRow(cw - 1, r + 1, cx) : s}${sgr()}\x1b[K`
   })
 
-  panelTip(W)
 
   // Only the rows that changed since the last frame are written (with what is drawn over them): a
   // frame of a long chat is 13 KB, and most frames change a few rows. All of them after anything else
@@ -4040,29 +4045,20 @@ function paint() {
   } else buf += `\x1b[${H};1H`
   buf += '\x1b[?2026l'
   out.write(buf)
+  if (regrow) {
+    regrow = false
+    S.panelGrow = S.isOnPanel ? growAt(S.panelRow) : ''
+    if (S.panelGrow) keepChatFrame()
+  }
 }
 
 const overlays: { row: number; col: number; text: string }[] = []
 
-/**
- * A panel row cut to fit, whole, drawn over the chat from the panel's edge like a tooltip: the row the
- * pointer is on, else the message Alt+↑/↓ (or the search's ↑↓) picked while the box is empty or
- * searching. A click on it does what a click on the row does; the cells it covers take no other click.
- */
-function panelTip(W: number) {
-  const cache = panelCache
-  if (!cache?.shown.length || S.dragging) return
-  const r = S.panelRow ? S.panelRow - 1 : !S.isOnPanel && S.picked && (!S.text || S.search) ? cache.shown.findIndex(isPickedRow) : -1
-  const tip = r >= 0 ? cache.shown[r] && tipOf(cache.shown[r]!) : undefined
-  if (!tip) return
-  const line = turnSpins(tip, SPIN[S.spinAt % SPIN.length]!).map(sp => ({ ...sp, style: { ...sp.style, bg: sp.style?.bg ?? C.codeBg } }))
-  const w = Math.min(W, lineCells(line) + 1)
-  const before = regions.length
-  const text = lineText([...line, { text: ' ', style: { bg: C.codeBg } }], w, r + 1, 0)
-  // Its words' clicks first, then its cells take any other: the chat's under it would be hidden.
-  regions.unshift(...regions.splice(before), { row: r + 1, x0: 1, x1: w, action: () => {} })
-  overlays.push({ row: r + 1, col: 1, text })
-}
+/** The panel row (see rowKeyOf) at this screen row of the last frame, when it is cut or shown whole; '' for none. */
+const growAt = (r: number) => (r > 0 && panelCache?.shown[r - 1] ? rowKeyOf(panelCache.shown[r - 1]!) ?? '' : '')
+/** After the wheel moved a panel box: once drawn, the row under the pointer shows whole. */
+let regrow = false
+
 /** The rows the last frame wrote (see paint), and when it last wrote them all; none: write them all. */
 let written: string[] | undefined
 let writtenAt = 0
@@ -4813,12 +4809,18 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
     const onPanel = panelShown() && x <= pw
     const panelRow = onPanel ? y : 0
     if (onPanel !== S.isOnPanel || panelRow !== S.panelRow) {
-      // A row change redraws only when a cut row (with its tooltip) is left or reached.
-      const tipAt = (r: number) => r > 0 && !!panelCache?.shown[r - 1] && !!tipOf(panelCache.shown[r - 1]!)
-      const isRedrawn = onPanel !== S.isOnPanel || tipAt(S.panelRow) || tipAt(panelRow)
+      const wasOn = S.isOnPanel
       S.isOnPanel = onPanel
       S.panelRow = panelRow
-      if (isRedrawn) draw()
+      // A row change redraws only when a cut row (shown whole, in place) is left or reached; the chat
+      // keeps its laid out messages, as only the panel changed.
+      if (onPanel !== wasOn) {
+        S.panelGrow = growAt(panelRow)
+        draw()
+      } else if (growAt(panelRow) !== S.panelGrow) {
+        S.panelGrow = growAt(panelRow)
+        keepChatFrame()
+      }
     }
     // Off the panel, its rows go back to their start: a sideways scroll is for reading one long row.
     if (!onPanel && S.hscroll) {
@@ -4858,6 +4860,10 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
         const step = (l.max > 6 ? 3 : 1) * Math.sign(d)
         S.listAt[id] = Math.max(0, Math.min(l.total - l.max, (S.listAt[id] ?? 0) - step))
       } else S.panelScroll = Math.max(0, S.panelScroll - d)
+      // The row shown whole scrolls away with the rest (else its box would keep it in view); the one
+      // under the pointer once the box has moved shows whole next.
+      S.panelGrow = ''
+      regrow = true
     }
     else S.chatScroll = Math.max(0, S.chatScroll + d)
     return draw()

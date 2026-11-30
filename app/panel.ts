@@ -13,7 +13,7 @@ import type { Shell } from './shells.ts'
 import type { Saved, Step, Turn, Work } from './session.ts'
 import { canContinue, currentTask, cutLabel, pulseOf, workingFor } from './tasks.ts'
 import type { AgentTask, Pulse } from './tasks.ts'
-import { C, cells, clip } from './text.ts'
+import { C, cells, charCells, clip } from './text.ts'
 import type { Line, Span } from './text.ts'
 
 export const MIN_FULL = 24
@@ -182,6 +182,10 @@ export type PanelCtx = {
   openWork: () => void
   /** The message Alt+↑/↓ is on. */
   picked: string
+  /** The picked message's row shows whole (wrapped onto more lines) when cut: while the box is empty or searching. */
+  isPickGrown?: boolean
+  /** The rows shown whole (see rowKeyOf): the one the pointer is on. */
+  grow?: string[]
   /** Searching your messages: the query (null when not searching), and how to start. */
   query: string | null
   search: () => void
@@ -276,17 +280,83 @@ function legendLines(width: number, close: () => void): Line[] {
   ]
 }
 
-/** A row's whole text, when `row` had to cut it: shown over the chat while the pointer is on it (see tipOf). */
-const tips = new WeakMap<Line, Line>()
-
-/**
- * The whole of a panel row that was cut to fit (a message's words, an agent's name and task), or
- * undefined when it shows whole. The panel's own scrollbar column, when it has one, leads it.
- */
-export const tipOf = (line: Line): Line | undefined => tips.get(line)
+/** What `row` had to cut, to lay it out again whole on more lines (see grownRows). */
+type Cut = { width: number; left: Span[]; right: Span[] }
+const cuts = new WeakMap<Line, Cut>()
+/** The section row a panel line is (or is part of, when grown), as `PanelCtx.grow` names it: "recent:3". */
+const rowKeys = new WeakMap<Line, string>()
+export const rowKeyOf = (line: Line): string | undefined => rowKeys.get(line)
+/** Lines of a grown row (its first and the ones under it), by line. */
+const growns = new WeakSet<Line>()
+/** Whether this line is part of a row shown grown (see grownRows). */
+export const isGrownRow = (line: Line) => growns.has(line)
 /** The row of the message Alt+↑/↓ picked. */
 const picks = new WeakSet<Line>()
 export const isPickedRow = (line: Line) => picks.has(line)
+
+/** At most this many lines for a row shown whole; the rest of its words end in …. */
+export const GROW_LINES = 3
+
+/** A span made only of a mark and spaces (✓, ▶, ◐, the picked row's ›): what a grown row's words align after. */
+const isLead = (sp: Span) => !/[\p{L}\p{N}]/u.test(sp.text) && cells(sp.text.trim()) <= 2
+
+/**
+ * A cut row laid out whole: its words wrapped onto up to GROW_LINES lines of its own width, those under
+ * the first aligned under its words (after its marks), the time and ↩ kept on the first line at the right.
+ * A row that was not cut is itself. Every line is exactly the row's width.
+ */
+export function grownRows(line: Line, max = GROW_LINES): Line[] {
+  const cut = cuts.get(line)
+  if (!cut) return [line]
+  const { width, left, right } = cut
+  const rightW = right.reduce((n, sp) => n + cells(sp.text), 0)
+  let k = 0
+  while (k < left.length - 1 && isLead(left[k]!)) k++
+  const leadW = left.slice(0, k).reduce((n, sp) => n + cells(sp.text), 0)
+  const rooms = [Math.max(1, width - leadW - rightW - (rightW ? 1 : 0)), Math.max(1, width - leadW)]
+  // The words, a character at a time with the span (style, click) each came from.
+  const chars = left.slice(k).flatMap(sp => [...sp.text.replace(/\s+/g, ' ')].map(ch => ({ ch, sp })))
+  const out: Line[] = []
+  let i = 0
+  while (out.length < max && i < chars.length) {
+    const room = rooms[out.length ? 1 : 0]!
+    if (out.length) while (i < chars.length && chars[i]!.ch === ' ') i++
+    let end = i
+    let w = 0
+    while (end < chars.length && w + charCells(chars[end]!.ch) <= room) w += charCells(chars[end++]!.ch)
+    let piece = chars.slice(i, end)
+    if (end < chars.length) {
+      if (out.length === max - 1) {
+        // The last line and still more: it ends in ….
+        while (piece.length && piece.reduce((n, c) => n + charCells(c.ch), 0) + 1 > room) piece.pop()
+        while (piece.length && piece.at(-1)!.ch === ' ') piece.pop()
+        piece = [...piece, { ch: '…', sp: piece.at(-1)?.sp ?? chars[i]!.sp }]
+        end = chars.length
+      } else if (chars[end]!.ch !== ' ') {
+        // Break at the last space, never inside a word (unless the word alone is longer than the line).
+        const sp = piece.map(c => c.ch).lastIndexOf(' ')
+        if (sp > 0) {
+          piece = piece.slice(0, sp)
+          end = i + sp
+        }
+      }
+    }
+    i = end
+    while (piece.length && piece.at(-1)!.ch === ' ') piece.pop()
+    // Back into spans: neighbours from the same span join again.
+    const spans: Span[] = []
+    let from: Span | undefined
+    for (const c of piece) {
+      if (from === c.sp) spans.at(-1)!.text += c.ch
+      else spans.push({ ...c.sp, text: c.ch })
+      from = c.sp
+    }
+    const used = spans.reduce((n, sp) => n + cells(sp.text), 0)
+    const gap = { text: ' '.repeat(Math.max(0, room - used)) }
+    out.push(out.length ? [{ text: ' '.repeat(leadW) }, ...spans, gap] : [...left.slice(0, k), ...spans, gap, ...(rightW ? [{ text: ' ' }, ...right] : [])])
+  }
+  return out.length ? out : [line]
+}
 
 /** One row: `left` fitted to the room `right` leaves, `right` flush with the edge. */
 function row(width: number, left: Span[], right: Span[] = []): Line {
@@ -311,7 +381,7 @@ function row(width: number, left: Span[], right: Span[] = []): Line {
   }
   if (room > 0) out.push({ text: ' '.repeat(room) })
   if (rightW) out.push({ text: ' ' }, ...right)
-  if (isCut) tips.set(out, [...left, ...(rightW ? [{ text: '  ' }, ...right] : [])])
+  if (isCut) cuts.set(out, { width, left, right })
   return out
 }
 
@@ -750,24 +820,72 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     size[k]!--
   }
 
+  /** Each section's lines as shown: the row each is of (`o`, -1 for an answer under a message) and the line. */
+  type Entry = { o: number; line: Line }
+  // Built only for the lines that show, as the rows themselves are (see lazyList).
+  const entries: Entry[][] = sections.map(sec => lazyList(Array.from({ length: sec.rows.length }, (_, j) => j), j => ({ o: j, line: sec.rows[j]! })))
+
   // Room left over: the answers under your messages, newest first, while the whole list still shows.
   let spare = room - size.reduce((a, b) => a + b, 0)
   sections.forEach((sec, si) => {
     if (!sec.extra || spare <= 0 || size[si]! < sec.rows.length) return
     // Never so many that the box would have to scroll your oldest messages away.
     let fits = Math.min(spare, sec.cap - sec.rows.length)
-    const rows: Line[] = []
-    sec.rows.forEach((r, i) => {
-      rows.push(r)
-      const x = sec.extra![i]
+    const out: Entry[] = []
+    entries[si]!.forEach(e => {
+      out.push(e)
+      const x = sec.extra![e.o]
       if (x && fits > 0) {
-        rows.push(x)
+        out.push({ o: -1, line: x })
         fits--
         spare--
       }
     })
-    sec.rows = rows
-    size[si] = Math.min(rows.length, sec.cap)
+    entries[si] = out
+    size[si] = Math.min(out.length, sec.cap)
+  })
+
+  // A cut row the pointer is on, and the message Alt+↑/↓ picked, show whole: their words wrap onto up
+  // to GROW_LINES lines inside the panel, in place of the row, and the lines under them move down. Laid
+  // out last, so nothing above them moves: the box takes room left over, else it scrolls.
+  const pickedAt = p.isPickGrown && p.picked ? found.findIndex(m => m.turn.key === p.picked) : -1
+  const grow = new Set(p.grow ?? [])
+  if (pickedAt >= 0) grow.add(`recent:${pickedAt}`)
+  /** Where each section's grown rows are among its lines: row → first and last line. */
+  const grownAt = sections.map(() => new Map<number, { first: number; last: number }>())
+  sections.forEach((sec, si) => {
+    const blocks = new Map<number, Line[]>()
+    for (const k of grow) {
+      const o = k.startsWith(`${sec.id}:`) ? Number(k.slice(sec.id.length + 1)) : -1
+      if (o < 0 || o >= sec.rows.length || !cuts.has(sec.rows[o]!)) continue
+      const b = grownRows(sec.rows[o]!)
+      for (const l of b) growns.add(l)
+      blocks.set(o, b)
+    }
+    if (!blocks.size) return
+    const all = entries[si]!
+    const isPlain = all.length === sec.rows.length
+    // Where each grown row is among the lines (a row's own index, unless answers sit between them).
+    const at = [...blocks.keys()].map(o => ({ o, i: isPlain ? o : all.findIndex(e => e.o === o) })).sort((a, b) => a.i - b.i)
+    let added = 0
+    for (const g of at) {
+      const n = blocks.get(g.o)!.length
+      grownAt[si]!.set(g.o, { first: g.i + added, last: g.i + added + n - 1 })
+      added += n - 1
+    }
+    entries[si] = lazyList(Array.from({ length: all.length + added }, (_, j) => j), j => {
+      let off = 0
+      for (const g of at) {
+        const b = blocks.get(g.o)!
+        if (j < g.i + off) break
+        if (j < g.i + off + b.length) return { o: g.o, line: b[j - g.i - off]! }
+        off += b.length - 1
+      }
+      return all[j - off]!
+    })
+    const more = Math.max(0, Math.min(added, spare, sec.cap - size[si]!))
+    size[si]! += more
+    spare -= more
   })
 
   const lists: Record<string, { start: number; end: number; total: number; max: number }> = {}
@@ -775,18 +893,28 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     if (si) L.push(rule(width))
     L.push(...sec.header)
     const n = size[si]!
-    const total = sec.rows.length
-    const at = Math.max(0, Math.min(p.scroll[sec.id] ?? 0, total - n))
+    const all = entries[si]!
+    const total = all.length
+    let at = Math.max(0, Math.min(p.scroll[sec.id] ?? 0, total - n))
+    // A grown row stays in the box whole: the box scrolls to it (to the picked one last, so it wins).
+    const picked = sec.id === 'recent' ? pickedAt : -1
+    const spans = grownAt[si]!
+    for (const o of [...[...spans.keys()].filter(o => o !== picked), picked]) {
+      const { first, last } = spans.get(o) ?? { first: -1, last: -1 }
+      if (first < 0) continue
+      if (last >= at + n) at = Math.max(0, last - n + 1)
+      if (first < at) at = first
+    }
     lists[sec.id] = { start: L.length, end: L.length + n, total, max: n }
     for (let i = 0; i < n; i++) {
       // A thin bar on the left edge says where the box is in the whole list.
       const isBar = total > n && i >= Math.floor((at / total) * n) && i <= Math.floor(((at + n - 1) / total) * n)
       const bar: Span = { text: total > n ? (isBar ? '▐' : '│') : ' ', style: { fg: isBar ? C.gray : C.faint } }
-      const r = sec.rows[at + i]!
+      const { o, line: r } = all[at + i]!
       const line = [bar, ...r]
-      const tip = tips.get(r)
-      if (tip) tips.set(line, [bar, ...tip])
-      if (picks.has(r)) picks.add(line)
+      if (o >= 0 && (cuts.has(r) || growns.has(r))) rowKeys.set(line, `${sec.id}:${o}`)
+      if (growns.has(r)) growns.add(line)
+      if (picks.has(r) || (growns.has(r) && o === picked)) picks.add(line)
       L.push(line)
     }
     L.push(...(sec.footer ?? []))
