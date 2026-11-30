@@ -14,9 +14,10 @@
 
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { accessSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
+import { writeAtomic } from './atomic.ts'
 import { SKILL_NAME, skillPlan, skillStatus } from './diagram-skill.ts'
 import type { SkillPin } from './diagram-skill.ts'
 import { onPath } from './diagrams.ts'
@@ -601,7 +602,7 @@ export function systemIo(env: NodeJS.ProcessEnv = process.env, isWsl = detectWsl
     },
     write: (p, data) => {
       mkdirSync(dirname(p), { recursive: true })
-      writeFileSync(p, data)
+      writeAtomic(p, data)
     },
     remove: p => {
       rmSync(p, { force: true })

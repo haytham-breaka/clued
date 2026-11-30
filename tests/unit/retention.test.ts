@@ -1,6 +1,6 @@
 import { after, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cleanImages, DAY_MS, envLimit, keptImages, limits, trimLog, trimLogFile } from '../../app/retention.ts'
@@ -109,14 +109,19 @@ describe('trimLogFile', () => {
     assert.deepEqual(readdirSync(d), [])
   })
 
-  test('a log it cannot rewrite stays as it was', () => {
+  test('a log it cannot rewrite stays as it was', { skip: process.getuid?.() === 0 && 'root writes anywhere' }, () => {
     const d = fresh()
     const log = join(d, 'sent.log')
     writeFileSync(log, `${line(20)}\n${line(0)}\n`)
-    // A folder where the temp file would go: writing it fails.
-    mkdirSync(`${log}.${process.pid}.tmp`)
-    assert.equal(trimLogFile(log, { logMs: WEEK, logBytes: Infinity }, NOW), false)
+    // A folder it can't write in: the temp file can't be made.
+    chmodSync(d, 0o555)
+    try {
+      assert.equal(trimLogFile(log, { logMs: WEEK, logBytes: Infinity }, NOW), false)
+    } finally {
+      chmodSync(d, 0o755)
+    }
     assert.equal(readFileSync(log, 'utf8'), `${line(20)}\n${line(0)}\n`)
+    assert.deepEqual(readdirSync(d), ['sent.log'])
   })
 })
 

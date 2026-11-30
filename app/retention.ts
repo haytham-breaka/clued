@@ -6,8 +6,9 @@
 //
 // CLUED_LOG_DAYS, CLUED_LOG_MB and CLUED_IMAGE_DAYS change these limits; 0 turns a limit off.
 
-import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { basename } from 'node:path'
+import { writeAtomic } from './atomic.ts'
 
 export const DAY_MS = 86_400_000
 const MB = 1024 * 1024
@@ -68,7 +69,6 @@ export function trimLogFile(path: string, lim: Pick<Limits, 'logMs' | 'logBytes'
   } catch {
     return false
   }
-  const tmp = `${path}.${process.pid}.tmp`
   try {
     const size = fstatSync(fd).size
     const start = Math.max(0, size - lim.logBytes)
@@ -76,13 +76,9 @@ export function trimLogFile(path: string, lim: Pick<Limits, 'logMs' | 'logBytes'
     const out = trimLog(text, now, lim.logMs, lim.logBytes, start > 0)
     if (start === 0 && out === text) return false
     const grown = fstatSync(fd).size
-    writeFileSync(tmp, out + (grown > size ? readAt(fd, size, grown) : ''), { mode: 0o600 })
-    renameSync(tmp, path)
+    writeAtomic(path, out + (grown > size ? readAt(fd, size, grown) : ''), 0o600)
     return true
   } catch {
-    try {
-      unlinkSync(tmp)
-    } catch {}
     return false
   } finally {
     closeSync(fd)

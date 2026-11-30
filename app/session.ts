@@ -1,8 +1,9 @@
 // The conversation as the app draws it: turns of (your message, Claude's steps, Claude's answer),
 // plus what the app keeps beside Claude Code's own session file (threads, reactions, links).
 
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { writeAtomic } from './atomic.ts'
 import { eachLine, eachLineBack, MAX_LINE, readText } from './jsonl.ts'
 import { emptyBoard, keyOf, reactionText, stripTag, tagIds } from '../hooks/model.ts'
 import type { Board } from '../types/index.d.ts'
@@ -255,7 +256,8 @@ export function saveKept(sessionId: string, kept: Kept, now = false) {
   clearTimeout(saveTimer)
   const write = () => {
     mkdirSync(DIR, { recursive: true })
-    writeFileSync(`${DIR}/${sessionId}.json`, JSON.stringify(kept))
+    // Whole or not at all: another clued, a test or the next start may read it at any moment.
+    writeAtomic(`${DIR}/${sessionId}.json`, JSON.stringify(kept))
   }
   if (now) write()
   else saveTimer = setTimeout(write, 300)

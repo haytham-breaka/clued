@@ -33,6 +33,7 @@ import {
   tagIds,
   YES,
 } from '../hooks/model.ts'
+import { writeAtomic } from './atomic.ts'
 import { agentLines, chatLines, heldLines, jobLines, requestLines, revealPart, shellLines, stepLabel, systemLines } from './chat.ts'
 import type { ChatCtx, TurnCache } from './chat.ts'
 import { answer, answeredInput, askLines, DISMISSED, newAsk, pick } from './ask.ts'
@@ -378,7 +379,7 @@ const handlerIo = (): HandlerIo => ({
   },
   write: (p, text) => {
     mkdirSync(dirname(p), { recursive: true })
-    writeFileSync(p, text)
+    writeAtomic(p, text)
   },
   remove: p => {
     rmSync(p, { force: true })
@@ -494,7 +495,7 @@ let gameHintsOff = prefs.gameHints === false
 
 function savePrefs() {
   mkdirSync(`${homedir()}/.clued`, { recursive: true })
-  writeFileSync(PREFS, JSON.stringify({ ...(S.isWidthSet ? { width: S.panelWidth } : {}), folded: S.isFolded, windows: knownWindows, notify: notifyMode, ...(holdSet != null ? { holdMs: holdSet } : {}), ...(queueSet != null ? { queue: queueSet } : {}), ...(gameBest ? { gameBest } : {}), ...(gamePlays ? { gamePlays } : {}), ...(gameHintsOff ? { gameHints: false } : {}), ...(hintsBefore.size + hintsNow.size ? { hints: [...new Set([...hintsBefore, ...hintsNow])] } : {}) }))
+  writeAtomic(PREFS, JSON.stringify({ ...(S.isWidthSet ? { width: S.panelWidth } : {}), folded: S.isFolded, windows: knownWindows, notify: notifyMode, ...(holdSet != null ? { holdMs: holdSet } : {}), ...(queueSet != null ? { queue: queueSet } : {}), ...(gameBest ? { gameBest } : {}), ...(gamePlays ? { gamePlays } : {}), ...(gameHintsOff ? { gameHints: false } : {}), ...(hintsBefore.size + hintsNow.size ? { hints: [...new Set([...hintsBefore, ...hintsNow])] } : {}) }))
 }
 
 /**
@@ -5030,11 +5031,11 @@ function quit(code = 0) {
     const running = [...S.agents.values()].filter(a => a.state === 'running')
     if (running.length) S.kept.stopped = Object.fromEntries([...Object.entries(S.kept.stopped ?? {}), ...running.map(a => [a.id, code === 75 ? 'reload' : 'exit'] as const)].slice(-200))
     saveKept(S.sessionId, S.kept, true)
-    if (code === 75) writeFileSync(`${homedir()}/.clued/reload`, S.sessionId)
+    if (code === 75) writeAtomic(`${homedir()}/.clued/reload`, S.sessionId)
   } else if (code === 75) {
     // No session yet (nothing sent): bin/clued starts a new one, rather than leaving you in the shell.
     mkdirSync(`${homedir()}/.clued`, { recursive: true })
-    writeFileSync(`${homedir()}/.clued/reload`, 'new')
+    writeAtomic(`${homedir()}/.clued/reload`, 'new')
   }
   leave(() => {
     if (S.sessionId && code !== 75) out.write(`Resume this conversation with: clued --resume ${S.sessionId}\n`)

@@ -1,6 +1,6 @@
 import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -575,5 +575,19 @@ describe('a very big session file', () => {
     assert.match((entries[1] as any).text, /^r+… \[1\.9 MB not loaded\]$/)
     assert.equal(next, statSync(f).size - '{"type":"assistant","mess'.length)
     assert.deepEqual(S.readAgentFile(CWD, 'sess', 'huge', next).entries, [])
+  })
+})
+
+describe('saveKept writes the kept state whole', () => {
+  test('through a rename, never in place, with no temp file left (a reader never sees it half-written)', () => {
+    const dir = join(home, '.clued', 'sessions')
+    const kept = (n: number) => ({ board: { topics: [], threads: [], answers: [], nextTopic: 1, turnTopics: [], replies: {} }, reactions: { k: [{ emoji: '👍', by: 'you', at: n, note: 'x'.repeat(50_000) }] }, links: {} }) as any
+    S.saveKept('atomic-1', kept(1), true)
+    const p = join(dir, 'atomic-1.json')
+    const before = statSync(p).ino
+    S.saveKept('atomic-1', kept(2), true)
+    assert.notEqual(statSync(p).ino, before, 'a new file took the name')
+    assert.equal(JSON.parse(readFileSync(p, 'utf8')).reactions.k[0].at, 2)
+    assert.deepEqual(readdirSync(dir).filter(f => f.startsWith('atomic-1') || f.includes('.tmp')), ['atomic-1.json'])
   })
 })

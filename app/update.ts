@@ -13,7 +13,8 @@
 // A clone with local changes, local commits, or on another branch is never touched: update by hand.
 
 import { spawn } from 'node:child_process'
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync } from 'node:fs'
+import { writeAtomic } from './atomic.ts'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -189,7 +190,7 @@ export function readChecked(home: string): Checked | null {
 export function writeChecked(home: string, c: Checked) {
   try {
     mkdirSync(join(home, '.clued'), { recursive: true })
-    writeFileSync(checkFile(home), JSON.stringify(c))
+    writeAtomic(checkFile(home), JSON.stringify(c))
   } catch {}
 }
 
