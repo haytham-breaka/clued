@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { homedir, release, userInfo } from 'node:os'
-import { dirname } from 'node:path'
+import { basename, dirname } from 'node:path'
 import {
   CHAIN_FAR,
   chainNote,
@@ -61,7 +61,11 @@ import { addSeen, askNote, conversationPart, DRAFT_COMMENT_NOTE, DRAFT_NOTE, dra
 import type { Ask as ReviewAsk, AskMark, PrRef, Sent } from './review-ask.ts'
 import { convKey, loadConvs, prKey, saveConvs, sameWhere } from './review-inline.ts'
 import type { Conv, Qa, QaState } from './review-inline.ts'
-import { checksOf, loadReviewing, markDone, noteReview, refreshStatus as refreshPrStatus, reposOf, rowName, STALE_MS } from './reviewing.ts'
+import { checksOf, loadReviewing, markDone, noteReview, parseStatus, refreshStatus as refreshPrStatus, reposOf, rowName, STALE_MS, STATUS_FIELDS } from './reviewing.ts'
+import { artifactsOf, docIo, removeArtifact, restoreAll, shownArtifacts, staysNote, undoRemove } from './artifacts.ts'
+import type { Artifact, Artifacts } from './artifacts.ts'
+import { claudePrs, prList } from './claude-prs.ts'
+import type { ClaudePr } from './claude-prs.ts'
 import type { Reviewing } from './reviewing.ts'
 import type { Patterns, View as BugView } from './feedback.ts'
 import { onPath } from './diagrams.ts'
@@ -301,6 +305,11 @@ const S = {
   jobView: '',
   /** The Scheduled section's System tab (the system's own scheduler) is chosen; with no job of Claude Code's it shows anyway. */
   isSysTab: undefined as boolean | undefined,
+  /** The Saved section's Artifacts tab is chosen; it has the keys (↑↓ Enter j x u Esc), on this row; the one just removed (undo). */
+  isArtTab: false,
+  artFocus: false,
+  artPick: '',
+  artRemoved: null as { id: string; at: number; note: string } | null,
   /** The system entry whose ✕ remove waits for your yes (its key), and the one being removed. */
   sysConfirm: '',
   sysRemoving: '',
@@ -1155,10 +1164,14 @@ function noteShown(v: ReviewView) {
   if (list) reviewing = list
 }
 
-/** ✓ done on a PR in the panel: off the list, here only (nothing goes to GitHub). */
+/** ✓ done on a PR in the panel: off the list, here only (nothing goes to GitHub). One Claude opened stays off it in this session. */
 function reviewDone(url: string) {
-  const x = reviewing.find(y => y.url === url)
+  const x = prsNow().list.find(y => y.url === url)
   reviewing = markDone(REVIEWING, url)
+  if (claudePrsNow().some(c => c.url === url)) {
+    S.kept.prs = { ...S.kept.prs, [url]: { ...S.kept.prs?.[url], done: true } }
+    keep()
+  }
   S.panelGrow = ''
   if (x) toast(`Done with ${rowName(x)}: off your list (nothing changed on GitHub).`)
   draw()
@@ -1176,6 +1189,187 @@ function refreshReviewing() {
   isRefreshing = true
   const here = (S.sessionId && lastCwd(cwd, S.sessionId)) || cwd
   void refreshPrStatus(gh, REVIEWING, here, now, { ...(reviewKept?.pr ? { skip: reviewKept.pr.url } : {}), changed: () => ((reviewing = loadReviewing(REVIEWING)), draw()) }).finally(() => (isRefreshing = false))
+}
+
+// ---- What Claude made in this session: the panel's Artifacts tab (artifacts.ts), and its PRs ----
+
+const artIo = docIo()
+let artMemo: { sig: string; all: Artifacts; prs: ClaudePr[] } | undefined
+/** Everything Claude made in this session, and the PRs it opened: worked out again only when the chat changed. */
+function madeNow() {
+  const last = S.turns.at(-1)
+  const sig = `${S.sessionId}|${S.turns.length}|${last?.key}|${last?.steps.length}|${last?.steps.at(-1)?.result != null}|${last?.parts?.length}|${last?.answer?.length}|${last?.isDone}|${S.kept.board.topics.map(t => t.title).join('\0')}`
+  if (artMemo?.sig !== sig) artMemo = { sig, all: artifactsOf(S.turns, { cwd, topicTitle: id => S.kept.board.topics.find(t => t.id === id)?.title, io: artIo }), prs: claudePrs(S.turns) }
+  return artMemo
+}
+const claudePrsNow = () => madeNow().prs
+/** The panel's PRs: yours from /review and Claude's (claude-prs.ts). */
+const prsNow = () => prList(reviewing, claudePrsNow(), S.kept.prs)
+
+/** How long "removed · undo" stays in a removed row's place. */
+const UNDO_MS = 6000
+const artJust = () => (S.artRemoved && Date.now() - S.artRemoved.at < UNDO_MS ? S.artRemoved.id : undefined)
+/** The tab's rows in order (New documents only while shown): what ↑↓ move through. */
+function artRows(): Artifact[] {
+  const s = shownArtifacts(madeNow().all, S.kept.artifacts)
+  return [...s.visuals, ...s.links, ...(S.kept.artifacts?.docs ? s.docs : [])]
+}
+
+/** The Artifacts tab chosen (it takes the keys, on its first row), or ★ Saved again. */
+function artTab(on: boolean) {
+  S.isArtTab = on
+  S.artFocus = on
+  S.listAt.artifacts = 0
+  if (on && !artRows().some(a => a.id === S.artPick)) S.artPick = artRows()[0]?.id ?? ''
+  draw()
+}
+
+/** A click on a row's mark or time: that row, with the keys. */
+function artPick(id: string) {
+  S.artPick = id
+  S.artFocus = true
+  S.isArtTab = true
+  draw()
+}
+
+/** Opens what Claude made: an image or a document in the system's app for it, a page in the browser, a diagram's drawing. */
+function openArtifact(a: Artifact) {
+  if (a.code != null) {
+    const r = inlineImages.renders.diagram(a.code)
+    if (r.state === 'ready') return openImage(r.png, 'the diagram')
+    toast(r.state === 'drawing' ? 'The diagram is still being drawn: here it is in the chat.' : r.state === 'missing' ? "The diagram isn't drawn here (/setup installs the diagram tool): here it is in the chat." : `Couldn't draw the diagram: ${r.error}`)
+    return artInChat(a)
+  }
+  if (a.path) return openImage(a.path, a.kind === 'doc' ? basename(a.path) : a.kind === 'shot' ? 'the screenshot' : `the ${a.kind}`)
+  if (a.url) {
+    void runCmd(urlOpener(a.url, process.platform, IS_WSL))
+    toast(`Opening ${a.kind === 'page' ? 'the page' : 'the link'}…`)
+  }
+}
+
+/** ↩: the chat at the reply it is in. */
+function artInChat(a: Artifact) {
+  if (a.part) return openPart(a.part)
+  const t = S.turns.findLast(x => x.key === a.turn)
+  if (t) openMessage(t)
+}
+
+/** ✕ remove: off the tab only, kept with the session; the file, the page and the reply stay. */
+function removeArt(a: Artifact) {
+  const rows = artRows()
+  const i = rows.findIndex(x => x.id === a.id)
+  S.kept.artifacts = removeArtifact(S.kept.artifacts, a.id)
+  keep()
+  S.artRemoved = { id: a.id, at: Date.now(), note: staysNote(a) }
+  if (S.artPick === a.id) S.artPick = (rows[i + 1] ?? rows[i - 1])?.id ?? ''
+  S.panelGrow = ''
+  setTimeout(() => draw(), UNDO_MS + 50)
+  if (!S.artFocus) toast(`Removed from this list only: ${staysNote(a)}.`)
+  draw()
+}
+
+/** u (or undo in its row): the one removed last comes back. */
+function undoArt() {
+  const id = S.kept.artifacts?.removed?.at(-1)
+  if (!id) return toast('Nothing removed to bring back.')
+  S.kept.artifacts = undoRemove(S.kept.artifacts)
+  keep()
+  S.artRemoved = null
+  S.artPick = id
+  draw()
+}
+
+/** "N removed · show": every one removed comes back. */
+function restoreArts() {
+  S.kept.artifacts = restoreAll(S.kept.artifacts)
+  keep()
+  S.artRemoved = null
+  draw()
+}
+
+/** Keys while the Artifacts tab has them: ↑↓ move, Enter opens, j goes to it in the chat, x or Delete removes, u undoes, Esc (or any other key, which then types) goes back to typing. */
+function artifactKey(k: string): boolean {
+  const rows = artRows()
+  const at = rows.findIndex(a => a.id === S.artPick)
+  const cur = rows[at]
+  switch (k) {
+    case '\x1b[A':
+    case '\x1b[B':
+      if (rows.length) S.artPick = rows[Math.max(0, Math.min(rows.length - 1, at < 0 ? 0 : at + (k === '\x1b[A' ? -1 : 1)))]!.id
+      S.panelGrow = ''
+      break
+    case '\r':
+      if (cur) openArtifact(cur)
+      break
+    case 'j':
+      if (cur) artInChat(cur)
+      break
+    case 'x':
+    case '\x1b[3~':
+      if (cur) removeArt(cur)
+      break
+    case 'u':
+      undoArt()
+      break
+    case '\x1b':
+      S.artFocus = false
+      break
+    default:
+      S.artFocus = false
+      draw()
+      return false
+  }
+  draw()
+  return true
+}
+
+/** The box's hint while the tab has the keys: them, or (just after a removal) that it was only from the list. */
+function artHint(width: number): Hint {
+  if (artJust() && S.artRemoved) return { lead: [{ text: 'Removed from this list only', keep: 9 }, { text: `: ${S.artRemoved.note}`, keep: 3 }, { text: ' · u undo', keep: 8 }], tips: [] }
+  const keys = ['  ↑↓ move', ' · Enter open', ' · j in chat', ' · x remove']
+  // Narrow, Esc's words go short before any key goes.
+  const esc = cells(`Artifacts${keys.join('')} · Esc back to typing`) <= width ? ' · Esc back to typing' : ' · Esc back'
+  return { lead: [{ text: 'Artifacts', keep: 9 }, ...keys.map((text, i) => ({ text, keep: [6, 7, 5, 4][i]! })), { text: esc, keep: 8 }], tips: [] }
+}
+
+/** The hint drawn: "Artifacts" in the tab's colour, its keys bold, their words gray, the dots faint. */
+function artHintSpans(text: string): Line {
+  const out: Line = []
+  const lead = text.match(/^Artifacts/)?.[0]
+  if (lead) out.push({ text: lead, style: { fg: C.blue, bold: true } })
+  for (const piece of text.slice(lead?.length ?? 0).split(/( · )/)) {
+    if (piece === ' · ') out.push({ text: piece, style: { fg: C.faint } })
+    else {
+      const m = piece.match(/^(\s*)(↑↓|Enter|Esc|[jxu])(?= )(.*)$/)
+      if (m) out.push({ text: m[1]! }, { text: m[2]!, style: { bold: true } }, { text: m[3]!, style: { fg: C.gray } })
+      else out.push({ text: piece, style: { fg: C.gray } })
+    }
+  }
+  return out
+}
+
+let prRefreshing = false
+let prTried = 0
+/** The status of the PRs Claude opened (not in your review list, which looks its own up): when old, a minute apart at most. */
+function refreshClaudePrs() {
+  const now = Date.now()
+  if (prRefreshing || now - prTried < 60_000) return
+  const todo = claudePrsNow().filter(c => {
+    const k = S.kept.prs?.[c.url]
+    return !k?.done && (k?.state ?? 'OPEN') === 'OPEN' && !reviewing.some(r => r.url === c.url) && now - (k?.checkedAt ?? 0) >= STALE_MS
+  }).slice(0, 4)
+  if (!todo.length) return
+  prTried = now
+  prRefreshing = true
+  void (async () => {
+    for (const c of todo) {
+      const r = await gh(['pr', 'view', c.url, '--json', STATUS_FIELDS], cwd)
+      const got = r.ok ? parseStatus(r.stdout) : undefined
+      S.kept.prs = { ...S.kept.prs, [c.url]: { ...S.kept.prs?.[c.url], ...(got ?? {}), checkedAt: Date.now() } }
+    }
+    keep()
+    draw()
+  })().finally(() => (prRefreshing = false))
 }
 
 /** What Claude has seen of a PR in this session (kept with it): each part sent, once. */
@@ -4242,6 +4436,7 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
     S.bugView ? bugPlaceholder(S.bugView)
     : S.setupView ? { lead: [{ text: 'Setup: ↑↓ choose', keep: 9 }, { text: ' · Enter install', keep: 5 }, { text: ' · Esc back to chat', keep: 8 }], tips: [] }
     : S.isGameOpen ? h(`Playing ${GAME_NAME}:`, ' your keys go to the game', back)
+    : S.artFocus ? artHint(inner)
     : S.search ? h('Type to search your messages', '', ['↑↓ through the matches', 4], ['Enter go to it', 5], ['Esc done', 8])
     : req ? h('Add to this request', ', or ask about it', back)
     : inside ? h('Ask Claude about this agent', ', or have it continue', back)
@@ -4265,7 +4460,7 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
     const text = !S.text && i === 0 ? placeholder : r
     // The selected part of this row, in cells.
     const span = spans[first + i]
-    let body: Line = S.text && span ? styleHead([{ text }], cmd - span.start) : [{ text, style: !S.text ? { fg: C.faint } : {} }]
+    let body: Line = S.text && span ? styleHead([{ text }], cmd - span.start) : !S.text && i === 0 && S.artFocus ? artHintSpans(text) : [{ text, style: !S.text ? { fg: C.faint } : {} }]
     const v = S.text && span ? rowView(span, inner, S.sel?.area === 'input' ? [Math.min(S.sel.a, S.sel.b), Math.max(S.sel.a, S.sel.b)] : undefined) : undefined
     if (v) {
       const room = pad(inner - v.lay.width)
@@ -4448,6 +4643,7 @@ function paint() {
   } else if (panelShown()) {
     // The PRs listed: their status looked up again when old (in the background).
     if (reviewing.length) refreshReviewing()
+    refreshClaudePrs()
     const { lines, head, lists } = panelLines(
       {
         isResultsOnly: S.isResultsOnly,
@@ -4508,7 +4704,29 @@ function paint() {
         topicTitle: id => S.kept.board.topics.find(t => t.id === id)?.title,
         // Asks Claude, visibly, to start on it now: sent as part of that request.
         startRequest: m => submit(`Please start on ${m.topicId ?? `“${preview(m.turn.text, 60)}”`} now.`, { about: m.turn.key }),
-        ...(reviewing.length ? { reviews: { list: reviewing, here: reposOf(remotes, reviewing, (S.sessionId && lastCwd(cwd, S.sessionId)) || cwd), open: (url: string) => openReview(url), done: reviewDone } } : {}),
+        ...(() => {
+          const { list, byClaude } = prsNow()
+          return list.length ? { reviews: { list, byClaude, here: reposOf(remotes, reviewing, (S.sessionId && lastCwd(cwd, S.sessionId)) || cwd), open: (url: string) => openReview(url), done: reviewDone } } : {}
+        })(),
+        artifacts: (() => {
+          const just = artJust()
+          return {
+            list: shownArtifacts(madeNow().all, S.kept.artifacts, just),
+            isTab: S.isArtTab,
+            tab: artTab,
+            isFocused: S.artFocus,
+            picked: S.artPick,
+            ...(just ? { justRemoved: just } : {}),
+            isDocs: !!S.kept.artifacts?.docs,
+            docs: (on: boolean) => { S.kept.artifacts = { ...S.kept.artifacts, docs: on }; keep(); draw() },
+            pick: artPick,
+            open: openArtifact,
+            inChat: artInChat,
+            remove: removeArt,
+            undo: undoArt,
+            restore: restoreArts,
+          }
+        })(),
       },
       pw,
     )
@@ -5324,7 +5542,7 @@ function enter() {
 }
 
 /** What an Esc can close, as one string: an Esc that changes it closed something (see key). */
-const closable = () => JSON.stringify([S.isGameOpen, !!S.setupView, S.bugView?.step ?? '', !!S.review, S.review?.picker ? 1 : 0, S.agentView, S.requestView, S.jobView, !!S.search, !!S.replyTo, S.isLegend, S.asks.length, S.picked, S.text, local.cards.list.length, btw.asides.length, !!S.modelPicker, !!S.picker, !!S.sel, auth.flow?.step ?? ''])
+const closable = () => JSON.stringify([S.isGameOpen, !!S.setupView, S.bugView?.step ?? '', !!S.review, S.review?.picker ? 1 : 0, S.agentView, S.requestView, S.jobView, !!S.search, !!S.replyTo, S.isLegend, S.asks.length, S.picked, S.text, local.cards.list.length, btw.asides.length, !!S.modelPicker, !!S.picker, !!S.sel, auth.flow?.step ?? '', S.artFocus])
 
 /** After something closed, Esc waits this long before it can interrupt Claude again. */
 const ESC_GUARD_MS = 1000
@@ -5399,6 +5617,7 @@ function keyIn(k: string) {
     return draw()
   }
   if (S.modelPicker) return pickerKey(k)
+  if (S.artFocus && artifactKey(k)) return
   if (S.permissions.length && (k === 'y' || k === 'Y' || k === 'n' || k === 'N')) return answerPermission(k.toLowerCase() === 'y')
   // Claude's question: a number picks an option, unless you are typing your own answer.
   const asking = !S.permissions.length && S.asks.length > 0 && !S.search
@@ -5757,6 +5976,11 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
     return draw()
   }
   // In the chat or the input box a press may start a selection, so its click happens on release.
+  // A click anywhere takes the keys back from the Artifacts tab (one on the tab or a row's mark gives them again).
+  if (b === 0 && isPress && S.artFocus) {
+    S.artFocus = false
+    draw()
+  }
   if (b === 0 && isPress) {
     const area = chatPos(x, y) ? 'chat' : inputPos(x, y) != null ? 'input' : undefined
     if (area) {

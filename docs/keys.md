@@ -28,6 +28,8 @@ Back to the [README](../README.md) · [Using clued](usage.md) · [Commands](comm
 
 On a question card, a number picks an option and Enter sends it. Esc dismisses the question, and also closes what a command like `/status` shows.
 
+In the panel's **Artifacts** tab, once a click on the tab (or on a row's mark) gave it the keys: ↑↓ move through its rows, Enter opens the one picked, `j` goes to it in the chat, `x` or Delete removes it from the tab (nothing is deleted), `u` brings back the one removed last, and Esc goes back to typing. Any other key goes back to typing too, and types.
+
 In `/setup`, ↑↓ (or a number) picks an extra, Enter shows what installing it does, `y` installs it and `n` or Esc doesn't; Esc or `← back` goes back to the chat.
 
 In `/feedback`, the input box edits the field picked in the view: Tab and Shift+Tab (or ↑↓ past a field's text) go between Title, Description, Images and Diagnostics. Enter goes from the title to the description, and from the description opens the preview; Alt+Enter is a new line in the description. Ctrl+V or Alt+V (or a dropped file) attaches an image, as `[image N]` where you type. In Images, Enter adds the image whose path you typed, ↑↓ and Space pick one pasted in the chat, Backspace drops the last one. In Diagnostics, Space switches them on or off. In the preview, `y` or Enter opens the issue on GitHub and `n` or Esc goes back to editing; Esc or `← back` from the form goes back to the chat, the draft kept for the next `/feedback`.

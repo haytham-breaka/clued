@@ -159,13 +159,13 @@ describe('in the panel', () => {
     readList: [], isReadTab: false, readTab: noop, work: 'folded', setWork: noop, agents: [], turnOf: () => undefined,
     openAgent: noop, agentView: '', jumpTo: noop, openRequest: noop, requestView: '', jobs: [], openJob: noop, jobView: '', scroll: {}, height: 40, ...extra,
   })
-  test('the Reviews section: its head counts the open ones and the new comments; none listed, no section; folded, one icon', () => {
+  test('the PRs section: its head counts the open ones and the new comments; none listed, no section; folded, one icon', () => {
     const log: string[] = []
     const reviews = { list: [entry({ comments: 8, seen: 6 }), entry({ url: 'm', number: 140, title: 'Old one', state: 'MERGED' as const, openedAt: 5 })], here: new Set(['acme/shop']), open: (u: string) => log.push(`open ${u}`), done: (u: string) => log.push(`done ${u}`) }
     let out = panelLines(ctx({ reviews }), 34)
     let t = out.lines.map(plain)
-    const head = t.findIndex(l => l.startsWith('Reviews'))
-    assert.match(t[head]!, /^Reviews +💬2 new · 1$/)
+    const head = t.findIndex(l => l.startsWith('PRs'))
+    assert.match(t[head]!, /^PRs +💬2 new · 1$/)
     assert.match(t[head + 1]!, /^ {2}✗ #152 Add discount cod… 💬2 new$/)
     assert.match(t[head + 2]!, /^ {2}● #140 Old one +merged$/)
     // Each row is known by its key (the pointer on it shows ✓ done there).
@@ -178,11 +178,11 @@ describe('in the panel', () => {
     assert.deepEqual(log, ['done m', 'open https://github.com/acme/shop/pull/152'])
     // Narrow: the counts short.
     t = panelLines(ctx({ reviews }), 26).lines.map(plain)
-    assert.ok(t.some(l => /^Reviews +1 open$/.test(l)), t.join('\n'))
+    assert.ok(t.some(l => /^PRs +1 open$/.test(l)), t.join('\n'))
     assert.ok(t.some(l => /#152 Add discount… +💬2$/.test(l) || /#152 Add discount +💬2$/.test(l)), t.join('\n'))
     // Nothing listed: no section.
-    assert.ok(!panelLines(ctx({ reviews: { ...reviews, list: [] } }), 34).lines.map(plain).some(l => l.startsWith('Reviews')))
-    assert.ok(!panelLines(ctx(), 34).lines.map(plain).some(l => l.startsWith('Reviews')))
+    assert.ok(!panelLines(ctx({ reviews: { ...reviews, list: [] } }), 34).lines.map(plain).some(l => l.startsWith('PRs')))
+    assert.ok(!panelLines(ctx(), 34).lines.map(plain).some(l => l.startsWith('PRs')))
     // Folded: ⇄ and how many are open; a click opens the newest.
     out = panelLines(ctx({ reviews, isFolded: true }), 6)
     const row = out.lines.find(l => plain(l).startsWith('⇄'))!

@@ -15,6 +15,7 @@ import { canContinue, currentTask, cutCause, cutLabel, pulseOf, workingFor } fro
 import { reviewRow, shownReviews } from './reviewing.ts'
 import type { Reviewing } from './reviewing.ts'
 import type { AgentTask, Pulse } from './tasks.ts'
+import type { ArtKind, Artifact, Artifacts } from './artifacts.ts'
 import { C, cells, charCells, clip } from './text.ts'
 import type { Line, Span } from './text.ts'
 
@@ -253,7 +254,29 @@ export type PanelCtx = {
    * repositories this folder is (others are named with theirs); a click opens one, `✓ done` (on the
    * row under the pointer) takes it off the list.
    */
-  reviews?: { list: Reviewing[]; here: Set<string>; open: (url: string) => void; done: (url: string) => void }
+  reviews?: { list: Reviewing[]; here: Set<string>; open: (url: string) => void; done: (url: string) => void; byClaude?: Map<string, number> }
+  /**
+   * What Claude made in this session (artifacts.ts), in a tab beside ★ Saved: images and diagrams,
+   * pages and links, and (folded) the documents it created. `picked`: the row the keys are on (its
+   * actions show under it while the tab has the keys, `isFocused`, or the pointer is on it).
+   * `justRemoved`: shown in its place as "removed · undo" for a moment.
+   */
+  artifacts?: {
+    list: Artifacts & { removed: number }
+    isTab: boolean
+    tab: (on: boolean) => void
+    isFocused: boolean
+    picked?: string
+    justRemoved?: string
+    isDocs: boolean
+    docs: (on: boolean) => void
+    pick: (id: string) => void
+    open: (a: Artifact) => void
+    inChat: (a: Artifact) => void
+    remove: (a: Artifact) => void
+    undo: () => void
+    restore: () => void
+  }
   /** Where each section's box is scrolled to (by section id), and the rows the panel has. */
   scroll: Record<string, number>
   height: number
@@ -311,8 +334,6 @@ export const rowKeyOf = (line: Line): string | undefined => rowKeys.get(line)
 const growns = new WeakSet<Line>()
 /** Whether this line is part of a row shown grown (see grownRows). */
 export const isGrownRow = (line: Line) => growns.has(line)
-/** Rows that are known by their key (see rowKeyOf) even when not cut: those that change under the pointer. */
-const keyed = new WeakSet<Line>()
 /** The row of the message Alt+↑/↓ picked. */
 const picks = new WeakSet<Line>()
 export const isPickedRow = (line: Line) => picks.has(line)
@@ -443,6 +464,107 @@ export function notStarted(messages: MessageRef[], onIt: ReadonlySet<string>): M
   return [...byHome.values()].sort((a, b) => a.updatedAt - b.updatedAt)
 }
 
+/**
+ * A section of the panel: its header, its rows (in a box that scrolls), a footer under the box, and
+ * the most rows it shows. `extra`: a second row for some rows (by index), shown only when the panel
+ * has room. `keys`: each row's key (rowKeyOf, `PanelCtx.grow`), where rows aren't known by their index
+ * (several lines of one item share its key). `focus`: rows (first, last) kept in the box.
+ */
+type PanelSection = { id: string; header: Line[]; rows: Line[]; footer?: Line[]; cap: number; extra?: (Line | undefined)[]; keys?: (string | undefined)[]; focus?: [number, number] }
+
+/** Each kind's mark and colour in the Artifacts tab. */
+export const ART_ICON: Record<ArtKind, { ch: string; fg: number }> = {
+  diagram: { ch: '◇', fg: C.cyan },
+  chart: { ch: '▥', fg: C.green },
+  image: { ch: '▣', fg: C.blue },
+  shot: { ch: '▢', fg: C.gray },
+  page: { ch: '◈', fg: C.claude },
+  link: { ch: '↗', fg: C.blue },
+  doc: { ch: '▤', fg: C.yellow },
+}
+
+/**
+ * The Artifacts tab: Images & diagrams, Pages & links, and New documents (folded to a line till shown),
+ * each newest first, with the time and ↩ (to the reply) at the right; narrow, only ↩. The picked row
+ * (the pointer's, else the keys' while the tab has them) shows whole, with what it is under it and its
+ * actions: ↗ open, ↩ in chat, ✕ remove. One just removed says so in its place, with undo; those removed
+ * before are counted under the list, a click brings them back.
+ */
+function artifactsSection(a: NonNullable<PanelCtx['artifacts']>, width: number, isNarrow: boolean, tabs: Span[], hover: Set<string>, hscroll: number, now: number): PanelSection {
+  const iw = width - 1
+  const { visuals, links, docs } = a.list
+  const hovered = [...hover].find(k => k.startsWith('artifacts:'))?.slice('artifacts:'.length)
+  const sel = hovered ?? (a.isFocused ? a.picked : undefined)
+  const rows: Line[] = []
+  const keys: (string | undefined)[] = []
+  let focus: [number, number] | undefined
+  const push = (l: Line, key?: string) => {
+    rows.push(l)
+    keys.push(key)
+  }
+  const group = (name: string, n: number) => push(row(iw, [{ text: ' ' }, { text: name, style: { fg: C.gray } }], [{ text: String(n), style: { fg: C.faint } }]))
+  const item = (x: Artifact) => {
+    if (a.justRemoved === x.id) {
+      push(row(iw, [{ text: '   ' }, { text: x.title, style: { fg: C.faint, italic: true } }], [{ text: 'removed · ', style: { fg: C.gray } }, { text: 'undo', style: { fg: C.cyan, bold: true }, action: a.undo }]), x.id)
+      return
+    }
+    const isSel = sel === x.id
+    const icon = ART_ICON[x.kind]
+    const pick = () => a.pick(x.id)
+    const open = () => a.open(x)
+    const back = () => a.inChat(x)
+    const right: Span[] = isNarrow ? [{ text: '↩', style: { fg: C.cyan }, action: back }] : [{ text: stamp(x.at, now), style: { fg: C.faint }, action: pick }, { text: ' ' }, { text: '↩', style: { fg: C.cyan }, action: back }]
+    const line = row(iw, [
+      { text: isSel ? '▸' : ' ', style: { fg: C.blue, bold: true }, action: pick },
+      { text: `${icon.ch} `, style: { fg: icon.fg }, action: pick },
+      { text: slide(x.title, isSel ? 0 : hscroll), style: isSel ? { bold: true, fg: C.blue } : {}, action: open },
+    ], right)
+    if (!isSel) return push(line, x.id)
+    const from = rows.length
+    for (const l of grownRows(line)) push(l, x.id)
+    push(row(iw, [{ text: '   ' }, { text: isNarrow ? x.detail.replace(/^.*· /, '') : x.detail, style: { fg: C.gray }, action: open }]), x.id)
+    const sep = isNarrow ? ' ' : '   '
+    push(row(iw, [
+      { text: '   ' },
+      { text: '↗ open', style: { fg: C.cyan, bold: true }, action: open },
+      { text: sep },
+      { text: isNarrow ? '↩ chat' : '↩ in chat', style: { fg: C.cyan }, action: back },
+      { text: sep },
+      { text: '✕ remove', style: { fg: C.gray }, action: () => a.remove(x) },
+    ]), x.id)
+    if (a.isFocused && !hovered) focus = [from, rows.length - 1]
+  }
+  const gone = a.justRemoved ? 1 : 0
+  const has = (l: Artifact[]) => l.filter(x => x.id !== a.justRemoved).length
+  if (visuals.length) {
+    group(isNarrow ? 'Images, diagrams' : 'Images & diagrams', has(visuals))
+    visuals.forEach(item)
+  }
+  if (links.length) {
+    group(isNarrow ? 'Pages, links' : 'Pages & links', has(links))
+    links.forEach(item)
+  }
+  if (docs.length) {
+    const toggle = () => a.docs(!a.isDocs)
+    push(row(iw, [{ text: ' ' }, { text: '┄ ', style: { fg: C.faint }, action: toggle }, { text: 'New documents', style: { fg: a.isDocs ? C.yellow : C.faint }, action: toggle }], [{ text: `${has(docs)} `, style: { fg: C.faint }, action: toggle }, { text: a.isDocs ? 'hide ▴' : 'show ▸', style: { fg: C.gray }, action: toggle }]))
+    if (a.isDocs) {
+      docs.forEach(item)
+      push(row(iw, [{ text: '   ' }, { text: isNarrow ? 'created · docs only' : 'created by Claude · no code', style: { fg: C.faint, italic: true } }]))
+    }
+  }
+  if (!rows.length) push(row(iw, [{ text: '   nothing left to show', style: { fg: C.faint, italic: true } }]))
+  const count = visuals.length + links.length + (a.isDocs ? docs.length : 0) - gone
+  return {
+    id: 'artifacts',
+    cap: 16,
+    header: [row(width, tabs, [{ text: String(count), style: { fg: C.faint } }])],
+    rows,
+    keys,
+    ...(focus ? { focus } : {}),
+    ...(a.list.removed ? { footer: [row(width, [{ text: `    ${a.list.removed} removed · `, style: { fg: C.faint } }, { text: 'show', style: { fg: C.gray }, action: a.restore }])] } : {}),
+  }
+}
+
 export type PanelList = { start: number; end: number; total: number; max: number }
 
 export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: number; lists?: Record<string, PanelList> } {
@@ -509,7 +631,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
   // the panel so the panel itself never has to scroll. The wheel over a section moves that section.
   const iw = width - 1 // a section row: one column for its scrollbar, then this
   /** `extra`: a second row for some rows (by index), shown only when the panel has room for them. */
-  type Section = { id: string; header: Line[]; rows: Line[]; footer?: Line[]; cap: number; extra?: (Line | undefined)[] }
+  type Section = PanelSection
   const sections: Section[] = []
   const now = Date.now()
   const { unread, waiting, messages } = p.box
@@ -564,13 +686,26 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       ...(waiting.length > 1 ? { footer: [row(width, [{ text: '    dismiss all', style: { fg: C.gray }, action: () => p.dismiss(waiting.map(w => w.id)) }])] } : {}),
     })
 
-  // ---- Messages you saved to get back to later, newest first. ✕ unsaves one; a click goes to it.
+  // ---- Messages you saved to get back to later, newest first. ✕ unsaves one; a click goes to it. Its
+  // other tab, Artifacts, is what Claude made in this session (with nothing saved, the only one).
   const saved = [...(p.saved ?? [])].reverse()
-  if (saved.length)
+  const art = p.artifacts
+  const hasArt = !!art && art.list.visuals.length + art.list.links.length + art.list.docs.length + art.list.removed > 0
+  const isArt = !!art && hasArt && (art.isTab || !saved.length)
+  /** The two tabs' names, the open one bold and underlined; with nothing saved, Artifacts alone. */
+  const savedTabs = (): Span[] => {
+    if (!hasArt) return [{ text: '★ Saved', style: { bold: true, fg: C.yellow } }]
+    return [
+      ...(saved.length ? [{ text: '★ Saved', style: isArt ? { fg: C.gray } : { bold: true, fg: C.yellow, underline: true }, action: () => art!.tab(false) }, { text: '  ' }] : []),
+      { text: 'Artifacts', style: isArt ? { bold: true, fg: C.blue, underline: true } : { fg: C.gray }, action: () => art!.tab(true) },
+    ]
+  }
+  if (isArt) sections.push(artifactsSection(art, width, isNarrow, savedTabs(), new Set(p.grow ?? []), p.hscroll, now))
+  else if (saved.length)
     sections.push({
       id: 'saved',
       cap: 5,
-      header: [row(width, [{ text: '★ Saved', style: { bold: true, fg: C.yellow } }], [{ text: String(saved.length), style: { fg: C.yellow, bold: true } }])],
+      header: [row(width, savedTabs(), [{ text: String(saved.length), style: { fg: C.yellow, bold: true } }])],
       rows: saved.map(x => {
         const open = () => p.openSaved?.(x.anchor)
         return row(iw, [
@@ -581,24 +716,39 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       }),
     })
 
-  // ---- The PRs you are reviewing (/review): open ones first, the one opened last on top. The row
-  // under the pointer has ✓ done at its right; merged and closed ones stay, dimmed, till then.
+  // ---- PRs: the ones you are reviewing (/review) and the ones Claude opened in this session (✻ under
+  // theirs), open ones first, the one opened last on top. The row under the pointer has ✓ done at its
+  // right; merged and closed ones stay, dimmed, till then.
   const prs = shownReviews(p.reviews?.list ?? [])
   if (prs.length && p.reviews) {
     const r = p.reviews
     const open = prs.filter(x => x.state === 'OPEN').length
     const fresh = prs.reduce((n, x) => n + Math.max(0, x.comments - x.seen), 0)
     const hover = new Set(p.grow ?? [])
+    const rows: Line[] = []
+    const keys: string[] = []
+    prs.forEach((x, i) => {
+      const go = () => r.open(x.url)
+      const { left, right } = reviewRow(x, iw, { here: r.here, isHover: hover.has(`reviews:${i}`), open: go, done: () => r.done(x.url) })
+      rows.push(row(iw, left, right))
+      keys.push(String(i))
+      const by = r.byClaude?.get(x.url)
+      if (by == null) return
+      const dim = x.state !== 'OPEN'
+      rows.push(row(iw, [
+        { text: '   ' },
+        { text: '✻ ', style: { fg: dim ? C.faint : C.magenta, bold: !dim }, action: go },
+        { text: isNarrow ? 'by Claude' : 'opened by Claude', style: { fg: dim ? C.faint : C.magenta }, action: go },
+        ...(isNarrow ? [] : [{ text: ` · ${stamp(by, now)}`, style: { fg: C.gray }, action: go }]),
+      ]))
+      keys.push(String(i))
+    })
     sections.push({
       id: 'reviews',
-      cap: 5,
-      header: [row(width, [{ text: 'Reviews', style: { bold: true, fg: C.cyan } }], fresh && !isNarrow ? [{ text: `💬${fresh} new · `, style: { fg: C.magenta } }, { text: String(open), style: { fg: C.faint } }] : [{ text: open === prs.length ? String(open) : `${open} open`, style: { fg: C.faint } }])],
-      rows: prs.map((x, i) => {
-        const { left, right } = reviewRow(x, iw, { here: r.here, isHover: hover.has(`reviews:${i}`), open: () => r.open(x.url), done: () => r.done(x.url) })
-        const l = row(iw, left, right)
-        keyed.add(l)
-        return l
-      }),
+      cap: 6,
+      header: [row(width, [{ text: 'PRs', style: { bold: true, fg: C.cyan } }], fresh && !isNarrow ? [{ text: `💬${fresh} new · `, style: { fg: C.magenta } }, { text: String(open), style: { fg: C.faint } }] : [{ text: open === prs.length ? String(open) : `${open} open`, style: { fg: C.faint } }])],
+      rows,
+      keys,
     })
   }
 
@@ -914,8 +1064,10 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
   sections.forEach((sec, si) => {
     const blocks = new Map<number, Line[]>()
     for (const k of grow) {
-      const o = k.startsWith(`${sec.id}:`) ? Number(k.slice(sec.id.length + 1)) : -1
-      if (o < 0 || o >= sec.rows.length || !cuts.has(sec.rows[o]!)) continue
+      const name = k.startsWith(`${sec.id}:`) ? k.slice(sec.id.length + 1) : undefined
+      // A section with its own keys: its row of that key (the first, when it has several lines).
+      const o = name == null ? -1 : sec.keys ? sec.keys.indexOf(name) : Number(name)
+      if (!(o >= 0) || o >= sec.rows.length || !cuts.has(sec.rows[o]!)) continue
       const b = grownRows(sec.rows[o]!)
       for (const l of b) growns.add(l)
       blocks.set(o, b)
@@ -963,6 +1115,16 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       if (last >= at + n) at = Math.max(0, last - n + 1)
       if (first < at) at = first
     }
+    // The row the keys are on (its lines): in the box too.
+    if (sec.focus) {
+      const first = all.findIndex(e => e.o === sec.focus![0])
+      let last = first
+      while (last + 1 < total && all[last + 1]!.o >= 0 && all[last + 1]!.o <= sec.focus[1]) last++
+      if (first >= 0) {
+        if (last >= at + n) at = Math.max(0, last - n + 1)
+        if (first < at) at = first
+      }
+    }
     lists[sec.id] = { start: L.length, end: L.length + n, total, max: n }
     for (let i = 0; i < n; i++) {
       // A thin bar on the left edge says where the box is in the whole list.
@@ -970,7 +1132,9 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       const bar: Span = { text: total > n ? (isBar ? '▐' : '│') : ' ', style: { fg: isBar ? C.gray : C.faint } }
       const { o, line: r } = all[at + i]!
       const line = [bar, ...r]
-      if (o >= 0 && (cuts.has(r) || growns.has(r) || keyed.has(r))) rowKeys.set(line, `${sec.id}:${o}`)
+      const key = o >= 0 && sec.keys ? sec.keys[o] : undefined
+      if (key != null) rowKeys.set(line, `${sec.id}:${key}`)
+      else if (o >= 0 && !sec.keys && (cuts.has(r) || growns.has(r))) rowKeys.set(line, `${sec.id}:${o}`)
       if (growns.has(r)) growns.add(line)
       if (picks.has(r) || (growns.has(r) && o === picked)) picks.add(line)
       L.push(line)

@@ -15,6 +15,8 @@ import type { ToolUse } from './claude.ts'
 import { deletedAsked, hasMarks, lostRepliesAsked } from './inbox.ts'
 import type { Part } from './inbox.ts'
 import { shellsFromTurns } from './shells.ts'
+import type { ArtKept } from './artifacts.ts'
+import type { PrKept } from './claude-prs.ts'
 import { agentsFromTurns, notifiedFor } from './tasks.ts'
 
 export type Step = {
@@ -111,6 +113,8 @@ export type Turn = {
   isOpen: boolean
   error?: string
   durationMs?: number
+  /** From the session file: when Claude last wrote in this turn (its reply's time, where durationMs isn't known). */
+  repliedAt?: number
   /**
    * From the session file: background agents' task notifications that came during this turn, each
    * after this many of its steps.
@@ -193,6 +197,10 @@ export type Kept = {
    * tab lists every entry or only those.
    */
   system?: { byClaude?: string[]; touched?: boolean; all?: boolean }
+  /** The panel's Artifacts tab (artifacts.ts): what you removed from it, and whether New documents is open. */
+  artifacts?: ArtKept
+  /** The PRs Claude opened (claude-prs.ts), by link: their status as gh last gave it, and whether you marked one done. */
+  prs?: Record<string, PrKept>
 }
 
 /**
@@ -541,6 +549,7 @@ function readRange(path: string, starts: readonly number[], start: number, to: n
       return
     }
     if (e.type === 'assistant' && cur) {
+      if (at) cur.repliedAt = at
       for (const b of e.message?.content ?? []) {
         if (b.type === 'text' && b.text) cur.pending = cur.pending ? `${cur.pending}\n\n${b.text}` : b.text
         else if (b.type === 'tool_use') {

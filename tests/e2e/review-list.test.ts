@@ -1,4 +1,4 @@
-// The PRs you are reviewing in the chat's panel (Reviews), a new comment on the PR itself (written by
+// The PRs you are reviewing in the chat's panel (PRs), a new comment on the PR itself (written by
 // you or drafted by Claude, posted only after y), and ? explain on the conversation's folded comments
 // (the earlier ones, a bot's), against the fake gh (fake-gh.ts) and the fake Claude Code.
 
@@ -16,7 +16,7 @@ const posts = (app: App) => ghLog(app).filter(l => /addPullRequestReviewThreadRe
 const told = (app: App) => app.claudeLog().filter(e => e.type === 'user').map(e => ({ text: String(e.message.content[0]?.text ?? ''), note: String(e.message.content[1]?.text ?? '') }))
 const kept = (app: App) => JSON.parse(readFileSync(join(app.home, '.clued', 'reviewing.json'), 'utf8')).reviewing as any[]
 
-describe('/review: the Reviews list in the chat\'s panel', () => {
+describe('/review: the PRs list in the chat\'s panel', () => {
   test('a PR opened with /review is listed (status, new comments); a click opens it; ✓ done under the pointer takes it off, nothing sent', () => {
     const old = Date.now() - 3600_000
     return withApp({
@@ -29,7 +29,7 @@ describe('/review: the Reviews list in the chat\'s panel', () => {
         writeFileSync(join(home, '.clued', 'reviewing.json'), JSON.stringify({ reviewing: [{ url: 'https://github.com/bob/tools/pull/12', repo: 'bob/tools', number: 12, title: 'Fix the build', state: 'OPEN', checks: 'running', comments: 1, seen: 1, openedAt: old, checkedAt: old }] }))
       },
     }, async app => {
-      let s = await app.waitFor(/Reviews +1/)
+      let s = await app.waitFor(/PRs +1/)
       assert.match(s, /bob\/tools#12 /)
       // Its status was old: gh looked it up (pr.json's: a failing check).
       await app.waitFor(() => ghLog(app).some(l => l.startsWith('pr view https://github.com/bob/tools/pull/12 --json state,isDraft,title,statusCheckRollup,comments,reviews')))
@@ -37,10 +37,10 @@ describe('/review: the Reviews list in the chat\'s panel', () => {
       await app.send('/review 152')
       await app.waitFor(loaded)
       app.keys('Escape')
-      s = await app.waitFor(/Reviews +2/)
+      s = await app.waitFor(/PRs +2/)
       // This folder's PR by its number; the other with its repository; the newest opened on top.
       const rows = s.split('\n')
-      const at = rows.findIndex(l => /Reviews +2/.test(l))
+      const at = rows.findIndex(l => /PRs +2/.test(l))
       assert.match(rows[at + 1]!, / ✗ #152 Add discount codes/)
       assert.match(rows[at + 2]!, / ✗ bob\/tools#12 Add discount cod/)
       assert.deepEqual(kept(app).map(x => [x.number, x.comments, x.seen]), [[152, 6, 6], [12, 1, 1]])
@@ -48,14 +48,14 @@ describe('/review: the Reviews list in the chat\'s panel', () => {
       await app.click('#152 Add discount codes', { area: 'panel' })
       await app.waitFor(loaded)
       app.keys('Escape')
-      await app.waitFor(/Reviews +2/)
+      await app.waitFor(/PRs +2/)
       // Under the pointer: ✓ done; a click takes it off, here only.
       await app.hover('#152 Add discount codes', { area: 'panel' })
       s = await app.waitFor(/#152 Add discount c.* ✓ done/)
       const before = ghLog(app).length
       await app.click('✓ done', { area: 'panel' })
       s = await app.waitFor('Done with #152 Add discount codes: off your list (nothing changed on GitHub).')
-      assert.match(s, /Reviews +1/)
+      assert.match(s, /PRs +1/)
       assert.deepEqual(kept(app).map(x => x.number), [12])
       assert.equal(ghLog(app).length, before)
       assert.deepEqual(posts(app), [])

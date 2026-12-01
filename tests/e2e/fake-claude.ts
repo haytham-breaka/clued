@@ -365,6 +365,32 @@ async function scenario(m: Msg) {
     }
     return finish(m, 'Ran the tools.')
   }
+  if (t.includes('make the artifacts')) {
+    // What the Artifacts tab and the PRs section list: a screenshot, a document Write created (and one
+    // in code, and one it only edited), a file a command created, a PR gh opened; then a reply with an
+    // image, a chart, a Mermaid diagram, a claude.ai page, a reference link and the PR's link.
+    const png = readFileSync(`${dir}/shot.png`)
+    writeFileSync(`${cwd}/chart.png`, png)
+    writeFileSync(`${cwd}/shot-copy.png`, png)
+    tool('art-1', 'mcp__playwright__browser_take_screenshot', { filename: 'home.png' })
+    toolResult('art-1', [{ type: 'text', text: 'Took a screenshot' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }])
+    mkdirSync(`${cwd}/docs`, { recursive: true })
+    writeFileSync(`${cwd}/docs/report.md`, '# Report\n'.repeat(200))
+    tool('art-2', 'Write', { file_path: `${cwd}/docs/report.md`, content: '# Report' })
+    toolResult('art-2', `File created successfully at: ${cwd}/docs/report.md`, false, undefined, { type: 'create', filePath: `${cwd}/docs/report.md` })
+    mkdirSync(`${cwd}/src`, { recursive: true })
+    writeFileSync(`${cwd}/src/gen.md`, 'generated')
+    tool('art-3', 'Write', { file_path: `${cwd}/src/gen.md`, content: 'generated' })
+    toolResult('art-3', 'File created successfully', false, undefined, { type: 'create' })
+    tool('art-4', 'Write', { file_path: `${cwd}/notes.txt`, content: 'edited' })
+    toolResult('art-4', 'The file has been updated.', false, undefined, { type: 'update' })
+    tool('art-5', 'Bash', { command: 'python3 tally.py > summary.csv', description: 'Tally the runs' })
+    writeFileSync(`${cwd}/summary.csv`, 'run,p95\n1,138\n')
+    toolResult('art-5', '')
+    tool('art-6', 'Bash', { command: 'gh pr create --title "Reject expired coupon codes" --fill', description: 'Open the PR' })
+    toolResult('art-6', 'https://github.com/acme/shop/pull/164\n')
+    return finish(m, `Checkout talks to the coupon service:\n\n![Checkout and coupons](${cwd}/shot-copy.png)\n\n![Throughput chart](${cwd}/chart.png)\n\nA code moves through these states:\n\n\`\`\`mermaid\nstateDiagram-v2\n  Issued --> Applied\n\`\`\`\n\nHere's the page: [Coupon rules](https://claude.ai/code/artifact/abc123)\n\nSee https://k6.io/docs for how thresholds work.\n\nOpened PR #164: https://github.com/acme/shop/pull/164`)
+  }
   if (t.includes('take a screenshot')) {
     // A browser tool's screenshot, as Claude Code gives it: text and the image, base64, in the result.
     tool('shot-1', 'mcp__browser__take_screenshot', { fullPage: false })
