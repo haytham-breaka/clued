@@ -32,7 +32,9 @@ async function holdPanel(app: App) {
   await app.settle()
 }
 
-describe('the usability scenario', () => {
+// Each test prepares its own app (its own tmux server, HOME and fake Claude), and most of a setup is
+// waiting on the app's own clocks (the hold on each message, the time to read a reply): they run at once.
+describe('the usability scenario', { concurrency: true }, () => {
   test('history, an agent, a diff, a question, background work, a long turn and a queued message', async () => {
     const { app } = await prepare({ width: 160, height: 45, variant: 'busy' })
     try {

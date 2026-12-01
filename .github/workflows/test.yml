@@ -15,11 +15,20 @@ concurrency:
   group: tests-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# On Linux the tests run as shards, several jobs at once (scripts/test-shard.ts: every test file in exactly
+# one, balanced by tests/timings.json), and "test" says whether all of them passed. "test" and "test (macos)"
+# are the checks branch protection requires: keep their names.
 jobs:
-  # Its check is "test", the name branch protection requires: keep it.
-  test:
+  # Linux, with coverage: each shard writes the raw V8 coverage of its tests and of the apps they start,
+  # and "test" merges the shards' into one report, gated as one run of the whole suite would be.
+  linux:
+    name: linux ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,11 +40,50 @@ jobs:
       # The end-to-end tests drive the app in tmux.
       - run: sudo apt-get update && sudo apt-get install -y tmux
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm run coverage
+      - if: matrix.shard == 1
+        run: npm run typecheck
+      - run: npm run test:shard -- ${{ matrix.shard }}/4
         env:
           # A shared runner is slower than a laptop: give each wait in the end-to-end tests longer.
           E2E_WAIT_MS: '30000'
+          # What c8 sets as it runs the tests: every node process, the apps' too, writes its coverage here.
+          NODE_V8_COVERAGE: ${{ github.workspace }}/coverage/tmp
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-raw-${{ matrix.shard }}
+          path: coverage/tmp
+          if-no-files-found: error
+          retention-days: 1
+
+  # Its check is "test", the name branch protection requires: keep it. It fails unless every Linux
+  # shard passed (a failed, cancelled or skipped shard fails it), and gates the coverage of all of them.
+  test:
+    needs: linux
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Every shard passed
+        env:
+          RESULT: ${{ needs.linux.result }}
+        run: |
+          echo "Linux shards: $RESULT"
+          [ "$RESULT" = success ]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-raw-*
+          path: coverage/tmp
+          merge-multiple: true
+      # The shards ran in this same folder (github.workspace), so the paths in their coverage are this checkout's.
+      - run: npx c8 report --check-coverage --lines 80 --branches 80 --functions 80
       - name: Coverage summary
         if: always() && hashFiles('coverage/coverage-summary.json') != ''
         run: |
@@ -52,7 +100,10 @@ jobs:
           path: coverage/coverage-summary.json
 
   # macOS: the typecheck and every test (coverage is gated on Linux). The launcher tests run bin/ under
-  # macOS's own /bin/bash 3.2 and BSD tools, as a stock Mac would.
+  # macOS's own /bin/bash 3.2 and BSD tools, as a stock Mac would. One job, not shards: GitHub has few
+  # macOS arm64 runners, and a job no runner takes within about 15 minutes is cancelled ("not acquired
+  # by Runner of type hosted"). On 2026-12-01 a second or third macOS shard was cancelled that way in
+  # every run (4 of 4), where a single job was taken. Its check is "test (macos)": keep the name.
   test-macos:
     name: test (macos)
     runs-on: macos-latest

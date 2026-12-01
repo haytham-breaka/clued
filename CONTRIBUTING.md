@@ -60,6 +60,8 @@ npm ci && npm test && npm run coverage
 
 If a step times out on a slow machine, `E2E_WAIT_MS=30000 npm test` gives each wait in the end-to-end tests longer (the default is 15000).
 
+On Linux, CI runs the tests as shards, several jobs at once, and gates the coverage of all of them together (macOS runs them as one job). `npm run test:shard -- 2/4` runs the second of four shards as CI does. The shards are balanced by how long each test file takes, from `tests/timings.json`: `node scripts/test-shard.ts --time` measures them again, which is worth doing when a file has grown a lot slower or faster (a new file gets a typical time until then).
+
 ```bash
 claude plugin test .     # the classic mod's tests, which also cover the shared tag model
 ```

@@ -62,7 +62,9 @@ export async function prepare(opts: { width: number; height: number; variant: Va
       await app.send(SETUP.typo)
       await app.waitFor('in queue', 30_000)
     }
-    // Every reply read: none of the setup counts as new to the user.
+    // Every reply read: none of the setup counts as new to the user. The app's own read clock: a reply
+    // counts as read after at least 3 s in view, ticked each second. Not a wait for ● new to go: a reply
+    // whose top line has scrolled off is unread with no ● new on screen, and would end that wait early.
     await new Promise(r => setTimeout(r, 4_000))
     return { app, variant: opts.variant }
   } catch (e) {
