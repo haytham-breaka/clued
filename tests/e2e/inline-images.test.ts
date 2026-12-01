@@ -122,7 +122,8 @@ describe('inline images', () => {
       const s = await app.waitIdle('[image: sales by month]')
       assert.match(s, /Here is the chart\./)
       assert.equal(where(app, '[image: sales by month]').row - where(app, 'Here is the chart.').row, 2)
-      const out = app.output()
+      // (The keyboard's question, keys.ts, ends in device attributes too: not the images'.)
+      const out = app.output().replace('\x1b[?u\x1b[c', '')
       assert.doesNotMatch(out, /\x1bP0;1;0q|\x1b\]1337;File|\x1b_G|\x1b\[16t|\x1b\[c/)
     }))
 

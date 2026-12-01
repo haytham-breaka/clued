@@ -90,6 +90,7 @@ import { C, cellText, cells, charCells, clip, clipLine, fitHint, lineCells, mark
 import { ALIASES, commandEnd, menuNames, menuRows, styleHead, styleLaidHead } from './command.ts'
 import { bidiMode, bidiSpan, cursorCell, hasRtl, holdColumns, indexAt, inputRow, LTR_BLANK, modeSequences, paragraphDir } from './bidi.ts'
 import type { Hint, Line, Span } from './text.ts'
+import { KeyProtocol, keysMode, normalizeKey } from './keys.ts'
 
 // ---- Options ---------------------------------------------------------------------
 
@@ -3633,6 +3634,8 @@ function openImage(path: string, name: string) {
 
 /** Images and diagrams in Claude's replies, drawn in the chat (inline-images.ts); a click opens one. */
 const inlineImages = new InlineImages({ hint: () => hintOnce('diagrams'), onChange: () => draw(), open: path => openImage(path, 'the image'), size: () => ({ cols: width(), rows: height() }) })
+/** The kitty keyboard protocol, where the terminal has it: ⌥⌫ apart from ⌫ (keys.ts). */
+const keyProto = new KeyProtocol({ write: s => out.write(s), mode: keysMode(process.env), proc: process })
 
 /** The click on `[image N]` in a message sent with these images (paths), when it has an Nth. */
 const imageClick = (paths: readonly string[] | undefined) => (n: number) => {
@@ -4928,7 +4931,7 @@ function keyIn(k: string) {
       S.sel = null
       return draw()
     }
-    if (['\x7f', '\b', '\x1b[3~', '\x1b\x7f', '\x1b\b', '\x1b[127;5u', '\x1b[127;3u', '\x1bd', '\x1b[3;5~', '\x1b[3;3~', '\x17'].includes(k)) {
+    if (['\x7f', '\b', '\x1b[3~', '\x1b\x7f', '\x1b\b', '\x1b[127;5u', '\x1b[127;3u', '\x1bd', '\x1b[3;5~', '\x1b[3;3~', '\x1b[3;9~', '\x17'].includes(k)) {
       if (cutSelection()) return draw()
     }
     if (S.sel?.area !== 'input' || k.startsWith('\x1b') || k < ' ') S.sel = null
@@ -4976,12 +4979,14 @@ function keyIn(k: string) {
     case '\x1b[127;5u':
     case '\x1b[127;3u':
       // Ctrl+Backspace (Windows Terminal sends ^H for it, kitty-style terminals CSI 127;5u) or
-      // Alt+Backspace (⌥⌫ in iTerm2 with Option as Esc+): the word before the cursor.
+      // Alt+Backspace (⌥⌫: CSI 127;3u with the kitty keyboard protocol, as iTerm2 sends it once asked,
+      // keys.ts; ESC DEL with Option as Esc+ or Meta): the word before the cursor.
       deleteWordBack()
       break
     case '\x1bd':
     case '\x1b[3;5~':
     case '\x1b[3;3~':
+    case '\x1b[3;9~': // ⌥Delete in iTerm2 without the keyboard protocol
       deleteWordOn()
       break
     case '\x7f':
@@ -5056,6 +5061,7 @@ function keyIn(k: string) {
     }
     case '\x1bb':
     case '\x1b[1;3D':
+    case '\x1b[1;9D': // ⌥← in iTerm2 without the keyboard protocol
       // On a message (Alt+↑/↓) with nothing typed: back to it. Otherwise a word back.
       if (S.picked && (!S.text || S.search)) {
         const m = S.box.messages.find(x => x.turn.key === S.picked)
@@ -5065,7 +5071,8 @@ function keyIn(k: string) {
       S.cursor = S.text.slice(0, S.cursor).replace(/\S+\s*$/, '').length
       break
     case '\x1bf':
-    case '\x1b[1;3C': {
+    case '\x1b[1;3C':
+    case '\x1b[1;9C': {
       // On a message with nothing typed: its reply. Otherwise a word on.
       if (S.picked && (!S.text || S.search)) {
         openPickedReply()
@@ -5385,7 +5392,12 @@ function input(data: string) {
       draw()
       continue
     }
-    // The terminal's answers to the app's questions (inline-images.ts): no keys.
+    // The terminal's answers to the app's questions (keys.ts, inline-images.ts): no keys.
+    const keysAnswer = keyProto.reply(s)
+    if (keysAnswer) {
+      s = s.slice(keysAnswer)
+      continue
+    }
     const answer = inlineImages.reply(s)
     if (answer) {
       s = s.slice(answer)
@@ -5405,9 +5417,12 @@ function input(data: string) {
       continue
     }
     // Alt+letter keys the app uses come as ESC and the letter: read them as one key (Alt+V would otherwise be Esc, then v).
-    const seq = s.match(/^\x1b\[[0-9;]*[A-Za-z~]|^\x1bO[A-Za-z]|^\x1b[\r\x7f\bbdfrRsvV]|^\x1b(?!\[)/)
+    // So do Alt and an arrow or Delete as ESC and its sequence (Terminal.app with Option as Meta). A
+    // kitty-protocol key (CSI … u) is read as the bytes the app has always read (keys.ts).
+    const seq = s.match(/^\x1b\[[0-9;:]*[A-Za-z~]|^\x1bO[A-Za-z]|^\x1b\x1b\[(?:[ABCDHF]|3~)|^\x1b[\r\x7f\bbdfrRsvV]|^\x1b(?!\[)/)
     if (seq) {
-      key(seq[0] === '\x1bOA' ? '\x1b[A' : seq[0] === '\x1bOB' ? '\x1b[B' : seq[0] === '\x1bOC' ? '\x1b[C' : seq[0] === '\x1bOD' ? '\x1b[D' : seq[0] === '\x1bOH' ? '\x1b[H' : seq[0] === '\x1bOF' ? '\x1b[F' : seq[0])
+      const k = seq[0] === '\x1bOA' ? '\x1b[A' : seq[0] === '\x1bOB' ? '\x1b[B' : seq[0] === '\x1bOC' ? '\x1b[C' : seq[0] === '\x1bOD' ? '\x1b[D' : seq[0] === '\x1bOH' ? '\x1b[H' : seq[0] === '\x1bOF' ? '\x1b[F' : normalizeKey(seq[0])
+      if (k) key(k)
       s = s.slice(seq[0].length)
       continue
     }
@@ -5473,8 +5488,10 @@ function leave(then: () => void) {
   afterLeave.push(then)
   if (swallow) return
   const restore = () => {
+    // The keyboard protocol off while still on the alternate screen: it has its own stack of them.
+    const keysOff = keyProto.leave()
     if (isTerminalOurs) {
-      out.write(inlineImages.hide(true) + BIDI_SEQ.end + '\x1b[?1004l\x1b[?2004l\x1b[?1003l\x1b[?1002l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l')
+      out.write(inlineImages.hide(true) + BIDI_SEQ.end + '\x1b[?1004l\x1b[?2004l\x1b[?1003l\x1b[?1002l\x1b[?1006l\x1b[?1000l\x1b[?25h' + keysOff + '\x1b[?1049l')
       if (process.stdin.isTTY) process.stdin.setRawMode(false)
       isTerminalOurs = false
     }
@@ -5485,8 +5502,8 @@ function leave(then: () => void) {
   }
   swallow = () => {}
   if (!isTerminalOurs || !process.stdin.isTTY) return restore()
-  // The Sixel question asked at the start may not be answered yet: its answer comes first.
-  let left = inlineImages.isAsking ? 2 : 1
+  // The Sixel and keyboard questions asked at the start may not be answered yet: their answers come first.
+  let left = 1 + (inlineImages.isAsking ? 1 : 0) + (keyProto.isAsking ? 1 : 0)
   let got = ''
   const timer = setTimeout(restore, LEAVE_MS)
   swallow = d => {
@@ -5654,6 +5671,8 @@ try {
 // Only now, past what can fail as the app starts, is the terminal asked about itself (its cell
 // size, and whether it draws Sixel): its answers are read as the app runs, or taken in as it leaves.
 if (!quitting) {
+  // Whether it has the kitty keyboard protocol: asked first, so its device attributes answer first.
+  keyProto.start()
   out.write(inlineImages.queries())
   // A terminal that doesn't answer whether it draws Sixel in 2 s: no images.
   setTimeout(() => inlineImages.giveUp(), 2000).unref()

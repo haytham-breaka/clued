@@ -8,7 +8,7 @@ Back to the [README](../README.md) · [Using clued](usage.md) · [Commands](comm
 | Esc | back to the chat from an agent's, request's, job's, command's or the game's view, `/setup`, `/feedback` or `/review` (also `← back` at the start of its title line); else end a search, cancel a reply, close the `?` legend, dismiss Claude's question, or interrupt Claude. An Esc right after one of these closed (within a second, or when the Esc before it closed something) never interrupts Claude: it says "Esc again to interrupt Claude", and the next Esc does |
 | Ctrl+C | clear the input or interrupt; twice to quit |
 | Alt+↑ / Alt+↓ | go through your recent messages; the chat scrolls to each |
-| Alt+→ / Alt+← | from a message to its reply, and back |
+| Alt+→ / Alt+← | on a message (Alt+↑/↓) with nothing typed: from it to its reply, and back. While you type: jump words |
 | Alt+R | reply to the reply you are on: the one Alt+→, Ctrl+N or a click in the panel went to, or the reply to the message Alt+↑/↓ picked; else Claude's latest. The chat goes to it, and the reply quotes it, as `↩ reply` under it does |
 | Alt+S | save the message Alt+↑/↓ picked to get back to later, or unsave it |
 | Ctrl+F | search your messages |
@@ -19,9 +19,9 @@ Back to the [README](../README.md) · [Using clued](usage.md) · [Commands](comm
 | Shift+Tab | next permission mode (default, accept edits, plan, and bypass or auto when you started in it), shown under the status line |
 | ↑ in an empty box | take back your last message to edit, while Claude hasn't read it: in its hold time, in queue, or queued in Claude Code. Its text, images and reply come back in the box. Once Claude has it, ↑ goes to earlier messages |
 | ↑ / ↓ | move between rows of a long message; from the top row, earlier messages |
-| Ctrl+← / Ctrl+→ | jump words |
+| Ctrl+← / Ctrl+→, Alt+← / Alt+→ (⌥← / ⌥→) | jump words |
 | Ctrl+Backspace / Alt+Backspace (⌥⌫) | delete the word before the cursor (Ctrl+W: up to the last space) |
-| Ctrl+Delete / Alt+D | delete the word after the cursor |
+| Ctrl+Delete / Alt+Delete (⌥⌦, fn+⌥⌫ on a laptop) / Alt+D | delete the word after the cursor |
 | Ctrl+V or Alt+V | add the image on the clipboard |
 | PgUp / PgDn | scroll |
 
@@ -36,6 +36,22 @@ In `/review`, ↑↓ scroll a line, PgUp/PgDn (or Space) a page, Home and End go
 In the game (Ctrl+G), the arrows or WASD steer, Space pauses and plays on (or starts a new run after one ends), and Enter starts a new run too. Every other key goes to the game and does nothing, so nothing reaches the input box; Esc, Ctrl+G or `← back` goes back to the chat. Ctrl+C still interrupts Claude.
 
 On the `/model` card (`/effort` opens it too), ↑/↓ (or a number) picks a model, ←/→ changes the effort, and Enter or a click switches. Esc cancels.
+
+## Option (⌥) on a Mac
+
+Ctrl+Backspace and Ctrl+W delete a word in every terminal, with no setting. For the Option keys (⌥⌫, ⌥← / ⌥→, ⌥⌦):
+
+- **iTerm2 3.5.12 or later works with no setting** (Option left at its default, Normal). iTerm2 has the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/): as clued starts, it asks the terminal for it, and once the terminal says yes, iTerm2 sends ⌥⌫ apart from ⌫. ⌥ with a letter still types what macOS makes of it (∫ for ⌥B), as before. clued turns the protocol off again whenever it gives the terminal back: when it quits, reloads, stops on an error, or is suspended.
+- **Other terminals with the protocol** (kitty, Ghostty, WezTerm and others) are asked the same way. If ⌥⌫ still deletes one letter in one of them, set its Option key to act as Alt.
+- **Terminal.app** doesn't have the protocol: turn on Settings › Profiles › Keyboard › **Use Option as Meta key**. ⌥← and ⌥→ work without it.
+- **An older iTerm2:** Settings › Profiles › Keys › General › **Left Option key: Esc+** (and the right one too, if you use it). ⌥← and ⌥→ work without it.
+- **Inside tmux** (or screen), clued gets what tmux sends, and tmux doesn't have the protocol: use the setting for your terminal above, so ⌥⌫ reaches tmux as Esc and Backspace.
+
+On Windows Terminal and Linux terminals, Alt is Alt: Alt+Backspace and Alt+← / Alt+→ work as they always did.
+
+With Option as Meta or Esc+, ⌥ and a letter no longer type characters like ∫ or é: that is the trade the setting makes, in every app.
+
+If a terminal misbehaves after clued asks it (keys that do nothing, or odd characters as clued starts), start clued with `CLUED_KEYS=legacy` (for example `export CLUED_KEYS=legacy` in `~/.zshrc`): clued then never asks, and the keys work as they did before. `CLUED_KEYS=kitty` turns the protocol on without asking, for a terminal that has it but whose answer doesn't reach clued.
 
 ## Selecting text
 
