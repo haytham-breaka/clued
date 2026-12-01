@@ -42,6 +42,7 @@ export const ABOUT: Record<string, { args?: string; about: string }> = {
   login: { args: '[console | sso | add]', about: 'sign in to Claude Code: a Claude subscription, the Anthropic Console or SSO, in your browser; add: another account, beside this one' },
   logout: { about: 'sign out of Claude Code, this session\'s account (the first one: plain claude too), after a y' },
   account: { args: '[name]', about: 'your Claude accounts; with a name, a new session here signed in as that account' },
+  sessions: { about: 'every session: this one, the others running in the background (by account), and those stopped lately; Enter opens one here, t in a new tab (Ctrl+T too)' },
   setup: { about: 'the optional extras: the diagram tool, the font for Arabic in Windows Terminal, the notification click; each installed after a yes' },
   feedback: { args: '[text]', about: 'report a bug or suggest an idea: privacy check and preview, nothing is posted for you; GitHub\'s new-issue page opens filled in for you to submit' },
   review: { args: '[number | link]', about: 'review a GitHub pull request here: its overview, checks and every file\'s diff (alone: the PR of this branch; needs gh)' },
@@ -197,7 +198,7 @@ export function helpLines(own: string[], f: Facts, width: number): Line[] {
   out.push([], [{ text: 'Claude Code', style: { bold: true, fg: C.claudeName } }, { text: '  sent to the session, as you type them', style: { fg: C.faint } }])
   if (theirs.length) out.push(...commandRows(theirs.map(c => ({ name: c.name, ...(c.argumentHint ? { args: c.argumentHint } : {}), ...(c.description ? { about: c.description } : {}) })), width))
   else out.push([{ text: 'Claude Code\'s commands show here once it has started: send a message first.', style: { fg: C.faint, italic: true } }])
-  out.push([], ...wrap([{ text: 'Every other slash command goes to Claude Code. Shift+Tab changes the permission mode. ↑ in an empty box (or Ctrl+Z) takes your last message back to edit, while Claude hasn\'t read it yet. Ctrl+G opens a game to play while Claude works. Esc closes this.', style: { fg: C.faint } }], width))
+  out.push([], ...wrap([{ text: 'Every other slash command goes to Claude Code. Shift+Tab changes the permission mode. ↑ in an empty box (or Ctrl+Z) takes your last message back to edit, while Claude hasn\'t read it yet. Ctrl+G opens a game to play while Claude works. Ctrl+T shows every session. Esc closes this.', style: { fg: C.faint } }], width))
   return out
 }
 

@@ -226,6 +226,19 @@ clued runs each session in a process of its own, and the window shows it. Closin
 
 The sessions running in the background are listed in `~/.clued/run/`, each with its log (errors only, never what you or Claude wrote).
 
+### Every session: Ctrl+T
+
+Ctrl+T (or `/sessions`) shows every session in the chat's place: this one, the others running in the background or in other windows, and those that stopped lately (up to 30, for two weeks). With one Claude account they go by state: `Waiting on you`, `Working`, `Done`, `Idle and recent`. With several, by account (`personal  you@example.com · Claude Max`, how many wait on you and work, how many sessions), each by state. Each session is two lines: its state, folder and title (your first message), how long it has been that way, its unread replies and cost; under it, the question it waits on, what it is doing (`Bash · npm test · 2 agents`) or the start of Claude's last reply, and `this window`, `open in another tab` or `not running`. The filters over it (`all`, `✋ waiting`, `⏳ working`, `✓ unread`, `○ idle`) show their counts, and a click picks one.
+
+- **↑/↓** (or `j`/`k`) pick one, as does a click; a click on the one picked opens it.
+- **Enter** takes this window to it: this session keeps running in the background, and Ctrl+T there brings you back. One that stopped starts again first, in the background, in its folder and as its account. On the session in this window, Enter goes back to the chat.
+- **t** opens it in a new tab of this terminal: tmux, Windows Terminal (from WSL), WezTerm, kitty, iTerm2 or Terminal on macOS. In another terminal, `clued attach <id>` is copied for you to run in one.
+- **w** shows only those waiting on you (again: all); **a** all; **Tab** the next filter; **/** searches folders, titles, questions and accounts (Enter keeps the search, Esc clears it).
+- **x** stops one (asked first, `y`/`n`, while Claude works or waits on you there); it shows as `not running` after, and Enter opens it again. The one in this window stops with `/exit`.
+- **Esc**, `q`, Ctrl+T or `← back` go back to the chat.
+
+The panel has an `Other sessions` section while others run: each one with its state and title (or its question), by account when there are several, a click away, and `all sessions  Ctrl+T` under them. In `clued --direct` (or with `CLUED_BACKGROUND=off`) the window runs its session itself, so Enter can't take it elsewhere: it says how to open the one picked instead.
+
 ## Updates
 
 clued runs straight from its git clone, so a running clued keeps the code it started with until you `/reload`. It never reloads by itself: a reload stops the agents and background commands that are running (they show ■ stopped, with ▶ continue).

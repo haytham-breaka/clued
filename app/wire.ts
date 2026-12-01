@@ -40,9 +40,12 @@ export type Frame = { type: number; payload: Buffer }
 export type Hello = { v: number; token: string; env: Record<string, string>; cols: number; rows: number }
 /** `panic`: what the client writes to give the terminal back if the connection drops without a bye. */
 export type Welcome = { v: number; panic: string }
-export type ByeReason = 'detached' | 'stopped' | 'taken' | 'crashed' | 'reload'
-/** `print`: a line for the shell once the terminal is given back; `code`: the client's exit status. */
-export type Bye = { reason: ByeReason; print?: string; code?: number }
+export type ByeReason = 'detached' | 'stopped' | 'taken' | 'crashed' | 'reload' | 'switch'
+/**
+ * `print`: a line for the shell once the terminal is given back; `code`: the client's exit status.
+ * `to` (switch): the holder the window attaches to next (the all-sessions screen's Enter).
+ */
+export type Bye = { reason: ByeReason; print?: string; code?: number; to?: string }
 export type Size = { cols: number; rows: number }
 
 /** The most one frame may carry: a frame of a long chat is about 13 KB, a paste or an image more. */

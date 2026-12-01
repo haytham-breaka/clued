@@ -85,7 +85,9 @@ test('a second window takes the session from the first, which is given back with
     const until = Date.now() + 10_000
     while (alive(h!.pid) && Date.now() < until) await sleep(50)
     assert.ok(!alive(h!.pid))
-    assert.deepEqual(readdirSync(runDir(app.home)).filter(f => !f.startsWith('.')), ['by-session'])
+    assert.deepEqual(readdirSync(runDir(app.home)).filter(f => !f.startsWith('.')), ['by-session', 'recent'])
+    // Kept as stopped lately, for the all-sessions screen (Ctrl+T).
+    assert.equal(readdirSync(join(runDir(app.home), 'recent')).length, 1)
     // Its session is free again for another holder.
     assert.deepEqual(readdirSync(join(runDir(app.home), 'by-session')), [])
   })

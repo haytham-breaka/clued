@@ -98,6 +98,10 @@ export type Entry = {
   error?: string
   /** The Claude account it runs as (app/accounts.ts); none: the default one. */
   account?: string
+  /** The first line of Claude's last reply, for the all-sessions screen (app/sessions.ts). */
+  lastReply?: string
+  /** What it is doing while it works: "Bash · npm test · 2 agents". */
+  doing?: string
 }
 
 const entryPath = (dir: string, hid: string) => join(dir, `${hid}.json`)
@@ -139,6 +143,49 @@ export function removeEntry(dir: string, e: Pick<Entry, 'hid' | 'sock'>, keepLog
 }
 
 const endedDir = (dir: string) => join(dir, 'ended')
+const recentDir = (dir: string) => join(dir, 'recent')
+/** How many stopped sessions the all-sessions screen keeps, and for how long. */
+const RECENT_MAX = 30
+const RECENT_MS = 14 * 86_400_000
+
+/**
+ * A holder that stopped as asked (/exit, clued stop): its entry kept in run/recent by its session, so
+ * the all-sessions screen lists it as not running, with how to open it again. The newest 30, two weeks.
+ */
+export function noteRecent(dir: string, e: Entry, now = Date.now()) {
+  if (!e.sessionId || !/^[\w-]{1,100}$/.test(e.sessionId)) return
+  try {
+    ensureDir(recentDir(dir))
+    writeAtomic(join(recentDir(dir), `${e.sessionId}.json`), JSON.stringify({ ...e, token: '', attached: false, lastChangeAt: now }), 0o600)
+    const all = recentEntries(dir, now)
+    for (const old of all.slice(RECENT_MAX)) forgetRecent(dir, old.sessionId!)
+  } catch {}
+}
+
+/** The stopped sessions run/recent keeps, newest first (older than two weeks: gone). */
+export function recentEntries(dir: string, now = Date.now()): Entry[] {
+  let names: string[]
+  try {
+    names = readdirSync(recentDir(dir))
+  } catch {
+    return []
+  }
+  const out: Entry[] = []
+  for (const n of names.filter(n => n.endsWith('.json'))) {
+    try {
+      const e = JSON.parse(readFileSync(join(recentDir(dir), n), 'utf8')) as Entry
+      if (!e || typeof e.cwd !== 'string' || e.sessionId !== n.slice(0, -5)) continue
+      if (now - (e.lastChangeAt ?? 0) > RECENT_MS) rmSync(join(recentDir(dir), n), { force: true })
+      else out.push(e)
+    } catch {}
+  }
+  return out.sort((a, b) => (b.lastChangeAt ?? 0) - (a.lastChangeAt ?? 0))
+}
+
+/** A session running again (or opened): no longer listed as stopped. */
+export function forgetRecent(dir: string, sid: string) {
+  if (/^[\w-]{1,100}$/.test(sid)) rmSync(join(recentDir(dir), `${sid}.json`), { force: true })
+}
 
 /**
  * The entries of holders that ended without stopping (the machine restarted, one was killed), each

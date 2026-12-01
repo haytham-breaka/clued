@@ -158,6 +158,8 @@ const pulseText = (pulse: Pulse | undefined, now: number, plain?: string, short 
 export const FOLDED = 7
 
 export type PanelCtx = {
+  /** The other sessions running (app/sessions.ts otherRows), for its width and its rows' width. */
+  others?: (width: number, rowWidth: number) => { header: Line; rows: Line[]; footer: Line } | undefined
   /** Messages you saved to get back to later; a click goes to one, ✕ unsaves it. */
   saved?: readonly Saved[]
   openSaved?: (anchor: string) => void
@@ -685,6 +687,10 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       ])),
       ...(waiting.length > 1 ? { footer: [row(width, [{ text: '    dismiss all', style: { fg: C.gray }, action: () => p.dismiss(waiting.map(w => w.id)) }])] } : {}),
     })
+
+  // ---- The other sessions running (in the background, or in other windows): a click opens one here.
+  const others = p.others?.(width, iw)
+  if (others) sections.push({ id: 'others', cap: 8, header: [others.header], rows: others.rows, footer: [others.footer] })
 
   // ---- Messages you saved to get back to later, newest first. ✕ unsaves one; a click goes to it. Its
   // other tab, Artifacts, is what Claude made in this session (with nothing saved, the only one).

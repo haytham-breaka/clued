@@ -104,10 +104,14 @@ import type { Hint, Line, Span } from './text.ts'
 import { KeyProtocol, SHIFT_ENTER, keysMode, normalizeKey } from './keys.ts'
 import { serve, TtyTerm } from './term.ts'
 import type { SocketTerm, Term } from './term.ts'
-import { claimSession, ensureDir, entries, HID, logPath, markEnded, newToken, releaseSession, removeEntry, runDir, sockPath, writeEntry } from './run-dir.ts'
+import { claimSession, ensureDir, entries, forgetRecent, HID, isLive, logPath, markEnded, newHid, newToken, noteRecent, pidAlive, readEntry, recentEntries, releaseSession, removeEntry, runDir, sockPath, writeEntry } from './run-dir.ts'
 import { awayFor, COLOURS, detachText } from './background.ts'
 import type { Entry } from './run-dir.ts'
 import { freshInterop } from './wsl-interop.ts'
+import { counts as sessCounts, FILTERS as SESS_FILTERS, folderName, itemsOf, newTabCommand, newView as newSessionsView, otherRows, sessionsBanner, sessionsHint, sessionsLines } from './sessions.ts'
+import type { Acts as SessActs, Item as SessItem, SessionsView } from './sessions.ts'
+import type { AccountHead } from './background.ts'
+import { holderCommand } from './attach.ts'
 import { addAccount, claudeHome, currentAccount, deleteAccount, findAccount, lastSessionAnywhere, linkStates, listAccounts, noteDetails, overrideVar, sessionAccount, useAccount } from './accounts.ts'
 import { planOf } from './login.ts'
 import { VERSION as WIRE_VERSION } from './wire.ts'
@@ -366,6 +370,8 @@ const S = {
   isGameOpen: false,
   /** /setup's view, open in the chat's place. */
   setupView: null as SetupView | null,
+  /** Every session (Ctrl+T, /sessions), in the chat's place: app/sessions.ts. */
+  sessionsView: null as SessionsView | null,
   /** /feedback's view, open in the chat's place. */
   bugView: null as BugView | null,
   /** /review's view of a pull request, open in the chat's place. */
@@ -379,7 +385,7 @@ const S = {
 }
 
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-const OUR_COMMANDS = ['clear', 'resume', 'model', 'effort', 'reload', 'update', 'detach', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'feedback', 'review', 'hold', 'queue', 'demo', 'btw', 'game', 'login', 'logout', 'account']
+const OUR_COMMANDS = ['sessions', 'clear', 'resume', 'model', 'effort', 'reload', 'update', 'detach', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'feedback', 'review', 'hold', 'queue', 'demo', 'btw', 'game', 'login', 'logout', 'account']
 /** /btw side questions: their own Claude Code each, their answers asides in the chat. */
 const btw = new Btw(() => draw())
 /** clued's own /help, /status, /plan, /diff, /copy and /export (headless Claude Code refuses them): cards in the chat. */
@@ -940,7 +946,7 @@ const agentOf = (parent: string) => S.agents.get(parent) ?? [...S.agents.values(
 
 /** Back to the main chat from an agent's, a request's, the game's, /setup's, /feedback's or /review's view. */
 function closeAgent() {
-  if (!S.agentView && !S.requestView && !S.jobView && !S.isGameOpen && !S.setupView && !S.bugView && !S.review) return
+  if (!S.agentView && !S.requestView && !S.jobView && !S.isGameOpen && !S.setupView && !S.sessionsView && !S.bugView && !S.review) return
   S.closedAt = Date.now()
   leaveGame()
   S.agentView = ''
@@ -958,8 +964,9 @@ let game: Game | null = null
 
 /** Opens the game in the chat's place, as a view: ← back or Esc closes it. */
 function openGame() {
-  if (!S.agentView && !S.requestView && !S.jobView && !S.setupView && !S.bugView && !S.review) S.mainScroll = S.chatScroll
+  if (!S.agentView && !S.requestView && !S.jobView && !S.setupView && !S.sessionsView && !S.bugView && !S.review) S.mainScroll = S.chatScroll
   S.setupView = null
+  S.sessionsView = null
   closeBug()
   closeReview()
   S.agentView = ''
@@ -971,8 +978,9 @@ function openGame() {
 
 /** The game's view closes (and /setup's and /feedback's, which no other view stays open with): a run being played pauses, to play on when it opens again. */
 function leaveGame() {
-  if (S.setupView || S.bugView || S.review) S.chatScroll = S.mainScroll
+  if (S.setupView || S.sessionsView || S.bugView || S.review) S.chatScroll = S.mainScroll
   S.setupView = null
+  S.sessionsView = null
   closeBug()
   closeReview()
   if (!S.isGameOpen) return
@@ -1072,7 +1080,7 @@ function stepHint(): boolean {
     now: Date.now(),
     working: S.isWorking,
     asking: S.asks.length > 0 || S.permissions.length > 0,
-    viewOpen: !!(S.agentView || S.requestView || S.jobView || S.isGameOpen || S.setupView || S.bugView || S.review || S.picker),
+    viewOpen: !!(S.agentView || S.requestView || S.jobView || S.isGameOpen || S.setupView || S.sessionsView || S.bugView || S.review || S.picker),
     hasText: S.text !== '',
     lastKeyAt: lastInputAt,
     plays: gamePlays,
@@ -1229,6 +1237,240 @@ function setupKey(k: string): boolean {
   else if (k === '\x1b[B') moveAt(v, 1)
   else if (/^[1-9]$/.test(k)) void pickExtra(v, Math.min(Number(k), v.rows?.length ?? 1) - 1)
   else if (k === '\r') void pickExtra(v, v.at)
+  draw()
+  return true
+}
+
+// ---- Every session (Ctrl+T, /sessions): this one, the others running, those stopped lately ----
+
+/** The sessions as the run folder says now (refreshSessions), and in the order the view's keys go. */
+let sessionItems: SessItem[] = []
+let sessionsOrder: SessItem[] = []
+/** Each running one's entry, by holder id (its pid, to stop it). */
+let sessionEntries = new Map<string, Entry>()
+/** The accounts, as the view and the panel head their sessions. */
+let sessionHeads: AccountHead[] = []
+
+/** Reads the run folder again: true when what it shows changed. */
+function refreshSessions(): boolean {
+  const dir = runDir()
+  const live = entries(dir).filter(e => pidAlive(e.pid))
+  const accounts = listAccounts()
+  const items = itemsOf(live, recentEntries(dir), SERVE ?? '', accounts[0]!.name)
+  const was = JSON.stringify([sessionItems, sessionHeads])
+  sessionItems = items
+  sessionEntries = new Map(live.map(e => [e.hid, e]))
+  sessionHeads = accounts.map(a => ({ name: a.name, ...(a.email ? { email: a.email } : {}), ...(a.plan ? { plan: a.plan } : {}) }))
+  return JSON.stringify([sessionItems, sessionHeads]) !== was
+}
+
+/** Opens every session in the chat's place: ← back, Esc or Ctrl+T closes it. */
+function openSessions() {
+  leaveGame()
+  if (!S.agentView && !S.requestView && !S.jobView) S.mainScroll = S.chatScroll
+  S.agentView = ''
+  S.requestView = ''
+  S.jobView = ''
+  S.chatScroll = 0
+  refreshSessions()
+  S.sessionsView = newSessionsView()
+  // The order the keys go, and the one picked, before the first frame (its footer names its keys).
+  sessionsOrder = sessionsLines(S.sessionsView, sessionItems, sessionHeads, 80, Date.now(), sessionActs).order
+  draw()
+}
+
+const sessionActs: SessActs = {
+  pick: key => {
+    const v = S.sessionsView
+    if (!v) return
+    v.at = Math.max(0, sessionsOrder.findIndex(i => i.key === key))
+    draw()
+  },
+  open: key => openSession(sessionItems.find(i => i.key === key)),
+  filter: f => {
+    const v = S.sessionsView
+    if (!v) return
+    v.filter = f
+    v.at = 0
+    draw()
+  },
+  search: () => {
+    if (!S.sessionsView) return
+    S.sessionsView.isSearching = true
+    draw()
+  },
+  back: () => closeAgent(),
+}
+
+/** The node and attach.ts a new tab runs `attach <id>` with. */
+const attachArgv = (hid: string) => [process.execPath, '--no-warnings', fileURLToPath(new URL('./attach.ts', import.meta.url)), 'attach', hid]
+
+/**
+ * A stopped session running again, in the background: a holder of its own in its folder, as its
+ * account (main.ts --serve <new id> --resume). Its id, once it listens; undefined if it doesn't in 20 s.
+ */
+async function startStopped(i: SessItem): Promise<string | undefined> {
+  const dir = runDir()
+  const hid = newHid()
+  try {
+    ensureDir(dir)
+    const log = openSync(logPath(dir, hid), 'w', 0o600)
+    const argv = [process.execPath, '--no-warnings', fileURLToPath(import.meta.url), '--serve', hid, '--resume', i.sessionId!, ...(findAccount(i.account) ? ['--account', i.account] : [])]
+    const [cmd, ...args] = holderCommand(argv)
+    const child = spawn(cmd!, args, { cwd: i.cwd, env: process.env, detached: true, stdio: ['ignore', log, log] })
+    child.on('error', () => {})
+    child.unref()
+    closeSync(log)
+  } catch {
+    return undefined
+  }
+  const until = Date.now() + 20_000
+  while (Date.now() < until) {
+    const e = readEntry(dir, hid)
+    if (e && (await isLive(e))) return hid
+    await new Promise(r => setTimeout(r, 100))
+  }
+  return undefined
+}
+
+/**
+ * Enter on a session: this window goes to it (this session keeps running in the background). One
+ * stopped starts again first. This one: back to the chat.
+ */
+async function openSession(i: SessItem | undefined) {
+  if (!i) return
+  if (i.where === 'this') return closeAgent()
+  const t = term
+  if (!SERVE || !t || t.isLocal) return toast(`This window runs clued itself, not a background session: t opens ${folderName(i.cwd)} in a new tab${i.hid ? `, or clued attach ${i.hid.slice(0, 4)} in a shell` : ''}.`)
+  let hid = i.hid
+  if (!hid) {
+    toast(`Opening “${clip(i.title || folderName(i.cwd), 40)}” again…`)
+    hid = await startStopped(i)
+    if (!hid) return toast('It didn\'t start: clued --resume in its folder opens it.')
+  }
+  switchWindow(hid)
+}
+
+/** This window to holder `to`: it leaves this session running, and the window attaches there (app/attach.ts). */
+function switchWindow(to: string) {
+  const t = term
+  if (!t || t.isLocal || quitting) return
+  S.sessionsView = null
+  lookedAway()
+  leave(() => {
+    t.end({ reason: 'switch', to })
+    if (term === t) term = null
+    saveEntry(true)
+  })
+}
+
+/** t on a session: it opens in a new tab of this terminal (one stopped starts again first). */
+async function sessionTab(i: SessItem | undefined) {
+  if (!i) return
+  if (i.where === 'this') return toast('This is the session in this window.')
+  let hid = i.hid
+  if (!hid) {
+    toast(`Opening “${clip(i.title || folderName(i.cwd), 40)}” again…`)
+    hid = await startStopped(i)
+    if (!hid) return toast('It didn\'t start: clued --resume in its folder opens it.')
+  }
+  const env = term?.env ?? process.env
+  const c = newTabCommand(env, attachArgv(hid), i.cwd, process.env.WSL_DISTRO_NAME ?? '')
+  const manual = `clued attach ${hid}`
+  if (!c) return copyText(manual, `No new tab here: ${manual} (copied) in a new tab opens it.`)
+  const child = spawn(c.cmd, c.args, { cwd: i.cwd, env: { ...process.env, ...(env.TMUX ? { TMUX: env.TMUX } : {}), ...(c.cmd === 'wt.exe' ? { WSL_INTEROP: freshInterop(env.WSL_INTEROP) ?? process.env.WSL_INTEROP ?? '' } : {}) }, stdio: 'ignore', detached: true })
+  child.on('error', () => copyText(manual, `The new tab didn't open: ${manual} (copied) in one opens it.`))
+  child.on('exit', code => code && copyText(manual, `The new tab didn't open: ${manual} (copied) in one opens it.`))
+  child.unref()
+  toast(`Opening ${folderName(i.cwd)} in a new tab…`)
+}
+
+/** x on a session: it stops (asked first while Claude works or waits on you). */
+function sessionStop(i: SessItem | undefined, sure = false) {
+  const v = S.sessionsView
+  if (!i || !v) return
+  if (i.state === 'stopped') return toast('It isn\'t running.')
+  if (i.where === 'this') return toast('This is the session in this window: /exit stops it.')
+  if (!sure && (i.state === 'working' || i.state === 'waiting')) {
+    v.stopping = i.key
+    return draw()
+  }
+  delete v.stopping
+  const e = sessionEntries.get(i.key)
+  if (e) {
+    try {
+      process.kill(e.pid, 'SIGTERM')
+    } catch {}
+  }
+  toast(`Stopped “${clip(i.title || folderName(i.cwd), 40)}”.${i.sessionId ? ' Enter on it opens it again.' : ''}`)
+  setTimeout(() => refreshSessions() && draw(), 1500).unref()
+}
+
+// The other sessions, read again every 2 s: the panel and this view follow them.
+refreshSessions()
+setInterval(() => {
+  if (refreshSessions()) draw()
+}, 2000).unref()
+
+/** Where the list starts in its view (its first line shown), kept as the keys move. */
+let sessionsTop = 0
+
+/**
+ * Every session's lines, top down (blank lines under them to fill the view), scrolled so the picked
+ * one shows whole.
+ */
+function sessionsBody(v: SessionsView, width: number, rows: number): Line[] {
+  const { lines, keys, order } = sessionsLines(v, sessionItems, sessionHeads, width, Date.now(), sessionActs)
+  sessionsOrder = order
+  const picked = order[v.at]?.key
+  const first = keys.indexOf(picked)
+  const last = keys.lastIndexOf(picked)
+  if (first >= 0) {
+    if (last >= sessionsTop + rows) sessionsTop = last - rows + 1
+    // The group's head with the first of its sessions.
+    if (first < sessionsTop) sessionsTop = Math.max(0, first - (v.at === 0 ? first : 2))
+  }
+  sessionsTop = Math.max(0, Math.min(sessionsTop, lines.length - rows))
+  const out = lines.slice(sessionsTop, sessionsTop + rows)
+  while (out.length < rows) out.push([])
+  S.chatScroll = 0
+  return out
+}
+
+/** Keys while every session shows: it takes them all but Ctrl+C and Ctrl+D (false: the app handles those). */
+function sessionsKey(k: string): boolean {
+  const v = S.sessionsView!
+  if (k === '\x03' || k === '\x04') return false
+  lastInputAt = Date.now()
+  S.quitArmed = false
+  const picked = sessionsOrder[v.at]
+  if (v.stopping) {
+    const i = sessionItems.find(x => x.key === v.stopping)
+    if (k === 'y' || k === 'Y') sessionStop(i, true)
+    else delete v.stopping
+    return draw(), true
+  }
+  if (v.isSearching) {
+    if (k === '\r' || k === '\x1b[B' || k === '\x1b[A') v.isSearching = false
+    else if (k === '\x1b') {
+      v.isSearching = false
+      v.query = ''
+    } else if (k === '\x7f' || k === '\b') v.query = v.query.slice(0, -1)
+    else if (k === '\x15') v.query = ''
+    else if (!/[\x00-\x1f\x7f]/.test(k)) v.query = (v.query + k).slice(0, 60)
+    v.at = 0
+    return draw(), true
+  }
+  if (k === '\x1b' || k === 'q' || k === '\x14') return closeAgent(), true
+  if (k === '\x1b[A' || k === 'k') v.at = Math.max(0, v.at - 1)
+  else if (k === '\x1b[B' || k === 'j') v.at = Math.min(Math.max(0, sessionsOrder.length - 1), v.at + 1)
+  else if (k === '\r') void openSession(picked)
+  else if (k === 't') void sessionTab(picked)
+  else if (k === 'w') sessionActs.filter(v.filter === 'waiting' ? 'all' : 'waiting')
+  else if (k === 'a') sessionActs.filter('all')
+  else if (k === '\t') sessionActs.filter(SESS_FILTERS[(SESS_FILTERS.indexOf(v.filter) + 1) % SESS_FILTERS.length]!)
+  else if (k === 'x') sessionStop(picked)
+  else if (k === '/') v.isSearching = true
   draw()
   return true
 }
@@ -1874,7 +2116,7 @@ function endWriting(v: ReviewView) {
 }
 
 /** The review behind the chat after an ask (its panel shows in the chat), when the chat itself is in view. */
-const reviewBehind = (): ReviewView | null => (S.reviewBack && !S.review && !S.agentView && !S.requestView && !S.jobView && !S.isGameOpen && !S.setupView && !S.bugView ? reviewKept : null)
+const reviewBehind = (): ReviewView | null => (S.reviewBack && !S.review && !S.agentView && !S.requestView && !S.jobView && !S.isGameOpen && !S.setupView && !S.sessionsView && !S.bugView ? reviewKept : null)
 
 /** The review's panel in the chat: each click goes back to the review first. */
 const backActs: ReviewActs = {
@@ -4557,6 +4799,12 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
     L.push([{ text: '─'.repeat(w), style: { fg: C.faint } }], reviewFooter(S.review, w, reviewFile(S.review) >= 0))
     return { lines: L }
   }
+  // Every session: its keys in the box's place.
+  if (S.sessionsView) {
+    const hint = sessionsHint(S.sessionsView, sessionsOrder[S.sessionsView.at], w)
+    L.push([{ text: '─'.repeat(w), style: { fg: C.faint } }], clipLine(hint.map(h => ({ text: h.text, style: h.bold ? { bold: true, fg: C.white } : { fg: C.gray } })), w))
+    return { lines: L }
+  }
   // Reply bar
   if (S.replyTo && !S.review) {
     const r = S.replyTo
@@ -4820,7 +5068,7 @@ function paint() {
   // The rows shown whole (pointed at, picked) change its lines: a frame kept for another would be stale.
   const isPickGrown = !!S.picked && (!S.text || !!S.search)
   const panelKey = `${W}|${H}|${pw}|${sysJobs.version}|${S.isSysTab}|${isSysAll()}|${S.panelGrow}|${isPickGrown ? S.picked : ''}`
-  const keepPanel = spinOnly && !S.setupView && !S.review && !reviewBehind() && panelCache?.key === panelKey && Date.now() - panelCache.at < 1000
+  const keepPanel = spinOnly && !S.setupView && !S.sessionsView && !S.review && !reviewBehind() && panelCache?.key === panelKey && Date.now() - panelCache.at < 1000
   if (!keepPanel) refreshBox()
   const lostTurns = new Set(S.box.messages.filter(m => m.state === 'lost').map(m => m.turn))
   const replyByTurn = new Map(S.box.messages.filter(m => m.replyId).map(m => [m.turn, m.replyId!]))
@@ -4839,6 +5087,7 @@ function paint() {
     refreshClaudePrs()
     const { lines, head, lists } = panelLines(
       {
+        others: (w, rw) => otherRows(sessionItems, sessionHeads, w, rw, Date.now(), key => void openSession(sessionItems.find(i => i.key === key)), openSessions),
         isResultsOnly: S.isResultsOnly,
         isWorking: S.isWorking,
         spin: SPIN[S.spinAt % SPIN.length]!,
@@ -4960,7 +5209,11 @@ function paint() {
     else if (size) resize(game!, size.w, size.h)
     else if (game?.state === 'playing') game.state = 'paused'
   }
-  const banner: Line | undefined = S.review
+  const sessView = S.sessionsView
+  const sessBanner = sessView ? sessionsBanner(sessView, sessionItems, sessionHeads, cw - 1, sessionActs) : undefined
+  const banner: Line | undefined = sessBanner
+    ? sessBanner[0]
+    : S.review
     ? reviewBanner(S.review, cw - 1, reviewActs)
     : S.bugView
     ? [
@@ -5019,7 +5272,8 @@ function paint() {
     : S.reviewBack
     ? reviewBackBanner(S.reviewBack, cw - 1)
     : undefined
-  const top = banner ? 1 : 0
+  // Every session's banner has a second row: its filters.
+  const top = sessBanner ? 2 : banner ? 1 : 0
   S.chatTop = top
   const chatRows = Math.max(3, H - status.length - bottom.lines.length - top)
   const ctx: Parameters<typeof chatLines>[0] = {
@@ -5084,10 +5338,10 @@ function paint() {
   // The main chat is laid out on every frame, each message copied from the last frame when nothing
   // it shows can have changed (see chatEpoch). The other views reuse their layout on the spinner's frames.
   const isMainChat = !shell && !job && !sysEntry && !(req && reqInfo) && !inside
-  const reuse = !isMainChat && !S.isGameOpen && !S.setupView && !S.bugView && !S.review && spinOnly && chatCache?.key === viewKey && Date.now() - chatCache.at < 1000
+  const reuse = !isMainChat && !S.isGameOpen && !S.setupView && !S.sessionsView && !S.bugView && !S.review && spinOnly && chatCache?.key === viewKey && Date.now() - chatCache.at < 1000
   spinOnly = false
   // The game's frames lay out no chat: only the game, 10 times a second.
-  if (!reuse && !S.isGameOpen && !S.setupView && !S.bugView && !S.review)
+  if (!reuse && !S.isGameOpen && !S.setupView && !S.sessionsView && !S.bugView && !S.review)
     chatCache = {
       key: viewKey,
       at: Date.now(),
@@ -5157,11 +5411,13 @@ function paint() {
         anchors: {},
         owners: [],
       }
+    : sessView
+    ? { lines: sessionsBody(sessView, cw - 2, chatRows), anchors: {}, owners: [] }
     : setupView
     ? { lines: viewLines(setupView, cw - 2, { pick: i => void pickExtra(setupView, i), yes: () => installExtra(setupView), no: () => { delete setupView.confirm; draw() } }), anchors: {}, owners: [] }
     : S.isGameOpen ? { lines: gameLines(game, cw - 2, chatRows), anchors: {}, owners: [] } : job || shell || sysEntry || req || inside ? chatCache!.out : local.cards.into(btw.into(chatCache!.out, S.turns.map(t => t.key), cw - 2, { copy: text => copyText(text), spin: ctx.spin }), S.turns.map(t => t.key), cw - 2)
   // Held messages last, in every view: they are the newest, and drawn fresh for their countdown.
-  const held = S.held.length && !S.isGameOpen && !S.setupView && !S.bugView && !S.review
+  const held = S.held.length && !S.isGameOpen && !S.setupView && !S.sessionsView && !S.bugView && !S.review
     ? heldLines(S.held.map(h => {
         const qs = h.from.replyTo?.quotes ?? []
         const queued = waitsForClaude(h)
@@ -5219,11 +5475,12 @@ function paint() {
     S.inView.add(p.id)
   }
   if (banner) frame[0] += ' ' + lineText(banner, cw - 1, 1, cx + 1)
+  if (sessBanner) frame[1] += ' ' + lineText(sessBanner[1]!, cw - 1, 2, cx + 1)
   const moreTag = S.chatScroll > 0 ? ` ↓ ${S.chatScroll} more lines ` : ''
   // Images in view, drawn after the text (not under the ↓ tag); one already there isn't wiped.
   let picsOut = ''
   let picsBefore = ''
-  if (!S.turns.length && !btw.asides.length && !local.cards.list.length && !S.held.length && !S.isGameOpen && !S.setupView && !S.bugView && !S.review && !sysEntry) {
+  if (!S.turns.length && !btw.asides.length && !local.cards.list.length && !S.held.length && !S.isGameOpen && !S.setupView && !S.sessionsView && !S.bugView && !S.review && !sysEntry) {
     const hello = [
       [{ text: 'clued', style: { bold: true, fg: C.cyan } }, { text: `  on Claude Code · ${cwd.replace(homedir(), '~')}`, style: { fg: C.gray } }],
       [{ text: 'Your messages sit on the right, Claude\'s answers on the left, its work folded into one line.', style: { fg: C.gray } }],
@@ -5290,7 +5547,7 @@ function paint() {
   buf += strays + picsOut
   written = rows
   if (whole) writtenAt = Date.now()
-  if (bottom.cursor && !S.permissions.length && !S.isGameOpen && !S.setupView && (!S.review || S.review.writing) && S.bugView?.step !== 'preview') {
+  if (bottom.cursor && !S.permissions.length && !S.isGameOpen && !S.setupView && !S.sessionsView && (!S.review || S.review.writing) && S.bugView?.step !== 'preview') {
     const cr = top + chatRows + bottom.cursor.row + 1
     const cc = cx + 1 + bottom.cursor.col + 1
     buf += `\x1b[${cr};${cc}H\x1b[?25h`
@@ -5664,6 +5921,9 @@ function runCommand(text: string): boolean {
     case 'setup':
       openSetup()
       return true
+    case 'sessions':
+      openSessions()
+      return true
     case 'review':
       openReview(arg)
       return true
@@ -5748,7 +6008,7 @@ function enter() {
 }
 
 /** What an Esc can close, as one string: an Esc that changes it closed something (see key). */
-const closable = () => JSON.stringify([S.isGameOpen, !!S.setupView, S.bugView?.step ?? '', !!S.review, S.review?.picker ? 1 : 0, S.agentView, S.requestView, S.jobView, !!S.search, !!S.replyTo, S.isLegend, S.asks.length, S.picked, S.text, local.cards.list.length, btw.asides.length, !!S.modelPicker, !!S.picker, !!S.sel, auth.flow?.step ?? '', S.artFocus])
+const closable = () => JSON.stringify([S.isGameOpen, !!S.setupView, !!S.sessionsView, S.bugView?.step ?? '', !!S.review, S.review?.picker ? 1 : 0, S.agentView, S.requestView, S.jobView, !!S.search, !!S.replyTo, S.isLegend, S.asks.length, S.picked, S.text, local.cards.list.length, btw.asides.length, !!S.modelPicker, !!S.picker, !!S.sel, auth.flow?.step ?? '', S.artFocus])
 
 /** After something closed, Esc waits this long before it can interrupt Claude again. */
 const ESC_GUARD_MS = 1000
@@ -5763,7 +6023,7 @@ function key(k: string) {
 }
 
 /** Enter picks or starts something (the game, /setup, a picker, the review outside a reply, the /feedback preview), not a message. */
-const isEnterAPick = () => S.isGameOpen || !!S.setupView || !!S.picker || !!S.modelPicker || (!!S.review && !S.review.writing && !S.review.typing) || S.bugView?.step === 'preview' || !!auth.flow
+const isEnterAPick = () => S.isGameOpen || !!S.setupView || !!S.sessionsView || !!S.picker || !!S.modelPicker || (!!S.review && !S.review.writing && !S.review.typing) || S.bugView?.step === 'preview' || !!auth.flow
 
 function keyIn(k: string) {
   // The window gained or lost focus (unread replies only count as read while you are looking).
@@ -5790,6 +6050,7 @@ function keyIn(k: string) {
   if (auth.flow && auth.key(k)) return
   if (S.isGameOpen && !S.picker && gameKey(k)) return
   if (S.setupView && !S.picker && setupKey(k)) return
+  if (S.sessionsView && !S.picker && sessionsKey(k)) return
   if (S.bugView && !S.picker && !S.modelPicker && bugKeyMain(k)) return
   if (S.review && !S.picker && !S.modelPicker && reviewKey(k)) return
   lastInputAt = Date.now()
@@ -6022,6 +6283,10 @@ function keyIn(k: string) {
     case '\x07':
       // Ctrl+G: a game to play while Claude works.
       openGame()
+      break
+    case '\x14':
+      // Ctrl+T: every session, this one's and the others'.
+      openSessions()
       break
     case '\x06':
       // Ctrl+F: search your messages.
@@ -6629,6 +6894,15 @@ function busyWords(): string {
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] ?? ''
 }
 
+/** What this session is doing, for the all-sessions screen: the step running ("Bash · npm test"), and the agents. */
+function doingNow(): string {
+  const r = runningNow()
+  const step = S.isWorking ? S.turns.at(-1)?.steps.findLast(x => x.result === undefined) : undefined
+  const what = step ? (step.tool.name === 'Bash' ? `Bash · ${String(step.tool.input.command ?? '').split('\n')[0]!.slice(0, 80)}` : `${step.tool.name} · ${stepLabel(step, cwd).text.slice(0, 80)}`) : S.isWorking ? 'Claude is writing' : ''
+  const more = [...(r.agents ? [`${r.agents} agent${r.agents === 1 ? '' : 's'}`] : []), ...(r.shells ? [`${r.shells} background command${r.shells === 1 ? '' : 's'}`] : [])]
+  return [what, ...more].filter(Boolean).join(' · ')
+}
+
 /** What `clued ls` says about this session: its state, since when, what it waits on, unread replies, what runs, the cost. */
 function entryState(was: Entry): Partial<Entry> {
   const waits = S.box.waiting.length + S.permissions.length + S.asks.length
@@ -6637,7 +6911,9 @@ function entryState(was: Entry): Partial<Entry> {
   const ask = S.asks[0]
   const waitText = S.permissions[0] ? `Claude wants to use ${S.permissions[0].tool}` : ask ? ask.questions[ask.at]?.question : S.box.waiting[0]?.question
   const title = S.turns.find(t => t.text.trim())?.text.trim().split('\n')[0]!.slice(0, 80)
-  return { ...(account.dir ? { account: account.name } : { account: undefined }), ...(updater.startHead ? { commit: updater.startHead } : {}), ...(rss ? { rss } : {}), state, stateSince: state === was.state ? was.stateSince ?? Date.now() : Date.now(), unread: S.box.unread.length, costUsd: S.costUsd, ...(busy ? { busy } : { busy: undefined }), ...(waitText ? { waitText: waitText.split('\n')[0]!.slice(0, 200) } : { waitText: undefined }), ...(title ? { title } : {}) }
+  const reply = S.box.messages.filter(m => m.replyText).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.replyText?.trim().split('\n')[0]?.slice(0, 160)
+  const doing = state === 'working' ? doingNow() : ''
+  return { ...(reply ? { lastReply: reply } : {}), ...(doing ? { doing } : { doing: undefined }), ...(account.dir ? { account: account.name } : { account: undefined }), ...(updater.startHead ? { commit: updater.startHead } : {}), ...(rss ? { rss } : {}), state, stateSince: state === was.state ? was.stateSince ?? Date.now() : Date.now(), unread: S.box.unread.length, costUsd: S.costUsd, ...(busy ? { busy } : { busy: undefined }), ...(waitText ? { waitText: waitText.split('\n')[0]!.slice(0, 200) } : { waitText: undefined }), ...(title ? { title } : {}) }
 }
 
 /** The entry with what changed, written whole (at most once a second); this holder claims its session. */
@@ -6650,6 +6926,7 @@ function saveEntry(now = false) {
       if (claimed) releaseSession(runDir(), claimed, SERVE!)
       if (!claimSession(runDir(), S.sessionId, SERVE!)) process.stderr.write(`another clued has session ${S.sessionId} open too\n`)
       claimed = S.sessionId
+      forgetRecent(runDir(), S.sessionId)
     }
     const next: Entry = JSON.parse(JSON.stringify({ ...entry, attached: !!term, ...(S.sessionId ? { sessionId: S.sessionId } : {}), ...entryState(entry) }))
     if (JSON.stringify(next) === JSON.stringify(entry)) return
@@ -6790,6 +7067,8 @@ async function startServing(hid: string) {
     if (handedOver) return
     // An error: `clued ls` says so once, with the error and how to open the session again.
     if (code !== 0 && entry) markEnded(dir, { ...entry, ...(crashed ? { error: crashed } : {}), lastChangeAt: Date.now() })
+    // Stopped as asked: the all-sessions screen lists it as not running (a /reload hands it over instead).
+    else if (entry && S.sessionId && S.turns.length) noteRecent(dir, { ...entry, ...entryState(entry), sessionId: S.sessionId, state: 'idle', attached: false })
     removeEntry(dir, entry!, code !== 0)
     if (claimed) releaseSession(dir, claimed, hid)
   })

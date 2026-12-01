@@ -26,7 +26,7 @@ import { byId, chooseText, COLOURS, lsText, PLAIN, plan, stopQuestion } from './
 import { findAccount, homeOf, lastSessionAnywhere, listAccounts } from './accounts.ts'
 import { accountsCommand } from './accounts-cli.ts'
 import type { Row } from './background.ts'
-import { ended, ensureDir, isLive, logPath, newHid, pidAlive, readEntry, runDir, sweep } from './run-dir.ts'
+import { ended, ensureDir, HID, isLive, logPath, newHid, pidAlive, readEntry, runDir, sweep } from './run-dir.ts'
 import type { Entry } from './run-dir.ts'
 import { listSessions } from './session.ts'
 import { cloneDir } from './update.ts'
@@ -168,6 +168,20 @@ export function attach(first: Entry): void {
     stdout.write(panic)
     finish({ reason: 'crashed', print: `clued didn't come back from its reload. Its log: ${logPath(runDir(), e.hid)}\n` })
   }
+  /** The holder sent this window to another session (the all-sessions screen): it attaches there. */
+  const moveTo = async (to: string) => {
+    isReloading = true
+    sock.destroy()
+    const next = await comeBack(to, START_MS)
+    isReloading = false
+    if (next) {
+      e = next
+      upgrade = isOld(next)
+      return open()
+    }
+    stdout.write(panic)
+    finish({ reason: 'crashed', print: `The session ${to} isn't running any more: clued ls lists those that are.\n` })
+  }
   const open = () => {
     const dec = new Decoder()
     sock = connect(e.sock)
@@ -189,7 +203,8 @@ export function attach(first: Entry): void {
           upgrade = false
         }
         else if (f.type === T.bye) {
-          const bye = { reason: 'stopped' as const, ...json<Bye>(f.payload) }
+          const bye: Bye = { reason: 'stopped', ...json<Bye>(f.payload) }
+          if (bye.reason === 'switch' && bye.to && HID.test(bye.to)) return void moveTo(bye.to)
           return void (bye.reason === 'reload' ? reload() : finish(bye))
         }
       }
