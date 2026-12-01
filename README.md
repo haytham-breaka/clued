@@ -8,6 +8,8 @@
 
 **Never lose track of what you asked Claude.**
 
+Website: [cluedcli.com](https://cluedcli.com)
+
 clued is a terminal chat app for heavy Claude Code users: the ones juggling several requests, long tasks and background agents in one session. Send new requests while Claude works, and see for each one whether it's answered, in progress or waiting on you, and which reply answers it.
 
 Underneath it's the same Claude Code, run headless: the same account, tools, permissions, plugins and sessions. clued draws the screen and keeps track of the conversation.
