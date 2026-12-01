@@ -41,7 +41,7 @@ ln -s ~/src/clued/bin/clued ~/.local/bin/clued
 
 If `command -v clued` then prints nothing, `~/.local/bin` isn't on your PATH: add `export PATH="$HOME/.local/bin:$PATH"` to your `~/.zshrc` or `~/.bashrc`, and open a new terminal. There is nothing to `npm install` and no build step. To update, type `/update` in clued, or run `clued update`: it moves the clone to the newest release (a fast-forward, never a merge). `/update main` (or `clued update main`) follows every change on main instead, and `/update release` goes back. clued checks GitHub once a day and says when there's a newer one, and after a `git pull` by hand it says `/reload` uses it ([details](docs/usage.md#updates)).
 
-Optionally, last: `clued setup` installs the extras clued can use, each after a `y`: the diagram tool (`mmdc`) for Mermaid diagrams in replies, the diagram-design skill for Claude and, in Windows Terminal, the font for Arabic. `clued setup --check` only says what's there; `/setup` inside clued does the same ([details](docs/usage.md#setup-the-optional-extras)). `clued bug` reports a bug, as `/bug` does inside clued.
+Optionally, last: `clued setup` installs the extras clued can use, each after a `y`: the diagram tool (`mmdc`) for Mermaid diagrams in replies, the diagram-design skill for Claude and, in Windows Terminal, the font for Arabic. `clued setup --check` only says what's there; `/setup` inside clued does the same ([details](docs/usage.md#setup-the-optional-extras)). `clued feedback` reports a bug or suggests an idea, as `/feedback` does inside clued.
 
 ```bash
 cd ~/code/my-project
@@ -117,7 +117,7 @@ The method, every table and the earlier results are in [eval/RESULTS.md](eval/RE
 
 **Why does a Mermaid diagram show as code?** Diagrams are drawn by the Mermaid CLI, `mmdc`, which clued doesn't install by itself: `/setup` (or `clued setup`) installs it, after a yes. In a terminal that draws no images, the diagram is then a link that opens it.
 
-**Found a bug?** Type `/bug` in clued (or `clued bug` in the shell). You write a title and what happened, and see exactly what will go, with diagnostics safe for a public page (versions, OS, terminal, settings: never your conversation, names or paths). It then opens GitHub's new-issue page filled in, for you to check and submit; clued posts nothing itself. Screenshots go to a folder that opens beside it, to drag in ([details](docs/usage.md#reporting-a-bug)).
+**Found a bug, or have an idea?** Type `/feedback` in clued (or `clued feedback` in the shell). You write a title and what happened or what you'd like, and see exactly what will go, with diagnostics safe for a public page (versions, OS, terminal, settings: never your conversation, names or paths). It then opens GitHub's new-issue page filled in, for you to check and submit; clued posts nothing itself. Screenshots go to a folder that opens beside it, to drag in ([details](docs/usage.md#feedback-a-bug-or-an-idea)).
 
 **Is clued an official Anthropic product?** No. It's an independent open-source project that runs on Claude Code.
 
@@ -131,7 +131,7 @@ The method, every table and the earlier results are in [eval/RESULTS.md](eval/RE
 
 ## Contributing
 
-Bug reports, ideas and feedback from real Claude Code workflows are very welcome, as [issues](https://github.com/haytham-breaka/clued/issues): `/bug` inside clued opens one filled in, for you to check and submit. For now clued is maintained by one person, so changes are worked out in issues rather than pull requests: a pull request from outside the project is closed automatically, with a note pointing to the guide. If you've found a fix, paste it into the issue, and you'll be credited when it lands. [CONTRIBUTING.md](CONTRIBUTING.md) explains what makes a useful bug report and how to run clued from a clone.
+Bug reports, ideas and feedback from real Claude Code workflows are very welcome, as [issues](https://github.com/haytham-breaka/clued/issues): `/feedback` inside clued opens one filled in, for you to check and submit. For now clued is maintained by one person, so changes are worked out in issues rather than pull requests: a pull request from outside the project is closed automatically, with a note pointing to the guide. If you've found a fix, paste it into the issue, and you'll be credited when it lands. [CONTRIBUTING.md](CONTRIBUTING.md) explains what makes a useful bug report and how to run clued from a clone.
 
 ## Licence
 

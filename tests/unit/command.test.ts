@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { COMMAND, commandEnd, menuRows, styleHead, styleLaidHead } from '../../app/command.ts'
+import { ALIASES, COMMAND, commandEnd, menuNames, menuRows, styleHead, styleLaidHead } from '../../app/command.ts'
 import { ABOUT, LOCAL_COMMANDS } from '../../app/local.ts'
 import { PLUGIN_COMMANDS } from '../../app/plugin.ts'
 import { readFileSync } from 'node:fs'
@@ -117,10 +117,41 @@ describe('menuRows: the / menu, a few words on each command', () => {
   })
 })
 
+describe('menuNames: the / menu\'s commands for what was typed', () => {
+  const names = ['exit', 'feedback', 'btw', 'bug', 'report', 'reload', 'resume', 'review', 'issue', 'cost', 'btw']
+  test('those that start with it, shortest first, each once, at most `max`', () => {
+    assert.deepEqual(menuNames('re', names), ['reload', 'resume', 'review'])
+    assert.deepEqual(menuNames('', names, 3), ['btw', 'exit', 'cost'])
+    assert.deepEqual(menuNames('zzz', names), [])
+  })
+  test('an alias is never listed; typed (3 letters on) it offers the command it runs as, first', () => {
+    assert.ok(!menuNames('', names).some(c => c in ALIASES))
+    assert.deepEqual(menuNames('b', names), ['btw'])
+    assert.deepEqual(menuNames('bu', names), [])
+    assert.deepEqual(menuNames('bug', names), ['feedback'])
+    assert.deepEqual(menuNames('rep', names), ['feedback'])
+    assert.deepEqual(menuNames('report', names), ['feedback'])
+    assert.deepEqual(menuNames('iss', names), ['feedback'])
+    assert.deepEqual(menuNames('fee', names), ['feedback'])
+    assert.deepEqual(menuNames('rev', names), ['review'])
+    // Another command that starts the same way comes after it.
+    assert.deepEqual(menuNames('bug', [...names, 'bugfix']), ['feedback', 'bugfix'])
+  })
+  test('/bug, /report and /issue are /feedback', () => {
+    assert.deepEqual(ALIASES, { bug: 'feedback', report: 'feedback', issue: 'feedback' })
+  })
+})
+
 describe('ABOUT: clued\'s own words for its commands', () => {
   test('every command the app runs has some, for /help and the / menu', () => {
     const main = readFileSync(new URL('../../app/main.ts', import.meta.url), 'utf8')
     const ours = JSON.parse(main.match(/const OUR_COMMANDS = (\[[^\]]*\])/)![1]!.replace(/'/g, '"')) as string[]
     for (const c of [...ours, ...LOCAL_COMMANDS, ...PLUGIN_COMMANDS]) assert.ok(ABOUT[c]?.about, `/${c} has no words in ABOUT`)
+    // An alias runs a command the app lists, and is neither listed nor described itself.
+    for (const [alias, to] of Object.entries(ALIASES)) {
+      assert.ok(ours.includes(to), `/${alias} runs /${to}, one of the app's`)
+      assert.ok(!ours.includes(alias) && !(alias in ABOUT), `/${alias} is not listed`)
+    }
+    assert.match(ABOUT.feedback!.about, /^report a bug or suggest an idea: privacy check and preview, nothing is posted for you/)
   })
 })

@@ -1,4 +1,4 @@
-// /bug and `clued bug` (app/bug.ts, app/bug-cli.ts): the diagnostics and their redaction, the privacy
+// /feedback and `clued feedback` (app/feedback.ts, app/feedback-cli.ts): the diagnostics and their redaction, the privacy
 // check over what you typed, the issue's body, the new-issue link (encoded, cut to fit), the commands
 // that open it and show the images (per platform, never run: fakes), and the view's keys and lines.
 // Nothing here opens a browser, a folder or the clipboard, and nothing is ever posted.
@@ -13,10 +13,10 @@ import {
   APP_DIR, attachable, blocker, BUILT_IN, bugKey, claudeVersion, clipboardCommand, commitOf, CUT_NOTE, diagnostics, DRAG_NOTE, fieldText, findPrivate, fitIssue, flagsSaid, focus,
   gitEmail, IMAGES_WARN, issueBody, issueUrl, loadPatterns, MAX_URL, newView, NEW_ISSUE, oneLine, openIssue, osName, patternSources, placeholder, PUBLIC_NOTE, ran, reportOf, revealCommands,
   runCmd, scrub, SCREENSHOTS, setStep, setupSaid, size, stageImages, stamp, stepField, toggleChat, urlOpener, viewLines,
-} from '../../app/bug.ts'
-import type { Box, Cmd, Facts, OpenIo, Row, View } from '../../app/bug.ts'
-import { main } from '../../app/bug-cli.ts'
-import type { CliIo } from '../../app/bug-cli.ts'
+} from '../../app/feedback.ts'
+import type { Box, Cmd, Facts, OpenIo, Row, View } from '../../app/feedback.ts'
+import { main } from '../../app/feedback-cli.ts'
+import type { CliIo } from '../../app/feedback-cli.ts'
 import { cleanBugDirs, DAY_MS } from '../../app/retention.ts'
 import type { Ran } from '../../app/notify.ts'
 import { fitHint } from '../../app/text.ts'
@@ -171,9 +171,9 @@ const DIAG: Row[] = [['clued', '0.1.0 (e5b4d3f)'], ['Node', 'v22.20.0']]
 describe('the issue', () => {
   test('its body: the description, the screenshots line, the diagnostics, a footer', () => {
     assert.equal(issueBody({ title: 't', description: '  It flickers.\n\nOn resize.  ', diag: DIAG, images: 2 }),
-      'It flickers.\n\nOn resize.\n\n**Screenshots:** (drag them here)\n\n### Diagnostics\n\n```text\nclued  0.1.0 (e5b4d3f)\nNode   v22.20.0\n```\n\n<sub>Opened from clued\'s /bug.</sub>')
-    assert.equal(issueBody({ title: 't', description: '', images: 0 }), '_(No description.)_\n\n<sub>Opened from clued\'s /bug.</sub>')
-    assert.equal(issueBody({ title: 't', description: 'x', images: 0 }, true), `x\n\n${CUT_NOTE}\n\n<sub>Opened from clued's /bug.</sub>`)
+      'It flickers.\n\nOn resize.\n\n**Screenshots:** (drag them here)\n\n### Diagnostics\n\n```text\nclued  0.1.0 (e5b4d3f)\nNode   v22.20.0\n```\n\n<sub>Opened from clued\'s /feedback.</sub>')
+    assert.equal(issueBody({ title: 't', description: '', images: 0 }), '_(No description.)_\n\n<sub>Opened from clued\'s /feedback.</sub>')
+    assert.equal(issueBody({ title: 't', description: 'x', images: 0 }, true), `x\n\n${CUT_NOTE}\n\n<sub>Opened from clued's /feedback.</sub>`)
     assert.equal(oneLine('  a\n  b  '), 'a b')
     assert.equal([...oneLine('é'.repeat(300))].length, 256)
   })
@@ -338,7 +338,7 @@ describe('opening it', () => {
     assert.equal((await runCmd({ cmd: 'sh', args: ['-c', 'exit 2'] })).ok, false)
   })
 
-  test('old /bug folders are cleaned after 7 days; others stay', () => {
+  test('old /feedback image folders are cleaned after 7 days; others stay', () => {
     const d = fresh()
     const now = Date.UTC(2026, 10, 29)
     for (const name of ['2026-11-01T00-00-00', '2026-11-28T00-00-00', 'keep-me']) {
@@ -355,7 +355,7 @@ describe('opening it', () => {
   })
 })
 
-describe('the /bug view', () => {
+describe('the /feedback view', () => {
   const box = (text = ''): Box => ({ text, cursor: text.length })
   const act = (log: string[] = []) => ({
     focus: (f: string) => log.push(`focus ${f}`),
@@ -444,6 +444,9 @@ describe('the /bug view', () => {
     assert.equal(v.field, 'diagnostics', 'nothing below')
     for (const f of ['title', 'description', 'images'] as const) assert.ok(fitHint(placeholder({ ...v, field: f }), 200).length > 10)
     assert.ok(fitHint(placeholder({ ...v, chat: [], field: 'images' }), 200).includes('Ctrl+V'))
+    // Words for a bug or an idea.
+    assert.match(fitHint(placeholder({ ...v, field: 'title' }), 200), /^Feedback: its title/)
+    assert.match(fitHint(placeholder({ ...v, field: 'description' }), 200), /^What happened, or your idea \(for a bug: what you expected\)/)
   })
 
   test('picking the chat\'s images', () => {
@@ -465,6 +468,7 @@ describe('the /bug view', () => {
     const b = box('My title')
     const log: string[] = []
     let s = text(viewLines(v, b, 80, act(log)))
+    assert.ok(s.includes('Report a bug or suggest an idea for clued.'))
     assert.match(s, /▸ Title {7}My title/)
     assert.match(s, /Description line one\n {15}line two/)
     assert.match(s, /Images {6}none: Ctrl\+V pastes one/)
@@ -541,7 +545,7 @@ describe('the /bug view', () => {
   })
 })
 
-describe('clued bug', () => {
+describe('clued feedback', () => {
   const answers = (...lines: string[]) => {
     const s = new PassThrough()
     s.end(lines.map(l => `${l}\n`).join(''))
@@ -583,7 +587,7 @@ describe('clued bug', () => {
     const o = output()
     assert.equal(await main([], f.io, answers('', 'Panel flickers', 'It flickers', 'on resize', '', join(d, 'shot.png'), join(d, 'notes.txt'), '', '', 'y'), o.s), 0)
     const s = o.text()
-    assert.match(s, /^clued bug: report a bug in clued\nIt opens a new issue on GitHub, filled in, for you to check and submit there\. Nothing is sent from here\.\n\nTitle: A title is needed/)
+    assert.match(s, /^clued feedback: report a bug or suggest an idea for clued\nIt opens a new issue on GitHub, filled in, for you to check and submit there\. Nothing is sent from here\.\n\nTitle: A title is needed/)
     const version = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version as string
     assert.ok(s.includes(`\n  clued        ${version} (abc1234)\n`), `clued ${version} row`)
     assert.match(s, /\n {2}Model {8}opus\n/)
@@ -636,14 +640,14 @@ describe('clued bug', () => {
     assert.match(o.text(), /Couldn't open a browser \(explorer\.exe isn't there\)\. Open this link yourself:\nhttps:\/\/github\.com\/haytham-breaka\/clued\/issues\/new\?title=T&labels=bug&body=d/)
   })
 
-  test('the command itself: bin/clued bug, the browser a fake on PATH, HOME a temp folder', async () => {
+  for (const name of ['feedback', 'bug']) test(`the command itself: bin/clued ${name}, the browser a fake on PATH, HOME a temp folder`, async () => {
     const d = fresh()
     const bin = join(d, 'bin')
     mkdirSync(bin)
     for (const name of ['xdg-open', 'open', 'explorer.exe']) writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> '${d}/open.log'\n`, { mode: 0o755 })
     writeFileSync(join(bin, 'claude'), '#!/bin/sh\necho "9.9.9 (fake)"\n', { mode: 0o755 })
     const { spawnSync } = await import('node:child_process')
-    const r = spawnSync(join(APP_DIR, 'bin', 'clued'), ['bug', 'from', 'the', 'shell'], { input: 'Shell bug\n\nn\ny\n', encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, HOME: d, CLUED_IMAGES: 'off', ...(process.env.NODE_V8_COVERAGE ? { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE } : {}) } })
+    const r = spawnSync(join(APP_DIR, 'bin', 'clued'), [name, 'from', 'the', 'shell'], { input: 'Shell bug\n\nn\ny\n', encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, HOME: d, CLUED_IMAGES: 'off', ...(process.env.NODE_V8_COVERAGE ? { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE } : {}) } })
     assert.equal(r.status, 0, r.stderr + r.stdout)
     assert.match(r.stdout, /Title: Shell bug\n\nfrom the shell\n\n<sub>/)
     const log = readFileSync(join(d, 'open.log'), 'utf8')

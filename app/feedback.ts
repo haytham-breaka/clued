@@ -1,7 +1,8 @@
-// /bug (and /report, and `clued bug`): a bug report for clued, written in clued, that becomes a new
-// issue on GitHub only once you submit it there yourself. clued never posts anything: after a preview
-// of exactly what goes, it opens GitHub's new-issue page with the title and body filled in, and you
-// check it and press Submit. The repository is public, so so is the issue.
+// /feedback (also /bug, /report and /issue, and `clued feedback` or `clued bug` in the shell): a bug
+// report or an idea for clued, written in clued, that becomes a new issue on GitHub only once you
+// submit it there yourself. clued never posts anything: after a preview of exactly what goes, it
+// opens GitHub's new-issue page with the title and body filled in, and you check it and press
+// Submit. The repository is public, so so is the issue.
 //
 // What goes in: the title and description you type, and (unless you switch them off) diagnostics that
 // are safe to show anyone: versions, the OS and terminal, clued's own settings, the window's size,
@@ -235,7 +236,7 @@ export function issueBody(r: Report, cut = false): string {
     const w = Math.max(...r.diag.map(([l]) => l.length)) + 2
     parts.push(`### Diagnostics\n\n\`\`\`text\n${r.diag.map(([l, v]) => `${l.padEnd(w)}${v}`).join('\n')}\n\`\`\``)
   }
-  parts.push('<sub>Opened from clued\'s /bug.</sub>')
+  parts.push('<sub>Opened from clued\'s /feedback.</sub>')
   return parts.join('\n\n')
 }
 
@@ -407,7 +408,7 @@ export async function openIssue(r: Report, images: Attached[], io: OpenIo): Prom
   return out
 }
 
-// ---- The /bug view ----------------------------------------------------------------------
+// ---- The /feedback view -------------------------------------------------------------
 
 export type Field = 'title' | 'description' | 'images' | 'diagnostics'
 export const FIELDS: Field[] = ['title', 'description', 'images', 'diagnostics']
@@ -534,8 +535,8 @@ export function stepField(v: View, box: Box, by: -1 | 1) {
 export function placeholder(v: View): Hint {
   const h = (lead: string, more: string, ...tips: [string, number][]): Hint => ({ lead: [{ text: lead, keep: 9 }, ...(more ? [{ text: more, keep: 2 }] : [])], tips: tips.map(([text, keep]) => ({ text, keep })) })
   if (v.step === 'preview') return { lead: [{ text: 'y or Enter opens it on GitHub for you to submit', keep: 9 }, { text: ' · n or Esc back to editing', keep: 8 }], tips: [] }
-  if (v.field === 'title') return h('Bug report: its title', '', ['Enter next', 5], ['Tab fields', 4], ['Esc back to chat', 8])
-  if (v.field === 'description') return h('What happened', ', and what you expected', ['Alt+Enter new line', 4], ['Enter preview', 6])
+  if (v.field === 'title') return h('Feedback: its title', '', ['Enter next', 5], ['Tab fields', 4], ['Esc back to chat', 8])
+  if (v.field === 'description') return h('What happened, or your idea', ' (for a bug: what you expected)', ['Alt+Enter new line', 4], ['Enter preview', 6])
   if (v.field === 'images') return v.chat.length ? { lead: [{ text: 'An image\'s path, then Enter', keep: 9 }, { text: '; Ctrl+V pastes one', keep: 3 }, { text: '; ↑↓ and Space pick one from the chat', keep: 5 }], tips: [] } : h('An image\'s path, then Enter', '; Ctrl+V or Alt+V pastes one', ['Enter preview', 6])
   return h('Space switches the diagnostics on or off', '', ['Enter preview', 6], ['Esc back to chat', 8])
 }
@@ -562,7 +563,7 @@ export function viewLines(v: View, box: Box, width: number, act: ViewActions, fl
   const L: Line[] = [[]]
   const say = (t: string, style: Style = { fg: C.gray }, indent = 2) => wrap([{ text: t, style }], w - indent).map(l => [{ text: ' '.repeat(indent) }, ...l])
   if (v.step === 'preview') return previewLines(v, box, w, act, flags)
-  L.push(...say('Report a bug in clued. It opens a new issue on GitHub, filled in, for you to check and submit there: nothing is sent from here.'))
+  L.push(...say('Report a bug or suggest an idea for clued. It opens a new issue on GitHub, filled in, for you to check and submit there: nothing is sent from here.'))
   L.push(...say('Tab or ↑↓ between fields · Enter preview · Esc back', { fg: C.faint }), [])
   const nameW = 15
   const head = (f: Field): Span[] => {
@@ -578,9 +579,9 @@ export function viewLines(v: View, box: Box, width: number, act: ViewActions, fl
     const [first, ...rest] = ls
     L.push([...head(f), ...first!], ...under(rest))
   }
-  text('title', 'a few words: what goes wrong')
+  text('title', 'a few words: what goes wrong, or the idea')
   L.push([])
-  text('description', 'what you did, what you expected, what you saw')
+  text('description', 'what you did, what you expected, what you saw; or your idea')
   L.push([])
   // Images: the attached ones, then the chat's to pick from.
   const imgs = v.images.map((im, i): Line => [

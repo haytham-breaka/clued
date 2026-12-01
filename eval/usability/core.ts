@@ -132,7 +132,7 @@ export function findAll(screen: string, text: string): { row: number; col: numbe
 
 /**
  * What the chat area shows: a view (its title after `← back`), the game, a card or form over the input
- * box (search, the bug report, the model picker, Claude's question), or the chat.
+ * box (search, /feedback's report, the model picker, Claude's question), or the chat.
  */
 export function viewOf(screen: string): string {
   const div = dividerOf(screen)
@@ -144,8 +144,8 @@ export function viewOf(screen: string): string {
     return `view: ${title.split(/ {2,}| · /)[0]!.replace(/^[^\p{L}\p{N}]+/u, '').trim()}`
   }
   const all = rows.join('\n')
-  if (/⚑ bug report · preview/.test(all)) return 'bug report: preview'
-  if (/⚑ bug report/.test(all)) return 'bug report: form'
+  if (/⚑ feedback · preview/.test(all)) return 'feedback: preview'
+  if (/⚑ feedback/.test(all)) return 'feedback: form'
   if (/⌕ search your messages/.test(all)) return 'search'
   if (/Select model ·/.test(all)) return 'model picker'
   if (/❓ Claude asks/.test(all)) return 'question card'

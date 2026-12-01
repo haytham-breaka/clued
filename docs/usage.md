@@ -177,11 +177,11 @@ From the shell, `clued setup` walks the same extras with a `y/N` for each, and `
 
 Nothing is ever installed without your yes. Instead, the first time an extra would have helped, clued says so once: under a Mermaid block when `mmdc` is missing, and in the chat when Arabic shows in Windows Terminal and its font face has no Cascadia Mono NF. `~/.clued/panel.json` remembers which hints were shown.
 
-## Reporting a bug
+## Feedback: a bug or an idea
 
-`/bug` (or `/report`, or `clued bug` from the shell) writes a bug report and opens it on GitHub, filled in, as a new issue for you to check and submit there. clued never posts anything itself, and the repository is public, so the issue will be too. `/bug <what happened>` starts the description with what you wrote.
+`/feedback` (or `clued feedback` from the shell) writes a bug report or an idea and opens it on GitHub, filled in, as a new issue for you to check and submit there. clued never posts anything itself, and the repository is public, so the issue will be too. `/feedback <text>` starts the description with what you wrote. The older names still work: `/bug`, `/report` and `/issue` in the app, `clued bug` in the shell.
 
-The view opens in the chat's place (`← back` or Esc closes it, and the draft is kept for the next `/bug`). Its fields are typed in the input box: a one-line **title**; a **description** (Alt+Enter for a new line); **images**, pasted with Ctrl+V or Alt+V, dropped, a file's path typed in, or picked from the ones you pasted in this chat; and **diagnostics**, shown in full and attached unless you switch them off with Space. Nothing of the conversation goes in: not your messages, Claude's replies, the hidden notes or any tool's output. Only what you type in the form, and the diagnostics.
+The view opens in the chat's place (`← back` or Esc closes it, and the draft is kept for the next `/feedback`). Its fields are typed in the input box: a one-line **title**; a **description** (Alt+Enter for a new line); **images**, pasted with Ctrl+V or Alt+V, dropped, a file's path typed in, or picked from the ones you pasted in this chat; and **diagnostics**, shown in full and attached unless you switch them off with Space. Nothing of the conversation goes in: not your messages, Claude's replies, the hidden notes or any tool's output. Only what you type in the form, and the diagnostics.
 
 The diagnostics are safe for a public page. They are clued's version and commit; the OS and its version, and whether it's WSL; the terminal (`TERM_PROGRAM`, whether `WT_SESSION` is set, which image protocol it gets, whether it's inside tmux); Node's version, Claude Code's and the model; the `CLUED_*` settings you set; the window's size; and the `/setup` statuses. No other environment variable is read, and every value is scrubbed: your home folder is `~`, a user's name in any path is `<user>`, emails are `<email>`, and anything that looks like a token or key is `<token>`.
 
@@ -189,7 +189,7 @@ Enter opens the preview: exactly the title and the body that will be filled in, 
 
 GitHub takes images only by a drop or a paste on its page, so they aren't in the link. They are copied to one folder, `~/.clued/bug/<time>/`, which opens as the page does: in Explorer with the first image selected (WSL), revealed in Finder (macOS, where the first is also put on the clipboard, for Cmd+V in GitHub's box), or in your file manager (Linux, the first on the clipboard with `wl-copy` or `xclip` when there). Drag them into the issue's text box on GitHub, where the body says `Screenshots: (drag them here)`; GitHub uploads them when you do. Images aren't checked or blurred, so look at each before you drag it in. These folders are deleted after 7 days.
 
-From the shell, `clued bug [what happened]` asks for the same in turn (the description and the images end with an empty line), prints the diagnostics and asks whether they go, prints the preview under the same warning (and asks again for what it flags), and opens the page after a `y`.
+From the shell, `clued feedback [text]` asks for the same in turn (the description and the images end with an empty line), prints the diagnostics and asks whether they go, prints the preview under the same warning (and asks again for what it flags), and opens the page after a `y`.
 
 ## Updates
 

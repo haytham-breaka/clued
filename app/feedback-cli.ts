@@ -1,15 +1,15 @@
-// `clued bug [what happened]`: /bug from the shell. It asks for a title, a description and any images,
-// shows the diagnostics and asks whether they go, then prints exactly what will be filled in under the
-// public warning, and after a y opens GitHub's new-issue page for you to check and submit (bug.ts).
-// Nothing is posted from here.
+// `clued feedback [what happened]` (or `clued bug`): /feedback from the shell. It asks for a title, a
+// description and any images, shows the diagnostics and asks whether they go, then prints exactly what
+// will be filled in under the public warning, and after a y opens GitHub's new-issue page for you to
+// check and submit (feedback.ts). Nothing is posted from here.
 
 import { realpathSync } from 'node:fs'
 import { homedir, release, userInfo } from 'node:os'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
-import { attachable, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, fitIssue, flagsSaid, gitEmail, IMAGES_WARN, loadPatterns, openIssue, osName, PUBLIC_NOTE, runCmd, setupSaid } from './bug.ts'
-import type { Attached, DiagIo, OpenIo, Report, Row } from './bug.ts'
+import { attachable, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, fitIssue, flagsSaid, gitEmail, IMAGES_WARN, loadPatterns, openIssue, osName, PUBLIC_NOTE, runCmd, setupSaid } from './feedback.ts'
+import type { Attached, DiagIo, OpenIo, Report, Row } from './feedback.ts'
 import { onPath } from './diagrams.ts'
 import { detectProtocol } from './inline-images.ts'
 import { cluedVersion } from './local.ts'
@@ -76,7 +76,7 @@ export async function main(args: string[], io: CliIo = systemCliIo(), input: Nod
   const ask = (q: string) => (out.write(q), r.line())
   const r = reader(input)
   try {
-    say('clued bug: report a bug in clued')
+    say('clued feedback: report a bug or suggest an idea for clued')
     say('It opens a new issue on GitHub, filled in, for you to check and submit there. Nothing is sent from here.\n')
     const pats = loadPatterns()
     const literal = [io.home, await gitEmail(io)].filter(Boolean)
@@ -97,12 +97,12 @@ export async function main(args: string[], io: CliIo = systemCliIo(), input: Nod
         const t = await ask('Title: ')
         if (t === undefined) return false
         if (t.trim()) return ((title = t.trim()), true)
-        say('A title is needed: a few words on what goes wrong.')
+        say('A title is needed: a few words on what goes wrong, or the idea.')
       }
     }
     if (!(await askTitle())) return (say(), say('Nothing opened.'), 1)
     if (!description) {
-      const d = await lines('Description: what you did, what you expected, what you saw (an empty line ends it):')
+      const d = await lines('Description: what you did, what you expected, what you saw; or your idea (an empty line ends it):')
       if (d === undefined) return (say('Nothing opened.'), 1)
       description = d.join('\n')
     }
@@ -152,5 +152,5 @@ export async function main(args: string[], io: CliIo = systemCliIo(), input: Nod
   }
 }
 
-// Run as a program (bin/clued bug), not when the tests import it.
+// Run as a program (bin/clued feedback), not when the tests import it.
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))

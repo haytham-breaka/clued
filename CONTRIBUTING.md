@@ -12,7 +12,7 @@ You're free to fork it. The [MIT licence](LICENSE) allows that, and you can chan
 
 ## A useful bug report
 
-The quickest way is `/bug` inside clued (or `clued bug` in the shell): it fills in the version, OS, terminal and settings for you, safe for a public page, shows exactly what will go, and opens GitHub's new-issue page for you to check and submit. Screenshots go into a folder that opens beside it, to drag into the issue. Either way, the issue is public:
+The quickest way is `/feedback` inside clued (or `clued feedback` in the shell), for ideas too: it fills in the version, OS, terminal and settings for you, safe for a public page, shows exactly what will go, and opens GitHub's new-issue page for you to check and submit. Screenshots go into a folder that opens beside it, to drag into the issue. Either way, the issue is public:
 
 - **What you did and what happened:** the message you sent, what you expected, what you saw. A screenshot of the terminal helps a lot.
 - **Where:** your OS, your terminal (iTerm2, Windows Terminal with WSL, …), `node --version`, `claude --version`, and the clued commit (`git -C <clone> rev-parse --short HEAD`).
@@ -44,7 +44,7 @@ app/
   diff.ts, text.ts diffs and text width
   migrate.ts       moves the old ~/.threadline folder to ~/.clued
   notify.ts        notifications: when one goes, and how each system posts it (and the Windows click handler)
-  bug.ts           /bug and `clued bug` (bug-cli.ts): the report, its safe diagnostics, the privacy check, the new-issue link
+  feedback.ts      /feedback and `clued feedback` (feedback-cli.ts): the report, its safe diagnostics, the privacy check, the new-issue link
 hooks/model.ts     the tag and topic model shared with the classic mod
 eval/              the comparison with plain Claude Code (see eval/README.md)
 docs/classic.md    the older tmux layout and its Claude Code mod
@@ -66,4 +66,4 @@ claude plugin test .     # the classic mod's tests, which also cover the shared 
 
 ### The privacy check
 
-If you keep your own fork, turn on the check before your first commit: `git config core.hooksPath .githooks`. It stops a commit or push that contains an email address, a home-folder path, a token or key, a log, or a raw eval transcript. To check every tracked file, run `scripts/check-private.sh --all`. `/bug` runs the same patterns over a bug report before it can be opened on GitHub.
+If you keep your own fork, turn on the check before your first commit: `git config core.hooksPath .githooks`. It stops a commit or push that contains an email address, a home-folder path, a token or key, a log, or a raw eval transcript. To check every tracked file, run `scripts/check-private.sh --all`. `/feedback` runs the same patterns over a report before it can be opened on GitHub.

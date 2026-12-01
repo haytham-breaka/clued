@@ -12,7 +12,7 @@ clued --resume         # pick a session
 clued --resume <id>    # open that session
 clued --model opus     # any other flag goes to claude
 clued setup            # install the optional extras, each after a y
-clued bug [text]       # report a bug: a preview, then GitHub's new-issue page opens for you to submit
+clued feedback [text]  # report a bug or suggest an idea: a preview, then GitHub's new-issue page opens for you to submit
 ```
 
 Like `claude`, it works on the folder you start it in, and sessions are Claude Code's own, kept per folder.
@@ -38,7 +38,7 @@ Type `/` and a menu lists the commands that match what you typed, each with a fe
 | `/model [name]` | pick a model: the list Claude Code offers, each with what it is for, the one in use ticked. ↑↓ to move, ←→ to change the effort (for models that have levels), Enter or a click to switch, Esc to cancel. `/model <name>` switches straight away, and the slash menu completes the names. The running Claude Code switches, with no restart, and the conversation goes on; the choice holds for this session, after a `/reload` too |
 | `/effort [level]` | the effort level, as `/model` does it: `/effort` alone opens the same card, ←→ to change the effort; `/effort high` sets it straight away, and the slash menu completes the levels the model in use has (the one in use ticked). The running Claude Code changes, with no restart; the level holds for this session, after a `/reload` too |
 | `/setup` | the optional extras, each with its status: the diagram tool, the diagram-design skill for Claude, the font for Arabic in Windows Terminal, the notification click handler, and which images this terminal draws. Enter shows what installing one does; `y` installs it ([details](usage.md#setup-the-optional-extras)) |
-| `/bug [what happened]` (or `/report`) | report a bug in clued: a title, a description, images, and diagnostics safe for a public page (shown in full, attached unless you switch them off). A preview shows exactly what will be filled in; `y` opens GitHub's new-issue page with it, for you to check and submit there. clued never posts anything itself ([details](usage.md#reporting-a-bug)). Claude Code's own `/bug` is for Claude Code: use plain `claude` for that |
+| `/feedback [text]` | report a bug or suggest an idea: a title, a description, images, and diagnostics safe for a public page (shown in full, attached unless you switch them off). A preview shows exactly what will be filled in; `y` opens GitHub's new-issue page with it, for you to check and submit there. clued never posts anything itself ([details](usage.md#feedback-a-bug-or-an-idea)). `/bug`, `/report` and `/issue` do the same. Claude Code's own `/feedback` and `/bug` are for Claude Code: use plain `claude` for those |
 | `/review [number \| link]` | review a GitHub pull request in the chat's place: its overview (description, reviews, checks) and every file's diff in one scroll, with the files marked viewed kept. Alone, the PR of this branch. It needs the GitHub CLI (`gh`), signed in. Nothing about the PR goes to Claude until you ask about one part of it (a thread, a comment, a failing check, lines you pick, or the whole PR), and then only that part; drafts are posted and threads resolved only after your `y` ([details](usage.md#reviewing-a-pull-request)) |
 | `/notify on\|always\|off\|test\|status\|uninstall` | notifications, with a sound, when Claude waits on you (status: how the last one went; uninstall: remove the Windows click handler) |
 | `/hold <seconds>` | time to take a message back |

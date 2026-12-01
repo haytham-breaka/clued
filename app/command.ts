@@ -81,3 +81,20 @@ export function menuRows(items: MenuItem[], width: number, at: number, pick: (i:
     return words ? [head, { ...pad(col - cells(heads[i]!)), action }, { text: words, style: { fg: C.faint }, action }] : [head]
   })
 }
+
+/**
+ * Old or other names that still run a command, kept out of the / menu and /help: the name each runs
+ * as. /bug, /report and /issue are /feedback.
+ */
+export const ALIASES: Record<string, string> = { bug: 'feedback', report: 'feedback', issue: 'feedback' }
+
+/**
+ * The / menu's names for `typed` (what follows the slash): the `names` that start with it, shortest
+ * first, at most `max`, never an alias. An alias typed (its first 3 letters on) offers the command it
+ * runs as, first, so Enter runs that.
+ */
+export function menuNames(typed: string, names: string[], max = 8, aliases: Record<string, string> = ALIASES): string[] {
+  const listed = [...new Set(names)].filter(c => !Object.hasOwn(aliases, c) && c.startsWith(typed)).sort((a, b) => a.length - b.length)
+  const via = typed.length >= 3 ? [...new Set(Object.keys(aliases).filter(a => a.startsWith(typed)).map(a => aliases[a]!))] : []
+  return [...via, ...listed.filter(c => !via.includes(c))].slice(0, max)
+}

@@ -1,6 +1,6 @@
-// /bug: a view in the chat's place where a report is written; a preview of exactly what will be filled
-// in, under the public warning; y opens GitHub's new-issue page (the fake opener logs it) and the link
-// shows in the chat. Nothing is ever posted: clued has no way to, and the browser here is a fake.
+// /feedback (and its hidden aliases /bug, /report, /issue): a view in the chat's place where a bug
+// report or an idea is written; a preview of exactly what will be filled in, under the public warning;
+// y opens GitHub's new-issue page (the fake opener logs it) and the link shows in the chat. Nothing is ever posted: clued has no way to, and the browser here is a fake.
 // What looks private is highlighted and stops it; images go to a folder that opens, to drag in.
 
 import { describe, test } from 'node:test'
@@ -40,23 +40,23 @@ const linkOf = (line: string) => {
   return { url, title: url.searchParams.get('title'), body: url.searchParams.get('body') ?? '', labels: url.searchParams.get('labels') }
 }
 
-describe('/bug', () => {
+describe('/feedback', () => {
   test('title, description, preview under the public warning, back to edit, y: the new-issue page opens, its link in the chat; no conversation in it', () =>
     withApp({ width: 130, height: 44 }, async app => {
       // A conversation first: none of it may go into the report.
       await app.send('my secret plan alpha')
       await app.waitIdle('my secret plan alpha')
-      await app.send('/bug the panel flickers')
+      await app.send('/feedback the panel flickers')
       let s = await app.waitFor('Claude Code  9.9.9')
-      assert.match(rowOf(s, '← back'), /← back {2}⚑ Bug report · opens on GitHub for you to submit/)
-      assert.match(words(s), /It opens a new issue on GitHub, filled in, for you to check and submit there: nothing is sent from here\./)
-      assert.match(s, /▸ Title {7}a few words: what goes wrong/)
+      assert.match(rowOf(s, '← back'), /← back {2}⚑ Feedback · opens on GitHub for you to submit/)
+      assert.match(words(s), /Report a bug or suggest an idea for clued\. It opens a new issue on GitHub, filled in, for you to check and submit there: nothing is sent from here\./)
+      assert.match(s, /▸ Title {7}a few words: what goes wrong, or the idea/)
       assert.match(s, /Description the panel flickers/)
       assert.match(s, /Diagnostics \[x\] attached/)
       assert.match(s, /clued {8}\d+\.\d+\.\d+/)
       assert.match(s, /Claude Code {2}9\.9\.9-fake/)
       assert.match(s, /Settings {5}CLUED_CLIPBOARD=osc52/)
-      assert.match(s, /Bug report: its title {3}\(Enter next · Tab fields · Esc back to chat\)/)
+      assert.match(s, /Feedback: its title {3}\(Enter next · Tab fields · Esc back to chat\)/)
       assert.ok(!words(s).includes('Echo: my secret plan alpha'), 'the chat is not drawn under it')
       // The title, then Enter to the description; more of it on a new line (Alt+Enter).
       app.type('Panel flickers on resize')
@@ -69,7 +69,7 @@ describe('/bug', () => {
       // Enter: the preview, exactly what will be filled in.
       app.keys('Enter')
       s = await app.waitFor('Open on GitHub (y)')
-      assert.match(rowOf(s, '← back'), /⚑ Bug report · preview/)
+      assert.match(rowOf(s, '← back'), /⚑ Feedback · preview/)
       assert.match(words(s), /This will open a PUBLIC issue on github\.com\/haytham-breaka\/clued\. Check it for anything private before you submit\./)
       assert.match(s, /the panel flickers\n.*when I drag the corner/)
       assert.match(s, /### Diagnostics/)
@@ -92,25 +92,25 @@ describe('/bug', () => {
       assert.equal(l.url.origin + l.url.pathname, 'https://github.com/haytham-breaka/clued/issues/new')
       assert.equal(l.title, 'Panel flickers on resize')
       assert.equal(l.labels, 'bug')
-      assert.equal(l.body, 'the panel flickers\nwhen I drag the corner\n\n<sub>Opened from clued\'s /bug.</sub>')
+      assert.equal(l.body, 'the panel flickers\nwhen I drag the corner\n\n<sub>Opened from clued\'s /feedback.</sub>')
       assert.ok(!line!.includes('secret'), 'nothing of the conversation')
       // Back in the chat: the card with the link (a click opens it again), the box as it was.
-      s = await app.waitFor('bug · opened on GitHub, for you to submit')
+      s = await app.waitFor('feedback · opened on GitHub, for you to submit')
       assert.match(words(s), /GitHub's new-issue page is open in your browser, filled in\. Check it there, and press Submit/)
       assert.match(s, /https:\/\/github\.com\/haytham-breaka\/clued\/issues\/new\?title=Panel%20flickers/)
       assert.ok(s.includes('my secret plan alpha'))
       assert.match(s, /Message Claude {3}\(\/ commands/)
       await app.click('https://github.com/haytham-breaka/clued/issues/new', { area: 'chat' })
       assert.equal((await waitOpened(app, 2))[1], line)
-      // /bug again starts afresh: the sent one is gone.
-      await app.send('/report')
+      // /issue, an alias, opens it too, afresh: the sent one is gone.
+      await app.send('/issue')
       s = await app.waitFor('▸ Title')
       assert.match(s, /▸ Title {7}a few words/)
       app.keys('Escape')
-      await app.waitGone('⚑ Bug report')
+      await app.waitGone('⚑ Feedback')
     }))
 
-  test('what looks private is highlighted and stops it until edited out; Esc keeps the draft for the next /bug', () =>
+  test('what looks private is highlighted and stops it until edited out; Esc keeps the draft for the next /bug (an alias)', () =>
     withApp({}, async app => {
       await app.send('/bug')
       await app.waitFor('▸ Title')
@@ -129,7 +129,7 @@ describe('/bug', () => {
       app.keys('Escape')
       await app.waitFor('▸ Description')
       app.keys('Escape')
-      s = await app.waitGone('⚑ Bug report')
+      s = await app.waitGone('⚑ Feedback')
       assert.match(s, /Message Claude {3}\(\/ commands/)
       // The draft is still there.
       await app.send('/bug')
@@ -146,6 +146,30 @@ describe('/bug', () => {
       assert.match(linkOf(line!).body, /^it crashed\n\n### Diagnostics/)
     }))
 
+  test('the / menu and /help list /feedback with its words, never the aliases; a typed alias offers /feedback', () =>
+    withApp({ width: 130, height: 44 }, async app => {
+      const item = (name: string) => new RegExp(`│  /${name}(?: {2,}\\S.*)?$`, 'm')
+      app.type('/f')
+      let s = await app.waitFor(item('feedback'))
+      assert.match(rowOf(s, '/feedback'), /\/feedback +report a bug or suggest an idea: privacy check and preview, nothing is/)
+      app.keys('C-u')
+      await app.waitGone(item('feedback'))
+      // /b lists what starts with b (/btw), not /bug.
+      app.type('/b')
+      s = await app.waitFor(item('btw'))
+      assert.doesNotMatch(s, item('bug'))
+      // /bug typed in full: the menu offers /feedback, the command it runs as.
+      app.type('ug')
+      s = await app.waitFor(item('feedback'))
+      assert.doesNotMatch(s, item('bug'))
+      app.keys('C-u')
+      await app.waitGone(item('feedback'))
+      await app.send('/help')
+      s = await app.waitFor('╭ help')
+      assert.match(s, /\/feedback \[text\] +report a bug or suggest an idea/)
+      assert.doesNotMatch(s, /\/(bug|report|issue)\b/)
+    }))
+
   test('images: one pasted into the form, one picked from the chat; listed in the preview; copied to a folder that opens with them, to drag in', () => {
     const env = { WSL_DISTRO_NAME: 'Fake' }
     return withApp({ env, width: 130, height: 44 }, async app => {
@@ -158,7 +182,7 @@ describe('/bug', () => {
       await app.waitIdle('I got 1 image(s).')
       const pic = join(app.work, 'shot.png')
       writeFileSync(pic, PNG)
-      await app.send('/bug')
+      await app.send('/report')
       await app.waitFor('▸ Title')
       app.type('Image bug')
       app.keys('Tab')
@@ -200,7 +224,7 @@ describe('/bug', () => {
       assert.deepEqual(readdirSync(join(root, stampDir!)).sort(), ['1-shot.png', '2-earlier.png'])
       assert.equal(folder, `explorer.exe /select,\\\\wsl.localhost\\Fake${join(root, stampDir!, '1-shot.png').replace(/\//g, '\\')}`)
       assert.ok(!app.read('notify.log').includes('Start-Process'), 'no PowerShell for any of it')
-      s = await app.waitFor('bug · opened on GitHub, for you to submit')
+      s = await app.waitFor('feedback · opened on GitHub, for you to submit')
       assert.match(words(s), /Your 2 images are in ~\/\.clued\/bug\/\S+, opened for you\. Drag the images from the folder/)
       assert.ok(existsSync(join(root, stampDir!, '1-shot.png')))
     })

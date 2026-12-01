@@ -1,5 +1,5 @@
 // Esc out of a view, then Esc again: while Claude works the second one only says "Esc again to
-// interrupt Claude", in every view (game, agent, request, job, command, /setup, /bug, the legend,
+// interrupt Claude", in every view (game, agent, request, job, command, /setup, /feedback, the legend,
 // search), and the message waiting in queue stays there. A fresh Esc after that interrupts.
 
 import { describe, test } from 'node:test'
@@ -19,7 +19,7 @@ const VIEWS: [string, (app: App) => Promise<unknown>, string | RegExp][] = [
   ['a scheduled job', app => app.click('Check the deploy', { area: 'panel' }), 'What it is for'],
   ['a background command', app => app.click('Run the slow tes', { area: 'panel' }), '$ Background · Run the slow tests'],
   ['/setup', app => app.send('/setup'), 'Esc back to chat'],
-  ['/bug', app => app.send('/bug'), '⚑ bug report'],
+  ['/feedback', app => app.send('/feedback'), '⚑ feedback'],
   ['the legend', app => app.click('?', { area: 'panel' }), 'Claude is on it, no reply yet'],
   ['the search', async app => app.keys('C-f'), '⌕ search your messages'],
 ]

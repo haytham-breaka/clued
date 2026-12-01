@@ -31,7 +31,7 @@ The chat comes from Claude Code's own session file (under `~/.claude/projects/`)
 - `sent.log`: every message you send, with its hidden note and the time, one line each, plus edits, deletions and answers to Claude's questions. It's there to debug timing problems; the app never reads it back. When the app starts, and every hour after, it drops the entries older than 7 days and keeps the file to its newest 5 MB.
 - `images/`: images you pasted from the clipboard, saved as PNG files. One a message was sent with stays as long as that session's file names it, so a click on its `[image N]` still opens it. One that no session's file names (pasted and never sent, or its message deleted while held) is deleted once it is 30 days old. An image you attach by its path stays where it is, and clued never deletes it.
 - `cache/`: Mermaid diagrams drawn by `mmdc` (`cache/mermaid/`), images turned into PNG to draw them (`cache/images/`), and the images in tool results, a screenshot say (`cache/tool-images/`, deleted after `CLUED_IMAGE_DAYS` unused), each named by what it was made from. Safe to delete at any time.
-- `bug/<time>/`: the images of a `/bug` report, copied there to drag into the issue on GitHub. Deleted after 7 days.
+- `bug/<time>/`: the images of a `/feedback` report, copied there to drag into the issue on GitHub. Deleted after 7 days.
 - `reviews.json`: the files you marked viewed in `/review`, per pull request and its head commit (the latest 200 pull requests).
 - `reload`: the session id, for a moment during `/reload`.
 - `update.json`: when clued last checked GitHub for a newer version, and whether it could; and `"follow": "main"` after `/update main` (see [updates](usage.md#updates)).

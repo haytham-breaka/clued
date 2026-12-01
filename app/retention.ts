@@ -1,7 +1,7 @@
 // What clued keeps in ~/.clued only for a while. sent.log, a log for debugging that nothing in the app
 // reads back, keeps its last 7 days and at most 5 MB. A pasted image goes once it is 30 days old and
 // no session's kept state names it any more: an image a message was sent with stays, so a click on
-// its [image N] still opens it. The folders /bug copies a report's images to (~/.clued/bug/<time>/,
+// its [image N] still opens it. The folders /feedback copies a report's images to (~/.clued/bug/<time>/,
 // to drag into the issue on GitHub) go after 7 days. The copies of tool results' images
 // (~/.clued/cache/tool-images/) go once no session has shown them for 30 days.
 //
@@ -24,7 +24,7 @@ export function envLimit(value: string | undefined, fallback: number): number {
   return n === 0 ? Infinity : n
 }
 
-/** The limits: 7 days and 5 MB of sent.log, unsent pasted images for 30 days, /bug's image folders for 7 days. */
+/** The limits: 7 days and 5 MB of sent.log, unsent pasted images for 30 days, /feedback's image folders for 7 days. */
 export const limits = (env: Record<string, string | undefined> = process.env): Limits => ({
   logMs: envLimit(env.CLUED_LOG_DAYS, 7) * DAY_MS,
   logBytes: envLimit(env.CLUED_LOG_MB, 5) * MB,
@@ -185,10 +185,10 @@ export function cleanUnused(dir: string, maxMs: number, now = Date.now()): strin
   return gone
 }
 
-/** A folder /bug made: its name is the time it was made (2026-11-29T10-20-30). */
+/** A folder /feedback made: its name is the time it was made (2026-11-29T10-20-30). */
 const BUG_FOLDER = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d$/
 
-/** Deletes /bug's image folders in `dir` older than `maxMs`, with what is in them. Returns their names. */
+/** Deletes /feedback's image folders in `dir` older than `maxMs`, with what is in them. Returns their names. */
 export function cleanBugDirs(dir: string, maxMs: number, now = Date.now()): string[] {
   let names: string[]
   try {

@@ -54,12 +54,12 @@ import { imageSpans, openerFor } from './images.ts'
 import { InlineImages } from './inline-images.ts'
 import { cleanBugDirs, cleanImages, cleanUnused, limits, trimLogFile } from './retention.ts'
 import { toolImageDir, toolImages } from './tool-images.ts'
-import { attachable, blocker, BUG_DIR, bugKey, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, focus as bugFocus, gitEmail, IMAGES_WARN, loadPatterns, newView as newBugView, openIssue, osName, placeholder as bugPlaceholder, reportOf, runCmd, setStep as setBugStep, setupSaid, stepField, toggleChat, urlOpener, viewLines as bugLines } from './bug.ts'
+import { attachable, blocker, BUG_DIR, bugKey, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, focus as bugFocus, gitEmail, IMAGES_WARN, loadPatterns, newView as newBugView, openIssue, osName, placeholder as bugPlaceholder, reportOf, runCmd, setStep as setBugStep, setupSaid, stepField, toggleChat, urlOpener, viewLines as bugLines } from './feedback.ts'
 import { answerConfirm, bannerLine as reviewBanner, buildAsk, chatArea as reviewChat, currentFile as reviewFile, dimLines, discardDraft, draftText, files as reviewFiles, footerLine as reviewFooter, ghRunner, goFile as reviewGoFile, goOverview as reviewGoOverview, goUnit as reviewGoUnit, load as loadReview, newView as newReview, openConfirm, panelRows as reviewPanel, parseRef, pickAt, reviewKey as reviewKeyOf, seenSpans, toggleViewed as reviewToggle } from './review.ts'
 import type { Acts as ReviewActs, AskWhat, Pr as ReviewPr, View as ReviewView } from './review.ts'
 import { addSeen, askNote, attachSpans, DRAFT_NOTE, draftQuestion, gitRunner, markOf, onPrBranch, prRef, threadParts } from './review-ask.ts'
 import type { Ask as ReviewAsk, PrRef, Sent } from './review-ask.ts'
-import type { Patterns, View as BugView } from './bug.ts'
+import type { Patterns, View as BugView } from './feedback.ts'
 import { onPath } from './diagrams.ts'
 import { skillInstalled } from './diagram-skill.ts'
 import { appGuide, busyNote } from './guide.ts'
@@ -87,7 +87,7 @@ import type { Work } from './session.ts'
 import type { Agent, AgentEntry } from './panel.ts'
 import type { Kept, SessionInfo, Turn } from './session.ts'
 import { C, cellText, cells, charCells, clip, clipLine, fitHint, lineCells, markCells, pad, sgr, wrap } from './text.ts'
-import { commandEnd, menuRows, styleHead, styleLaidHead } from './command.ts'
+import { ALIASES, commandEnd, menuNames, menuRows, styleHead, styleLaidHead } from './command.ts'
 import { bidiMode, bidiSpan, cursorCell, hasRtl, holdColumns, indexAt, inputRow, LTR_BLANK, modeSequences, paragraphDir } from './bidi.ts'
 import type { Hint, Line, Span } from './text.ts'
 
@@ -243,7 +243,7 @@ const S = {
   lastJump: '',
   /** The reply part Alt+R replies to: the one last gone to (Alt+→, Ctrl+N, a click), or the reply to the message Alt+↑/↓ picked. */
   replyPick: '',
-  /** When a view, the game, /setup, /bug or the search last closed, and whether the last Esc closed something. */
+  /** When a view, the game, /setup, /feedback or the search last closed, and whether the last Esc closed something. */
   closedAt: 0,
   isEscClosed: false,
   /** The message of yours Alt+↑/↓ is on ('' for none). */
@@ -287,7 +287,7 @@ const S = {
   isGameOpen: false,
   /** /setup's view, open in the chat's place. */
   setupView: null as SetupView | null,
-  /** /bug's view, open in the chat's place. */
+  /** /feedback's view, open in the chat's place. */
   bugView: null as BugView | null,
   /** /review's view of a pull request, open in the chat's place. */
   review: null as ReviewView | null,
@@ -302,7 +302,7 @@ const S = {
 }
 
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-const OUR_COMMANDS = ['clear', 'resume', 'model', 'effort', 'reload', 'update', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'bug', 'report', 'review', 'hold', 'queue', 'demo', 'btw', 'game']
+const OUR_COMMANDS = ['clear', 'resume', 'model', 'effort', 'reload', 'update', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'feedback', 'review', 'hold', 'queue', 'demo', 'btw', 'game']
 /** /btw side questions: their own Claude Code each, their answers asides in the chat. */
 const btw = new Btw(() => draw())
 /** clued's own /help, /status, /plan, /diff, /copy and /export (headless Claude Code refuses them): cards in the chat. */
@@ -733,7 +733,7 @@ function openFor(): string[] {
 /** The agent an event of an agent's own belongs to: by its Agent call, or the SendMessage that continued it. */
 const agentOf = (parent: string) => S.agents.get(parent) ?? [...S.agents.values()].find(a => a.tasks.some(t => t.toolId === parent))
 
-/** Back to the main chat from an agent's, a request's, the game's, /setup's, /bug's or /review's view. */
+/** Back to the main chat from an agent's, a request's, the game's, /setup's, /feedback's or /review's view. */
 function closeAgent() {
   if (!S.agentView && !S.requestView && !S.jobView && !S.isGameOpen && !S.setupView && !S.bugView && !S.review) return
   S.closedAt = Date.now()
@@ -764,7 +764,7 @@ function openGame() {
   draw()
 }
 
-/** The game's view closes (and /setup's and /bug's, which no other view stays open with): a run being played pauses, to play on when it opens again. */
+/** The game's view closes (and /setup's and /feedback's, which no other view stays open with): a run being played pauses, to play on when it opens again. */
 function leaveGame() {
   if (S.setupView || S.bugView || S.review) S.chatScroll = S.mainScroll
   S.setupView = null
@@ -1278,11 +1278,11 @@ function reviewKey(k: string): boolean {
   return true
 }
 
-// ---- /bug: a bug report, opened on GitHub for you to submit (bug.ts) ------------------------
+// ---- /feedback: a bug or an idea, opened on GitHub for you to submit (feedback.ts) ----------
 
-/** A report closed with Esc, kept to go on with at the next /bug. */
+/** A report closed with Esc, kept to go on with at the next /feedback. */
 let bugDraft: BugView | null = null
-/** The input box as it was before /bug took it over: it comes back when the view closes. */
+/** The input box as it was before /feedback took it over: it comes back when the view closes. */
 let bugStash: { text: string; cursor: number; images: typeof S.images; replyTo: typeof S.replyTo } | null = null
 let bugPats: Patterns | undefined
 /** Flagged wherever they show: your git email and your home folder. */
@@ -1310,7 +1310,7 @@ async function bugDiagnostics() {
   return diagnostics({ version: cluedVersion(), commit, os, isWsl: IS_WSL, env: process.env, images: inlineImages.protocol, node: process.version, claude, model: S.model, cols: width(), rows: height(), ...(setup ? { setup: setupSaid(setup) } : {}) }, { home: homedir(), user: userInfo().username }, (bugPats ??= loadPatterns()))
 }
 
-/** Opens /bug in the chat's place: its fields are edited in the input box; ← back or Esc closes it, the draft kept. */
+/** Opens /feedback in the chat's place: its fields are edited in the input box; ← back or Esc closes it, the draft kept. */
 function openBug(arg: string) {
   leaveGame()
   if (!S.agentView && !S.requestView && !S.jobView) S.mainScroll = S.chatScroll
@@ -1333,7 +1333,7 @@ function openBug(arg: string) {
   draw()
 }
 
-/** /bug's view closes: what was typed stays in the draft (unless it was sent), and the input box is as it was. */
+/** /feedback's view closes: what was typed stays in the draft (unless it was sent), and the input box is as it was. */
 function closeBug(keep = true) {
   const v = S.bugView
   if (!v) return
@@ -1358,7 +1358,7 @@ async function sendBug() {
   closeAgent()
   bugDraft = null
   toast('Opening GitHub…')
-  logSend('bug', { images: images.length })
+  logSend('feedback', { images: images.length })
   const o = await openIssue(r, images, {
     platform: process.platform,
     isWsl: IS_WSL,
@@ -1381,7 +1381,7 @@ async function sendBug() {
     say.push({ t: IMAGES_WARN, fg: C.yellow })
   }
   local.cards.add({
-    title: 'bug',
+    title: 'feedback',
     about: o.opened ? 'opened on GitHub, for you to submit' : 'the link to open it on GitHub',
     after: S.turns.at(-1)?.key ?? '',
     body: w => [
@@ -1393,7 +1393,7 @@ async function sendBug() {
   toast(o.opened ? 'Opened on GitHub: check it, then Submit there.' : 'Couldn\'t open a browser: the link is in the chat.')
 }
 
-/** Keys while /bug is open: typing goes to the input box (the field being edited); false gives the key to the app. */
+/** Keys while /feedback is open: typing goes to the input box (the field being edited); false gives the key to the app. */
 function bugKeyMain(k: string): boolean {
   const v = S.bugView!
   const a = bugKey(v, k, S)
@@ -3607,7 +3607,7 @@ const IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg
 function attachImage(path: string) {
   const v = S.bugView
   if (v) {
-    // In /bug: to the report, as [image N] where you are typing.
+    // In /feedback: to the report, as [image N] where you are typing.
     const a = attachable(path, 'pasted')
     if (typeof a === 'string') return toast(a)
     v.images.push(a)
@@ -3666,8 +3666,8 @@ function menuItems(): string[] {
   if (follow) return ['update main', 'update release'].filter(c => c.startsWith(`update ${follow[1]}`))
   const m = S.text.match(/^\/(\S*)$/)
   if (!m) return []
-  const all = [...new Set([...OUR_COMMANDS, ...S.commands, ...LOCAL_COMMANDS, ...PLUGIN_COMMANDS])]
-  return all.filter(c => c.startsWith(m[1]!)).sort((a, b) => a.length - b.length).slice(0, 8)
+  // Old names (/bug) aren't listed, but typed they offer the command they run as (command.ts ALIASES).
+  return menuNames(m[1]!, [...OUR_COMMANDS, ...S.commands, ...LOCAL_COMMANDS, ...PLUGIN_COMMANDS])
 }
 
 /**
@@ -3695,7 +3695,7 @@ function pickMenu(c: string) {
 let known: { from: unknown[]; names: Set<string> } | undefined
 function isCommand(name: string): boolean {
   const from = [S.commands, local.facts.commands]
-  if (!known || known.from.some((x, i) => x !== from[i])) known = { from, names: new Set([...OUR_COMMANDS, ...LOCAL_COMMANDS, ...PLUGIN_COMMANDS, ...S.commands, ...local.facts.commands.map(c => c.name)]) }
+  if (!known || known.from.some((x, i) => x !== from[i])) known = { from, names: new Set([...OUR_COMMANDS, ...Object.keys(ALIASES), ...LOCAL_COMMANDS, ...PLUGIN_COMMANDS, ...S.commands, ...local.facts.commands.map(c => c.name)]) }
   return known.names.has(name)
 }
 
@@ -3795,7 +3795,7 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
   const writing = S.review?.writing ? replyTarget(S.review, S.review.writing.key) : ''
   const asking = S.reviewAsk && !S.review ? ` ${S.reviewAsk.ask.title} · PR #${S.reviewAsk.ask.pr.number} ` : ''
   const border = { fg: S.search || S.bugView ? C.yellow : writing || asking ? C.cyan : req ? C.blue : inside ? C.magenta : job || sysE ? C.yellow : shell ? C.cyan : S.isWorking ? C.faint : C.cyan }
-  const label = writing ? ` ↩ your reply to ${writing} · a draft until you post it ` : asking ? asking : S.bugView ? ` ⚑ bug report · ${S.bugView.step === 'preview' ? 'preview' : S.bugView.field === 'images' ? 'add an image' : S.bugView.field} ` : S.search ? ' ⌕ search your messages ' : req ? ` ▣ in request ${req.topicId ?? ''}: ${clip(preview(req.text, 60), Math.max(6, w - 30))} ` : inside ? ` ◇ to ${who(inside, S.agents.values())}: ${clip(inside.name, Math.max(6, w - 40))} ` : job ? ` ${jobMark(job)} about the scheduled job: ${clip(jobName(job), Math.max(6, w - 40))} ` : sysE ? ` ${entryMark(sysE).trim()} about the ${sysE.kind === 'cron' ? 'crontab entry' : 'launch agent'}: ${clip(sysE.name, Math.max(6, w - 44))} ` : shell ? ` $ about the background command: ${clip(shellName(shell), Math.max(6, w - 44))} ` : ''
+  const label = writing ? ` ↩ your reply to ${writing} · a draft until you post it ` : asking ? asking : S.bugView ? ` ⚑ feedback · ${S.bugView.step === 'preview' ? 'preview' : S.bugView.field === 'images' ? 'add an image' : S.bugView.field} ` : S.search ? ' ⌕ search your messages ' : req ? ` ▣ in request ${req.topicId ?? ''}: ${clip(preview(req.text, 60), Math.max(6, w - 30))} ` : inside ? ` ◇ to ${who(inside, S.agents.values())}: ${clip(inside.name, Math.max(6, w - 40))} ` : job ? ` ${jobMark(job)} about the scheduled job: ${clip(jobName(job), Math.max(6, w - 40))} ` : sysE ? ` ${entryMark(sysE).trim()} about the ${sysE.kind === 'cron' ? 'crontab entry' : 'launch agent'}: ${clip(sysE.name, Math.max(6, w - 44))} ` : shell ? ` $ about the background command: ${clip(shellName(shell), Math.max(6, w - 44))} ` : ''
   L.push(label ? [{ text: '╭─', style: border }, { text: clip(label, Math.max(4, w - 4)), style: { fg: S.search || job || sysE || S.bugView ? C.yellow : req ? C.blue : shell || writing || asking ? C.cyan : C.magenta, bold: true } }, { text: '─'.repeat(Math.max(0, w - 4 - cells(clip(label, Math.max(4, w - 4))))) + '╮', style: border }] : [{ text: '╭' + '─'.repeat(w - 2) + '╮', style: border }])
   const top = L.length
   // In pieces: a narrow box drops the least needed ones whole (Esc's warnings and Ctrl+G stay longest).
@@ -4119,7 +4119,7 @@ function paint() {
     ? [
         { text: '← back', style: { fg: C.cyan, bold: true }, action: closeAgent },
         { text: ' ', style: {} },
-        { text: ` ⚑ Bug report · ${S.bugView.step === 'preview' ? 'preview' : 'opens on GitHub for you to submit'} `, style: { bg: C.yellow, fg: 16, bold: true } },
+        { text: ` ⚑ Feedback · ${S.bugView.step === 'preview' ? 'preview' : 'opens on GitHub for you to submit'} `, style: { bg: C.yellow, fg: 16, bold: true } },
       ]
     : S.setupView
     ? [
@@ -4810,8 +4810,10 @@ function runCommand(text: string): boolean {
       else openGame()
       return true
     }
+    case 'feedback':
     case 'bug':
     case 'report':
+    case 'issue':
       openBug(arg)
       return true
     case 'btw': {

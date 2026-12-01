@@ -129,7 +129,7 @@ export const TASKS: Task[] = [
     title: 'Report a bug, up to the preview',
     variant: 'idle',
     prompt: 'You found a bug in clued: the side panel flickers when you resize the window. Report it to clued\'s developers from inside the app, with a short title and a one-line description. Go as far as the final preview of the report, but do NOT open or submit it: stop at the preview.',
-    needed: /bug report/i,
+    needed: /feedback/i,
     check: e => {
       const preview = e.screens.find(s => s.includes('This will open a PUBLIC issue'))
       return all({
