@@ -29,12 +29,9 @@ describe('/review: back from a message sent from it', () => {
       app.type('?')
       await app.waitFor('will attach')
       app.keys('Enter')
+      // Answered under the lines, in the review (the pick done with); then elsewhere, and to the chat.
       await app.waitIdle('Echo: Explain these lines')
-      // Back in the review, clear the pick and go elsewhere; then to the chat.
-      app.keys('Escape')
-      await app.waitFor('◂ 4 lines picked')
-      app.keys('Escape')
-      await app.waitGone('lines picked')
+      assert.ok(!app.screen().includes('lines picked'))
       app.type('o')
       await app.waitFor('◂ Overview')
       app.keys('Escape')
@@ -56,8 +53,6 @@ describe('/review: back from a message sent from it', () => {
       await app.waitIdle('Echo: Explain this comment')
       // From the chat itself: its tag "? explain · PR #152" opens the review with that comment selected.
       app.keys('Escape')
-      await app.waitFor(loaded)
-      app.keys('Escape')
       await app.waitGone('◂ Overview')
       await app.click('? explain · PR #152', { area: 'chat' })
       s = await app.waitFor(t => /▾ {2}A {2}alice {2}author {2}· 12m ago +c fold/.test(t) && t.includes('? explain · w reply'))
@@ -68,8 +63,6 @@ describe('/review: back from a message sent from it', () => {
       await app.waitFor('will attach')
       app.keys('Enter')
       await app.waitIdle('Echo: Why does test (macos) fail?')
-      app.keys('Escape')
-      await app.waitFor(loaded)
       app.keys('Escape')
       await app.waitGone('◂ Overview')
       await app.click('📎 test (macos) log', { area: 'chat' })

@@ -33,8 +33,12 @@ export type AskWhere = { kind: 'review' } | { kind: 'unit'; key: string } | { ki
  * is about, and `sha` the PR's head commit when it was asked.
  */
 export type Ask = { title: string; prompt: string; parts: Part[]; pr: PrRef; fix?: boolean; where?: AskWhere; sha?: string }
-/** What a message sent from the review (or about it, after one) carries: an ask, or none (a follow-up). */
-export type Sent = { pr: PrRef; title: string; parts: Part[]; fix?: boolean; where?: AskWhere; sha?: string }
+/**
+ * What a message sent from the review (or about it, from the chat) carries: an ask, or none (a
+ * follow-up). `inline`: a question asked under a part (review-inline.ts), its PR's key, conversation and
+ * place in it, to find its answer; `followUp`: the question it follows up on there.
+ */
+export type Sent = { pr: PrRef; title: string; parts: Part[]; fix?: boolean; where?: AskWhere; sha?: string; inline?: { pr: string; id: string; n: number }; followUp?: { q: string; label: string; topic?: string } }
 
 export const prRef = (pr: Pr): PrRef => ({ number: pr.number, url: pr.url, repo: pr.repo, head: pr.head })
 
@@ -215,8 +219,12 @@ export async function failureParts(check: { name: string }, log: { all: string[]
 export function askNote(s: Sent, seen: string[]): string {
   const pr = `PR #${s.pr.number}${s.pr.repo ? ` in ${s.pr.repo}` : ''}`
   const stay = 'Don\'t fetch more of the PR yourself (gh, git, the web): if you need another part, say which, and the user can send it from the review.'
-  if (!s.parts.length)
-    return `The user writes this from clued's review of ${pr}, as part of it. Of the PR you have seen only what the app sent: ${seen.length ? seen.join(' · ') : 'nothing yet'}. ${stay}`
+  const hasSeen = `Of the PR you have seen only what the app sent: ${seen.length ? seen.join(' · ') : 'nothing yet'}.`
+  if (!s.parts.length && s.followUp) {
+    const f = s.followUp
+    return `The user follows up, from clued's review of ${pr}, on their question${f.topic ? ` ${f.topic}` : ''} "${f.q.replace(/\s+/g, ' ').slice(0, 120)}" about ${f.label}: answer in that context. ${hasSeen} ${stay}`
+  }
+  if (!s.parts.length) return `The user writes this from clued's review of ${pr}, as part of it. ${hasSeen} ${stay}`
   const head = `The user asked this from clued's review of ${pr}. The app attached only these parts of the PR; nothing else from it was sent:`
   const body = s.parts.map(p => `<pr-part name="${p.label.replace(/"/g, "'")}">\n${p.text}\n</pr-part>`).join('\n')
   const fix = s.fix

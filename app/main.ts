@@ -45,7 +45,7 @@ import { canRerun, newShells, onShellCall, onShellLevel, onShellResult, onShells
 import type { Job } from './scheduled.ts'
 import { claudeCodeOwn, entryMark, SYSTEM_LOOK_MS, SystemJobs } from './system-jobs.ts'
 import type { SysEntry } from './system-jobs.ts'
-import { assignParts, deletedPrompt, hasMarks, inbox, lostRepliesPrompt, matches, partId, partPrints, questionOf, questionsOf, readByTime, stripMarks } from './inbox.ts'
+import { assignParts, deletedPrompt, hasMarks, inbox, lostRepliesPrompt, matches, partId, partPrints, questionOf, questionsOf, readByTime, splitAnswer, stripMarks } from './inbox.ts'
 import type { Inbox, PartRef } from './inbox.ts'
 import { Claude } from './claude.ts'
 import { choice, currentAt, effortLabel, move, newPicker, parseModels, pickerLines, shiftEffort } from './models.ts'
@@ -55,10 +55,12 @@ import { InlineImages } from './inline-images.ts'
 import { cleanBugDirs, cleanImages, cleanUnused, limits, trimLogFile } from './retention.ts'
 import { toolImageDir, toolImages } from './tool-images.ts'
 import { attachable, blocker, BUG_DIR, bugKey, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, focus as bugFocus, gitEmail, IMAGES_WARN, loadPatterns, newView as newBugView, openIssue, osName, placeholder as bugPlaceholder, reportOf, runCmd, setStep as setBugStep, setupSaid, stepField, toggleChat, urlOpener, viewLines as bugLines } from './feedback.ts'
-import { answerConfirm, bannerLine as reviewBanner, buildAsk, NEW as NEW_COMMENT, chatArea as reviewChat, currentFile as reviewFile, dimLines, discardDraft, draftText, files as reviewFiles, footerLine as reviewFooter, ghRunner, goFile as reviewGoFile, goOverview as reviewGoOverview, goUnit as reviewGoUnit, load as loadReview, newView as newReview, openConfirm, panelRows as reviewPanel, parseRef, pickAt, reviewKey as reviewKeyOf, seenSpans, showEnd, toggleViewed as reviewToggle } from './review.ts'
+import { answerConfirm, bannerLine as reviewBanner, buildAsk, NEW as NEW_COMMENT, chatArea as reviewChat, currentFile as reviewFile, dimLines, discardDraft, draftText, files as reviewFiles, footerLine as reviewFooter, ghRunner, goFile as reviewGoFile, goOverview as reviewGoOverview, goUnit as reviewGoUnit, load as loadReview, newConv, newView as newReview, openConfirm, panelRows as reviewPanel, parseRef, pickAt, placeOf, reviewKey as reviewKeyOf, seenSpans, showEnd, toggleViewed as reviewToggle } from './review.ts'
 import type { Acts as ReviewActs, AskWhat, Pr as ReviewPr, View as ReviewView } from './review.ts'
-import { addSeen, askNote, attachSpans, conversationPart, DRAFT_COMMENT_NOTE, DRAFT_NOTE, draftQuestion, gitRunner, markOf, onPrBranch, prRef, threadParts, wholeParts } from './review-ask.ts'
+import { addSeen, askNote, conversationPart, DRAFT_COMMENT_NOTE, DRAFT_NOTE, draftQuestion, findLine, gitRunner, markOf, onPrBranch, prRef, threadParts, wholeParts } from './review-ask.ts'
 import type { Ask as ReviewAsk, AskMark, PrRef, Sent } from './review-ask.ts'
+import { convKey, loadConvs, prKey, saveConvs, sameWhere } from './review-inline.ts'
+import type { Conv, Qa, QaState } from './review-inline.ts'
 import { checksOf, loadReviewing, markDone, noteReview, refreshStatus as refreshPrStatus, reposOf, rowName, STALE_MS } from './reviewing.ts'
 import type { Reviewing } from './reviewing.ts'
 import type { Patterns, View as BugView } from './feedback.ts'
@@ -311,13 +313,11 @@ const S = {
   bugView: null as BugView | null,
   /** /review's view of a pull request, open in the chat's place. */
   review: null as ReviewView | null,
-  /** Asked from the review, now in the chat: ← back to the review (or Esc with the box empty) opens it again where it was. */
+  /** Gone to the chat from the review (↗ in chat): ← back to the review (or Esc with the box empty) opens it again where it was. */
   reviewBack: null as { arg: string; pr: PrRef; title: string } | null,
-  /** An ask from the review not sent yet: the box starts with its words, Enter sends it with its parts. `saved`: what the box had. */
-  reviewAsk: null as { ask: ReviewAsk; saved: { text: string; cursor: number } } | null,
   /** Lines being picked in the review with a drag. */
   reviewPicking: false,
-  /** What the box had before you started writing a reply in the review. */
+  /** What the box had before you started writing a reply, or a question, in the review. */
   reviewSaved: null as { text: string; cursor: number } | null,
 }
 
@@ -1102,7 +1102,12 @@ const reviewActs: ReviewActs = {
     draw()
   },
   close: () => closeAgent(),
-  ask: what => void askFromReview(what),
+  ask: what => void askInline(what),
+  qa: m => qaState(m),
+  input: () => ({ text: S.text, cursor: S.cursor, ...(S.sel?.area === 'input' ? { sel: [Math.min(S.sel.a, S.sel.b), Math.max(S.sel.a, S.sel.b)] as [number, number] } : {}) }),
+  reply: id => replyInline(id),
+  inChat: (id, n) => inlineToChat(id, n),
+  again: (id, n) => void askInlineAgain(id, n),
   draft: key => draftReply(key),
   write: key => writeReply(key),
   post: key => {
@@ -1182,17 +1187,56 @@ function seenAdd(url: string, labels: string[]): string[] {
   return all[url]
 }
 
+// ---- Asking under a part of the PR, answered there (review-inline.ts) ------------------------------
+
+/** The questions asked in reviews, per PR, kept in ~/.clued/review-asks.json. */
+const REVIEW_ASKS = `${homedir()}/.clued/review-asks.json`
+/** Each PR's conversations as loaded (the view shows the same list): read from the file once. */
+const convMem = new Map<string, Conv[]>()
+const convsOf = (key: string): Conv[] => {
+  let list = convMem.get(key)
+  if (!list) convMem.set(key, (list = loadConvs(REVIEW_ASKS, key)))
+  return list
+}
+/** Keeps a PR's conversations; once a moment, however many changes came in it. */
+const toSave = new Set<string>()
+function saveConvsSoon(key: string) {
+  if (!toSave.size) setImmediate(() => {
+    for (const k of toSave) if (!saveConvs(REVIEW_ASKS, k, convsOf(k))) toast('Couldn\'t save the review\'s questions in ~/.clued.')
+    toSave.clear()
+  })
+  toSave.add(key)
+}
+/** The review's conversations, once its PR is known: shown again each time it opens, after a restart too. */
+function attachConvs(v: ReviewView) {
+  if (!v.pr || v.persist) return
+  const key = prKey(v.pr)
+  v.convs = convsOf(key)
+  v.persist = () => saveConvsSoon(key)
+  v.version++
+}
+/** A conversation and its PR's key, by its id (the review may be closed, or another PR's open). */
+function convById(id: string): { c: Conv; key: string } | undefined {
+  for (const [key, list] of convMem) {
+    const c = list.find(x => x.id === id)
+    if (c) return { c, key }
+  }
+  return undefined
+}
+
 /**
- * An ask from the review (? explain, ✎ fix it, ? explain failure, ? review this PR, ? on lines): to the
- * chat, the box starting with its words and saying what it will attach. Nothing goes until Enter;
- * Esc goes back to the review.
+ * An ask from the review (? explain, ✎ fix it, ? explain failure, ? review this PR, ? on lines): a small
+ * input right under that part, its words ready and selected (typing replaces them, → keeps them).
+ * Nothing goes until Enter; Esc drops it. Asked there before: a follow-up in that conversation.
  */
-async function askFromReview(what: AskWhat) {
+async function askInline(what: AskWhat) {
   const v = S.review
   if (!v) return
+  if (v.typing) return toast('Finish the question first: Enter sends it, Esc drops it.')
+  if (v.writing) return toast('Finish your reply first: Enter keeps it, Esc drops it.')
   if (what.kind === 'failure') toast('Getting the log and the test lines it names…')
   const a = await buildAsk(v, what, gh)
-  if (S.review !== v) return
+  if (S.review !== v || v.typing || v.writing) return
   if ('error' in a) {
     // ✎ fix it off its branch: said in the thread too, with what to do.
     if (what.kind === 'fix' && v.onBranch === false) {
@@ -1203,24 +1247,217 @@ async function askFromReview(what: AskWhat) {
     return draw()
   }
   if (what.kind === 'failure') S.toast = ''
-  closeReview()
-  S.reviewBack = { arg: v.ref.arg, pr: a.pr, title: v.pr?.title ?? '' }
-  S.reviewAsk = { ask: a, saved: S.reviewAsk?.saved ?? { text: S.text, cursor: S.cursor } }
-  S.text = a.prompt
-  S.cursor = a.prompt.length
-  S.replyTo = null
-  S.chatScroll = 0
+  attachConvs(v)
+  const there = v.convs.find(c => c.msgs.length && c.title === a.title && sameWhere(c.where, a.where ?? { kind: 'review' }) && !placeOf(v, c)?.outdated)
+  if (there) return replyInline(there.id, a.prompt)
+  const c = newConv(v, a, randomUUID().slice(0, 8), Date.now())
+  v.convs.push(c)
+  startTyping(v, { id: c.id, ask: a }, a.prompt)
+}
+
+/** ↩ reply (r) on a conversation: the input under it, to follow up (`text`: its words to start with, selected). */
+function replyInline(id: string, text = '') {
+  const v = S.review
+  if (!v || !v.convs.some(c => c.id === id)) return
+  if (v.typing && v.typing.id !== id) return toast('Finish the question first: Enter sends it, Esc drops it.')
+  if (v.writing) return toast('Finish your reply first: Enter keeps it, Esc drops it.')
+  v.folds.set(`q:${id}`, false)
+  startTyping(v, { id }, text)
+}
+
+/** The input open under conversation `typing.id`: the box's own words kept aside till it closes. */
+function startTyping(v: ReviewView, typing: NonNullable<ReviewView['typing']>, text: string) {
+  if (!v.typing) S.reviewSaved = { text: S.text, cursor: S.cursor }
+  v.typing = typing
+  v.sel = `q:${typing.id}`
+  S.text = text
+  S.cursor = text.length
+  S.sel = text ? { area: 'input', a: 0, b: text.length } : null
+  delete v.restoreTo
+  showEnd(v, `q:${typing.id}`)
+  v.version++
   draw()
 }
 
-/** ← back to the review (or Esc with the box empty): it opens where it was, folds and selection kept; an ask not sent is dropped. */
+/** The input closes: the box as it was; a conversation with no question yet goes. */
+function endTyping(v: ReviewView) {
+  const ty = v.typing
+  if (!ty) return
+  delete v.typing
+  S.text = S.reviewSaved?.text ?? ''
+  S.cursor = S.reviewSaved?.cursor ?? 0
+  S.reviewSaved = null
+  S.sel = null
+  const at = v.convs.findIndex(c => c.id === ty.id && !c.msgs.length)
+  if (at >= 0) {
+    v.convs.splice(at, 1)
+    if (v.sel === `q:${ty.id}`) delete v.sel
+  }
+  v.version++
+}
+
+/**
+ * Enter in the input: the question goes to the session's Claude as a message from the review (held
+ * and queued as any message is), with the part's 📎 attachments the first time and nothing more of the
+ * PR after; its answer comes in under it. The review stays where it is.
+ */
+function sendInline() {
+  const v = S.review
+  const ty = v?.typing
+  if (!v || !ty || !v.pr) return
+  const text = S.text.trim()
+  if (!text) return toast('Nothing to send: write a question, or Esc.')
+  const c = v.convs.find(x => x.id === ty.id)
+  if (!c) return endTyping(v)
+  const n = c.msgs.length
+  const prev = c.msgs.at(-1)
+  c.msgs.push({ q: text, at: Date.now() })
+  endTyping(v)
+  if (c.where.kind === 'lines') delete v.pick
+  v.sel = convKey(c)
+  showEnd(v, convKey(c))
+  v.follow = convKey(c)
+  const key = prKey(v.pr)
+  const first = !n && ty.ask
+  const review: Sent = {
+    pr: prRef(v.pr),
+    title: c.title,
+    parts: first ? ty.ask!.parts : [],
+    ...(first && ty.ask!.fix ? { fix: true } : {}),
+    where: c.where,
+    ...(c.sha ? { sha: c.sha } : {}),
+    inline: { pr: key, id: c.id, n },
+    ...(prev ? { followUp: { q: prev.q, label: c.label, ...(prev.topic ? { topic: prev.topic } : {}) } } : {}),
+  }
+  saveConvsSoon(key)
+  queueSend(text, { replyTo: null, about: '', job: '', agent: '', images: [], review })
+}
+
+/** A question from the review taken in as a message: which one it is, to find its answer. */
+function inlineSent(i: NonNullable<Sent['inline']>, turn: Turn) {
+  const m = convsOf(i.pr).find(c => c.id === i.id)?.msgs[i.n]
+  if (!m) return
+  m.key = turn.key
+  m.sentAt = turn.at
+  if (turn.topicId) m.topic = turn.topicId
+  if (S.sessionId) m.session = S.sessionId
+  delete m.a
+  delete m.aAt
+  saveConvsSoon(i.pr)
+}
+
+/** A question's message in this session's chat, if it is there. */
+function qaTurn(m: Qa): Turn | undefined {
+  if (!m.key || (m.session && S.sessionId && m.session !== S.sessionId)) return undefined
+  const t = (m.topic ? S.turns.find(x => x.topicId === m.topic && x.key === m.key && !x.reaction) : undefined) ?? S.turns.find(x => x.key === m.key && !x.reaction && Math.abs(x.at - (m.sentAt ?? m.at)) < 10 * 60_000)
+  if (t && !m.session && S.sessionId) m.session = S.sessionId
+  return t
+}
+
+/** Asked again (↻): shown as being answered while Claude's turn for it runs. */
+const askedAgainInline = new WeakSet<Qa>()
+
+/**
+ * Where a question asked in the review stands: held (sending), waiting for Claude's turn (in queue),
+ * being answered (its words so far), answered (every reply part that names it, kept with it once its
+ * turn ends), or lost (no reply came, or it never went: ↻ ask again).
+ */
+function qaState(m: Qa): QaState {
+  const h = S.held.find(x => {
+    const i = x.from.review?.inline
+    return !!i && convMem.get(i.pr)?.find(c => c.id === i.id)?.msgs[i.n] === m
+  })
+  if (h) return { kind: waitsForClaude(h) ? 'queue' : 'sending', text: '' }
+  const turn = qaTurn(m)
+  if (!turn) return m.a != null ? { kind: 'answered', text: m.a } : { kind: 'lost', text: '' }
+  const at = S.turns.indexOf(turn)
+  const later = S.turns.slice(at)
+  const topic = turn.topicId
+  const said = topic ? later.flatMap(t => (t.parts ?? []).filter(p => p.to.includes(topic)).map(p => p.text)) : []
+  const ref = S.box.messages.find(x => x.turn === turn)
+  const text = said.join('\n\n') || ref?.replyText || ''
+  if (ref?.queued) return { kind: 'queue', text: '' }
+  if (turn.delivery === 'sending' && !turn.isDone && !S.isWorking) return { kind: 'sending', text: '' }
+  const running = S.isWorking ? later.find(t => !t.isDone && !t.reaction) : undefined
+  if (running && (running === turn || ref?.active || askedAgainInline.has(m))) {
+    // Its words as Claude writes them: the parts that name it (unmarked words, in its own turn).
+    const writing = [running.pending, running.live].filter(Boolean).join('\n\n').replace(/\n?<<[^>\n]*$/, '')
+    const live = stripTag(writing).trim() ? splitAnswer(writing, running.topicId ? [running.topicId] : []) : []
+    const mine = live.filter(p => topic && p.to.includes(topic)).map(p => p.text)
+    return { kind: 'streaming', text: [text, ...mine].filter(Boolean).join('\n\n') }
+  }
+  if (text) {
+    askedAgainInline.delete(m)
+    // Kept with the question, once the turn is over: there after a restart, in another session too.
+    if (m.a !== text && !running) {
+      m.a = text
+      m.aAt = Date.now()
+      const i = [...convMem].find(([, list]) => list.some(c => c.msgs.includes(m)))
+      if (i) saveConvsSoon(i[0])
+    }
+    return { kind: 'answered', text }
+  }
+  if (m.a) return { kind: 'answered', text: m.a }
+  return { kind: 'lost', text: '' }
+}
+
+/** ↗ in chat: the chat, at the question's message; ← back to the review (or Esc) returns. */
+function inlineToChat(id: string, n: number) {
+  const v = S.review
+  const m = convById(id)?.c.msgs[n]
+  if (!v?.pr || !m) return
+  const turn = qaTurn(m)
+  if (!turn) return toast(m.a ? 'It was asked in another session: its answer is kept here.' : 'That question isn\'t in this session\'s chat.')
+  const back = { arg: v.ref.arg, pr: prRef(v.pr), title: v.pr.title }
+  jumpTo(turn)
+  S.reviewBack = back
+  draw()
+}
+
+/**
+ * ↻ ask again, where no reply came: asked as the chat's ↻ does (its reply then names the question),
+ * or, with its message not in this session, sent again (the first question with its parts again).
+ */
+async function askInlineAgain(id: string, n: number) {
+  const v = S.review
+  const found = convById(id)
+  const m = found?.c.msgs[n]
+  if (!v?.pr || !found || !m) return
+  const turn = qaTurn(m)
+  if (turn) {
+    askedAgainInline.add(m)
+    askAgain(turn)
+    return
+  }
+  const c = found.c
+  let parts: ReviewAsk['parts'] = []
+  if (!n) {
+    if (c.where.kind === 'lines') {
+      const p = placeOf(v, c)
+      if (p?.outdated) return toast(`Those lines aren't in the diff now: pick them again, then ?.`)
+      const f = reviewFiles(v).find(x => x.path === (c.where as { path: string }).path)?.patch
+      const a = f ? findLine(f, c.where.a) : -1
+      const b = f ? findLine(f, c.where.b) : -1
+      if (a < 0 || b < 0) return toast('Those lines aren\'t in the diff now: pick them again, then ?.')
+      v.pick = { path: c.where.path, a, b }
+    }
+    const what: AskWhat = c.where.kind === 'review' ? { kind: 'review' } : c.where.kind === 'failure' ? { kind: 'failure', url: c.where.url } : c.where.kind === 'lines' ? { kind: 'lines' } : { kind: c.title.startsWith('✎') ? 'fix' : 'explain', key: c.where.key }
+    const a = await buildAsk(v, what, gh)
+    if (c.where.kind === 'lines') delete v.pick
+    if ('error' in a) return toast(a.error)
+    parts = a.parts
+  }
+  m.at = Date.now()
+  for (const k of ['key', 'topic', 'sentAt', 'session', 'a', 'aAt'] as const) delete m[k]
+  const prev = n ? c.msgs[n - 1] : undefined
+  saveConvsSoon(found.key)
+  v.version++
+  queueSend(m.q, { replyTo: null, about: '', job: '', agent: '', images: [], review: { pr: prRef(v.pr), title: c.title, parts, where: c.where, ...(c.sha ? { sha: c.sha } : {}), inline: { pr: found.key, id, n }, ...(prev ? { followUp: { q: prev.q, label: c.label, ...(prev.topic ? { topic: prev.topic } : {}) } } : {}) } })
+}
+
+/** ← back to the review (or Esc with the box empty): it opens where it was, folds and selection kept. */
 function backToReview(overview = false) {
   const b = S.reviewBack
-  if (S.reviewAsk) {
-    S.text = S.reviewAsk.saved.text
-    S.cursor = S.reviewAsk.saved.cursor
-    S.reviewAsk = null
-  }
   if (!b) return draw()
   openReview(b.arg, { back: true })
   if (overview && S.review) reviewGoOverview(S.review)
@@ -1324,12 +1561,7 @@ function replyTarget(v: ReviewView, key: string): string {
 function openReview(arg: string, opts: { back?: boolean; goal?: ReviewView['goal'] } = {}) {
   const ref = parseRef(arg)
   if ('error' in ref) return toast(ref.error)
-  // In the review again: the chat's way back to it, and an ask not sent, go.
-  if (S.reviewAsk) {
-    S.text = S.reviewAsk.saved.text
-    S.cursor = S.reviewAsk.saved.cursor
-    S.reviewAsk = null
-  }
+  // In the review again: the chat's way back to it goes.
   S.reviewBack = null
   leaveGame()
   if (!S.agentView && !S.requestView && !S.jobView) S.mainScroll = S.chatScroll
@@ -1365,6 +1597,7 @@ function closeReview() {
   if (!S.review) return
   delete S.review.picker
   if (S.review.writing) endWriting(S.review)
+  if (S.review.typing) endTyping(S.review)
   delete S.review.confirm
   S.reviewPicking = false
   reviewKept = S.review
@@ -1392,6 +1625,8 @@ function reviewKey(k: string): boolean {
     },
     cancelWriting: () => endWriting(v),
     answer: (yes: boolean) => void answerConfirm(v, yes, postIo),
+    sendTyping: () => sendInline(),
+    cancelTyping: () => endTyping(v),
   }
   if (!reviewKeyOf(v, k, io, { permission: S.permissions.length > 0, ask: S.asks.length > 0 })) return false
   lastInputAt = Date.now()
@@ -2029,7 +2264,7 @@ function start(resume?: string) {
   }
   S.claude?.close()
   // Another session: its side answers go (the same one again, a new model, keeps them).
-  if (!resume || resume !== S.sessionId) btw.clear(), local.cards.clear(), (S.reviewBack = null), (S.reviewAsk = null)
+  if (!resume || resume !== S.sessionId) btw.clear(), local.cards.clear(), (S.reviewBack = null)
   S.isWorking = false
   S.permissions = []
   S.asks = []
@@ -2772,6 +3007,8 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
       const seen = seenAdd(at.review.pr.url, at.review.parts.map(p => p.label))
       hidden = `${hidden}\n${askNote(at.review, seen)}`
       S.kept.reviewAsks = { ...S.kept.reviewAsks, [turn.key]: [...(S.kept.reviewAsks?.[turn.key] ?? []), markOf(at.review, now)].slice(-20) }
+      // Asked under a part, in the review: its answer shows there too.
+      if (at.review.inline) inlineSent(at.review.inline, turn)
     }
     const about = opts.about ?? at.about
     const req = about ? S.turns.findLast(t => t.key === about) : undefined
@@ -2877,21 +3114,16 @@ function holdBack(text: string, from: From, until: number): Held {
 /** Enter on a message: held back for the hold time (and Claude's turn), or sent at once. */
 function sendTyped(text: string) {
   const from = here()
-  // From the review: the ask and its parts; after one, in the main chat, a message about the PR.
-  if (S.reviewAsk) {
-    const { ask, saved } = S.reviewAsk
-    S.reviewAsk = null
-    from.review = { pr: ask.pr, title: ask.title, parts: ask.parts, ...(ask.fix ? { fix: true } : {}), ...(ask.where ? { where: ask.where } : {}), ...(ask.sha ? { sha: ask.sha } : {}) }
-    setImmediate(() => {
-      if (S.text) return
-      S.text = saved.text
-      S.cursor = saved.cursor
-      draw()
-    })
-  } else if (S.reviewBack && !from.about && !from.job && !from.agent) from.review = { pr: S.reviewBack.pr, title: '', parts: [] }
+  // Gone to the chat from the review: a message about the PR (nothing of it attached).
+  if (S.reviewBack && !from.about && !from.job && !from.agent) from.review = { pr: S.reviewBack.pr, title: '', parts: [] }
   // The reply and the images go with this message: the box starts afresh.
   S.replyTo = null
   S.images = []
+  queueSend(text, from)
+}
+
+/** A message on its way: held for the hold time (and Claude's turn, when it must wait), then sent. */
+function queueSend(text: string, from: From) {
   S.chatScroll = 0
   // Never before one held earlier: they go in the order you wrote them.
   const ms = holdMs()
@@ -3946,19 +4178,11 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
     L.push(...menuRows(items.map(c => ({ name: c, about: menuAbout(c) })), w, S.menuAt, i => pickMenu(items[i]!)))
   }
   if (S.toast) L.push([{ text: ` ${S.toast}`, style: { fg: C.yellow } }])
-  // In the review: its key hints in the box's place (every key is the review's), but while you write a reply.
+  // In the review: its key hints in the box's place (every key is the review's, a question asked under
+  // a part is typed there), but while you write a reply.
   if (S.review && !S.review.writing) {
     L.push([{ text: '─'.repeat(w), style: { fg: C.faint } }], reviewFooter(S.review, w, reviewFile(S.review) >= 0))
     return { lines: L }
-  }
-  // An ask from the review, not sent yet: what it will attach, and nothing else of the PR.
-  if (S.reviewAsk && !S.review) {
-    const tail: Span[] = [{ text: '  Esc', style: { fg: C.white, bold: true }, action: () => backToReview() }, { text: ' back to the review', style: { fg: C.gray }, action: () => backToReview() }]
-    const parts: Span[] = [{ text: '📎 ', style: {} }, { text: 'will attach ', style: { fg: C.gray } }, ...attachSpans(S.reviewAsk.ask.parts)]
-    const rest: Span = { text: 'nothing else from the PR', style: { fg: C.gray, italic: true } }
-    const one: Span[] = [...parts, { text: ' · ', style: { fg: C.faint } }, rest]
-    if (lineCells(one) + lineCells(tail) <= w) L.push([...one, pad(w - lineCells(one) - lineCells(tail)), ...tail])
-    else L.push(...wrap(parts, w).slice(0, 3), [pad(3), rest, pad(Math.max(1, w - 3 - cells(rest.text) - lineCells(tail))), ...tail])
   }
   // Reply bar
   if (S.replyTo && !S.review) {
@@ -4003,10 +4227,9 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
   const shell = shellView()
   const sysE = sysView()
   const writing = S.review?.writing ? replyTarget(S.review, S.review.writing.key) : ''
-  const asking = S.reviewAsk && !S.review ? ` ${S.reviewAsk.ask.title} · PR #${S.reviewAsk.ask.pr.number} ` : ''
-  const border = { fg: S.search || S.bugView ? C.yellow : writing || asking ? C.cyan : req ? C.blue : inside ? C.magenta : job || sysE ? C.yellow : shell ? C.cyan : S.isWorking ? C.faint : C.cyan }
-  const label = writing === 'PR' ? ` ＋ your comment on PR #${S.review?.pr?.number ?? ''} · a draft until you post it ` : writing ? ` ↩ your reply to ${writing} · a draft until you post it ` : asking ? asking : S.bugView ? ` ⚑ feedback · ${S.bugView.step === 'preview' ? 'preview' : S.bugView.field === 'images' ? 'add an image' : S.bugView.field} ` : S.search ? ' ⌕ search your messages ' : req ? ` ▣ in request ${req.topicId ?? ''}: ${clip(preview(req.text, 60), Math.max(6, w - 30))} ` : inside ? ` ◇ to ${who(inside, S.agents.values())}: ${clip(inside.name, Math.max(6, w - 40))} ` : job ? ` ${jobMark(job)} about the scheduled job: ${clip(jobName(job), Math.max(6, w - 40))} ` : sysE ? ` ${entryMark(sysE).trim()} about the ${sysE.kind === 'cron' ? 'crontab entry' : 'launch agent'}: ${clip(sysE.name, Math.max(6, w - 44))} ` : shell ? ` $ about the background command: ${clip(shellName(shell), Math.max(6, w - 44))} ` : ''
-  L.push(label ? [{ text: '╭─', style: border }, { text: clip(label, Math.max(4, w - 4)), style: { fg: S.search || job || sysE || S.bugView ? C.yellow : req ? C.blue : shell || writing || asking ? C.cyan : C.magenta, bold: true } }, { text: '─'.repeat(Math.max(0, w - 4 - cells(clip(label, Math.max(4, w - 4))))) + '╮', style: border }] : [{ text: '╭' + '─'.repeat(w - 2) + '╮', style: border }])
+  const border = { fg: S.search || S.bugView ? C.yellow : writing ? C.cyan : req ? C.blue : inside ? C.magenta : job || sysE ? C.yellow : shell ? C.cyan : S.isWorking ? C.faint : C.cyan }
+  const label = writing === 'PR' ? ` ＋ your comment on PR #${S.review?.pr?.number ?? ''} · a draft until you post it ` : writing ? ` ↩ your reply to ${writing} · a draft until you post it ` : S.bugView ? ` ⚑ feedback · ${S.bugView.step === 'preview' ? 'preview' : S.bugView.field === 'images' ? 'add an image' : S.bugView.field} ` : S.search ? ' ⌕ search your messages ' : req ? ` ▣ in request ${req.topicId ?? ''}: ${clip(preview(req.text, 60), Math.max(6, w - 30))} ` : inside ? ` ◇ to ${who(inside, S.agents.values())}: ${clip(inside.name, Math.max(6, w - 40))} ` : job ? ` ${jobMark(job)} about the scheduled job: ${clip(jobName(job), Math.max(6, w - 40))} ` : sysE ? ` ${entryMark(sysE).trim()} about the ${sysE.kind === 'cron' ? 'crontab entry' : 'launch agent'}: ${clip(sysE.name, Math.max(6, w - 44))} ` : shell ? ` $ about the background command: ${clip(shellName(shell), Math.max(6, w - 44))} ` : ''
+  L.push(label ? [{ text: '╭─', style: border }, { text: clip(label, Math.max(4, w - 4)), style: { fg: S.search || job || sysE || S.bugView ? C.yellow : req ? C.blue : shell || writing ? C.cyan : C.magenta, bold: true } }, { text: '─'.repeat(Math.max(0, w - 4 - cells(clip(label, Math.max(4, w - 4))))) + '╮', style: border }] : [{ text: '╭' + '─'.repeat(w - 2) + '╮', style: border }])
   const top = L.length
   // In pieces: a narrow box drops the least needed ones whole (Esc's warnings and Ctrl+G stay longest).
   const h = (lead: string, more: string, ...tips: [string, number][]): Hint => ({ lead: [{ text: lead, keep: 9 }, ...(more ? [{ text: more, keep: 2 }] : [])], tips: tips.map(([text, keep]) => ({ text, keep })) })
@@ -4027,7 +4250,7 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
     : shell ? h('Ask Claude about this command', '', back)
     : writing ? h('Write your reply', ': nothing is posted until you post it', ['Enter keeps it as a draft', 6], ['Esc cancels', 8])
     : ask ? { lead: [{ text: 'Pick an answer above', keep: 9 }, { text: ', or type your own here', keep: 6 }], tips: [{ text: 'Enter sends', keep: 3 }, { text: 'Esc dismisses the question', keep: 8 }] }
-    : (asking || S.reviewBack) && !S.agentView && !S.requestView && !S.jobView ? h(`Message Claude about PR #${(S.reviewAsk?.ask.pr ?? S.reviewBack!.pr).number} …`, '', ['/ commands', 5], ['Esc back to the review', 7])
+    : S.reviewBack && !S.agentView && !S.requestView && !S.jobView ? h(`Message Claude about PR #${S.reviewBack.pr.number} …`, '', ['/ commands', 5], ['Esc back to the review', 7])
     : S.isWorking ? { ...h('Claude is working…', ' you can still send messages', ['Esc interrupts', 8], ['Ctrl+G to play', 7]), gap: ' ' }
     : answering ? h('Type your answer to Claude', '', ['Enter sends', 5], ['Esc cancels it', 6])
     // One question open: what you type answers it (see submit), and the box says so.
@@ -4504,7 +4727,7 @@ function paint() {
   const bugView = S.bugView
   const review = S.review
   // The review open now, in the panel's Reviews list (added, its status and comments kept up to date).
-  if (review) noteShown(review)
+  if (review) noteShown(review), attachConvs(review)
   const base = review
     ? { lines: reviewChat(review, cw - 2, chatRows, Date.now(), reviewActs, ctx.spin), anchors: {}, owners: [] }
     : bugView
@@ -5116,7 +5339,7 @@ function key(k: string) {
 }
 
 /** Enter picks or starts something (the game, /setup, a picker, the review outside a reply, the /feedback preview), not a message. */
-const isEnterAPick = () => S.isGameOpen || !!S.setupView || !!S.picker || !!S.modelPicker || (!!S.review && !S.review.writing) || S.bugView?.step === 'preview' || !!auth.flow
+const isEnterAPick = () => S.isGameOpen || !!S.setupView || !!S.picker || !!S.modelPicker || (!!S.review && !S.review.writing && !S.review.typing) || S.bugView?.step === 'preview' || !!auth.flow
 
 function keyIn(k: string) {
   // The window gained or lost focus (unread replies only count as read while you are looking).
@@ -5398,7 +5621,7 @@ function keyIn(k: string) {
       // A view (agent, request, job, command) closes before anything else: Esc is how you get back.
       else if (S.agentView || S.requestView || S.jobView) closeAgent()
       // Asked from the review: back to it (an ask not sent is dropped; else only with the box empty).
-      else if (S.reviewAsk || (S.reviewBack && !S.text)) backToReview()
+      else if (S.reviewBack && !S.text) backToReview()
       else if (S.isLegend) S.isLegend = false
       else if (asking) dismissAsk()
       else if (S.picked) S.picked = ''
@@ -5505,8 +5728,10 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
       S.panelGrow = ''
       regrow = true
     }
-    else if (S.review) S.review.top = Math.max(0, S.review.top - d)
-    else S.chatScroll = Math.max(0, S.chatScroll + d)
+    else if (S.review) {
+      S.review.top = Math.max(0, S.review.top - d)
+      delete S.review.follow
+    } else S.chatScroll = Math.max(0, S.chatScroll + d)
     return draw()
   }
   // Sideways wheel (or Shift+wheel) slides the panel's rows, only with the pointer on the panel: a

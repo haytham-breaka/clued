@@ -141,9 +141,7 @@ describe('/review: ? explain on the conversation\'s folded comments', () => {
       app.keys('Enter')
       await app.waitIdle('Echo: Explain this comment')
       assert.match(told(app)[0]!.note, /Taking a look this afternoon\./)
-      // The bot's, unfolded: ? explain under it.
-      app.keys('Escape')
-      await app.waitFor(loaded)
+      // The bot's, unfolded: ? explain under it (from the question just answered, three on).
       app.type('n')
       app.type('n')
       app.type('n')

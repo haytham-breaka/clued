@@ -946,6 +946,20 @@ async function scenario(m: Msg) {
     }
     return finish(m, 'The slow work is done.')
   }
+  // A question asked in /review's diff (review-inline.test.ts): the answer streams in, Markdown and
+  // all, its first words at once, the rest on release-walk.
+  if (t.includes('walk me through')) {
+    const words = `<<reply ${m.topic}>>\nThese lines work out the **discount** before tax:\n\n- \`discount\` is the code's percent of the subtotal\n- \`taxable\` is what is left after it\n\nTax and total are each rounded to cents, so one cart can be a cent off.`
+    const cut = words.indexOf('- `taxable`')
+    for (let i = 0; i < cut; i += 16) {
+      out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: words.slice(i, Math.min(cut, i + 16)) } } })
+      await sleep(20)
+    }
+    await release('walk')
+    out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: words.slice(cut) } } })
+    say(`${words}\n${tag([{ id: m.topic, status: 'done' }])}`)
+    return result()
+  }
   if (t.includes('long answer'))
     return finish(m, [
       '# A heading', '', 'Some **bold**, *italic*, `code` and a [link](https://example.com).', '',
