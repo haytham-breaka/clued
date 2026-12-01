@@ -55,7 +55,7 @@ import { InlineImages } from './inline-images.ts'
 import { cleanBugDirs, cleanImages, cleanUnused, limits, trimLogFile } from './retention.ts'
 import { toolImageDir, toolImages } from './tool-images.ts'
 import { attachable, blocker, BUG_DIR, bugKey, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, focus as bugFocus, gitEmail, IMAGES_WARN, loadPatterns, newView as newBugView, openIssue, osName, placeholder as bugPlaceholder, reportOf, runCmd, setStep as setBugStep, setupSaid, stepField, toggleChat, urlOpener, viewLines as bugLines } from './bug.ts'
-import { bannerLine as reviewBanner, chatArea as reviewChat, currentFile as reviewFile, dimLines, footerLine as reviewFooter, ghRunner, goFile as reviewGoFile, goOverview as reviewGoOverview, load as loadReview, newView as newReview, panelRows as reviewPanel, parseRef, reviewKey as reviewKeyOf, toggleViewed as reviewToggle, unseenSpans } from './review.ts'
+import { bannerLine as reviewBanner, chatArea as reviewChat, currentFile as reviewFile, dimLines, footerLine as reviewFooter, ghRunner, goFile as reviewGoFile, goOverview as reviewGoOverview, goUnit as reviewGoUnit, load as loadReview, newView as newReview, panelRows as reviewPanel, parseRef, reviewKey as reviewKeyOf, toggleViewed as reviewToggle, unseenSpans } from './review.ts'
 import type { Acts as ReviewActs, View as ReviewView } from './review.ts'
 import type { Patterns, View as BugView } from './bug.ts'
 import { onPath } from './diagrams.ts'
@@ -1038,6 +1038,10 @@ const reviewActs: ReviewActs = {
   },
   goOverview: () => {
     if (S.review) reviewGoOverview(S.review)
+    draw()
+  },
+  goThread: key => {
+    if (S.review) reviewGoUnit(S.review, key)
     draw()
   },
   toggleViewed: i => {

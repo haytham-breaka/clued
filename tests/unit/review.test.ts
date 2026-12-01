@@ -49,7 +49,7 @@ import type { Acts, Gh, KeyIo, Ref, View } from '../../app/review.ts'
 import { parsePatch } from '../../app/patch.ts'
 import { cells, lineCells } from '../../app/text.ts'
 import type { Line } from '../../app/text.ts'
-import { prJson, PR_DIFF } from '../e2e/fake-gh.ts'
+import { prJson, PR_DIFF, RUN_LOG, talkJson } from '../e2e/fake-gh.ts'
 
 const plain = (l: Line) => l.map(s => s.text).join('')
 const NOW = Date.parse('2026-12-01T12:00:00Z')
@@ -61,6 +61,7 @@ function acts(log: string[] = []): Acts {
     draw: () => log.push('draw'),
     goFile: i => log.push(`file ${i}`),
     goOverview: () => log.push('overview'),
+    goThread: k => log.push(`thread ${k}`),
     toggleViewed: i => log.push(`viewed ${i}`),
     close: () => log.push('close'),
   }
@@ -602,7 +603,7 @@ describe('keys', () => {
 describe('load: the PR through gh, in the background', () => {
   const fake = (answers: Record<string, { ok: boolean; stdout?: string; stderr?: string; missing?: boolean }>, calls: string[][] = []): Gh => async args => {
     calls.push(args)
-    const a = answers[`${args[0]} ${args[1]}`]!
+    const a = answers[`${args[0]} ${args[1]}`] ?? { ok: false, stderr: 'not asked for in this test' }
     return { ok: a.ok, stdout: a.stdout ?? '', stderr: a.stderr ?? '', ...(a.missing ? { missing: true } : {}) }
   }
   test('the overview, then the diff; viewed files of this head commit; a refresh keeps your place', async () => {
@@ -612,11 +613,17 @@ describe('load: the PR through gh, in the background', () => {
     const v = newView({ arg: '152', number: 152 }, dir)
     const calls: string[][] = []
     let draws = 0
-    const gh = fake({ 'pr view': { ok: true, stdout: JSON.stringify(prJson(NOW)) }, 'pr diff': { ok: true, stdout: PR_DIFF } }, calls)
+    const gh = fake({ 'pr view': { ok: true, stdout: JSON.stringify(prJson(NOW)) }, 'pr diff': { ok: true, stdout: PR_DIFF }, 'api graphql': { ok: true, stdout: JSON.stringify(talkJson(NOW)) }, 'run view': { ok: true, stdout: RUN_LOG } }, calls)
     await load(v, { gh, viewedPath: path, draw: () => draws++ })
     assert.deepEqual(calls[0]!.slice(0, 4), ['pr', 'view', '152', '--json'])
-    assert.deepEqual(calls[1], ['pr', 'diff', 'https://github.com/acme/shop/pull/152', '--color=never'])
-    assert.equal(draws, 3)
+    // The comments, the failing check's log and the diff, at once.
+    assert.deepEqual(calls.slice(1).map(c => c.slice(0, 2).join(' ')).sort(), ['api graphql', 'pr diff', 'run view'])
+    assert.ok(calls.some(c => c.join(' ') === 'pr diff https://github.com/acme/shop/pull/152 --color=never'))
+    assert.ok(calls.some(c => c.join(' ') === 'run view 2 --log-failed --job 3 -R acme/shop'))
+    // Drawn: loading, the overview, the comments, the log, the diff.
+    assert.equal(draws, 5)
+    assert.equal(v.talk!.threads.length, 4)
+    assert.deepEqual(v.logs.get('https://github.com/acme/shop/actions/runs/2/job/3'), { lines: ['FAIL test/checkout.test.ts › keeps a code through its last day', '  Expected: false   Received: true', '  at test/checkout.test.ts:24:41'], step: 'npm test' })
     assert.deepEqual([...v.viewed], ['src/types.ts'])
     assert.equal(v.files!.length, 5)
     chatArea(v, 100, 20, NOW, acts(), '⠋')

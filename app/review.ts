@@ -2,8 +2,11 @@
 // (`gh pr view --json`, `gh pr diff`), fetched in the background: the view opens at once on a loading
 // state. It shows the PR's overview (who, where, state, reviews, its description and its checks),
 // then every file's diff in one scroll, each under its bar; the panel lists the files and the checks.
-// Files marked viewed are kept per PR and head commit in ~/.clued/reviews.json. Nothing of the PR
-// goes to Claude: the status line says so.
+// What people said (review-talk.ts) comes in beside it: the PR's conversation in the overview, each
+// review thread under the line it is on, the few log lines that show why a check failed. Threads and
+// comments fold (c, C, a click on their head) and n / N go from one to the next. Files marked viewed
+// are kept per PR and head commit in ~/.clued/reviews.json. Nothing of the PR goes to Claude: the
+// status line says so.
 
 import { execFile } from 'node:child_process'
 import { mkdirSync, readFileSync } from 'node:fs'
@@ -12,7 +15,9 @@ import { writeAtomic } from './atomic.ts'
 import { K } from './code.ts'
 import { markdown } from './markdown.ts'
 import { patchLines, parsePatch, SPLIT_AT } from './patch.ts'
-import type { PatchFile } from './patch.ts'
+import type { PatchFile, PatchLine } from './patch.ts'
+import { bodyLines, colourOf, DIM, EDGE, fetchLog, fetchTalk, noteHead, personSpans, RESOLVED, runOf, SEL_BG, shutRow } from './review-talk.ts'
+import type { Log, Note, NoteOpts, Talk, Thread } from './review-talk.ts'
 import { C, cells, charCells, clip, clipLine, clipWords, lineCells, pad } from './text.ts'
 import type { Line, Span, Style } from './text.ts'
 
@@ -273,22 +278,40 @@ export type View = {
   /** Viewed files opened again by a click on their bar (viewed ones fold). */
   opened: Set<string>
   picker?: { q: string; at: number }
+  /** What people said: loading after the overview, then the comments and threads (or why not). */
+  talk?: Talk
+  talkFailed?: string
+  isTalkLoading: boolean
+  /** Comments and threads folded (true) or open by your hand, by their unit's key; the rest as they start. */
+  folds: Map<string, boolean>
+  /** The comment or thread selected (n, N, a click), by its unit's key. */
+  sel?: string
+  /** Each failing check's log lines, by its link. */
+  logs: Map<string, Log>
   /** Bumped by every change of what the layout shows. */
   version: number
-  layout?: { key: string; lines: Line[]; bars: number[] }
+  layout?: Layout
   /** A place to go back to once laid out again (new data, a file folded, another width). */
   restoreTo?: Anchor
 }
 
+/**
+ * A comment or thread as laid out: its key (`t:` a thread's id, `c:` a comment's link, `earlier` the
+ * row of earlier comments), the line of its head row, the line after its last, and whether it is folded.
+ */
+export type Unit = { key: string; from: number; to: number; shut: boolean }
+export type Layout = { key: string; lines: Line[]; bars: number[]; units: Unit[] }
+
 export function newView(ref: Ref, cwd: string): View {
-  return { ref, cwd, isLoading: true, isRefreshing: false, top: 0, width: 0, rows: 20, isDescOpen: true, viewed: new Set(), opened: new Set(), version: 0 }
+  return { ref, cwd, isLoading: true, isRefreshing: false, top: 0, width: 0, rows: 20, isDescOpen: true, viewed: new Set(), opened: new Set(), isTalkLoading: false, folds: new Map(), logs: new Map(), version: 0 }
 }
 
 export type LoadIo = { gh: Gh; viewedPath: string; draw: () => void }
 
 /**
- * Loads (or loads again) the PR: the overview first, drawn as soon as it comes, then the diff. A
- * refresh keeps the place you were at: the same file, as far down it.
+ * Loads (or loads again) the PR: the overview first, drawn as soon as it comes, then the diff, the
+ * comments and threads, and the logs of failing checks, each drawn as it comes. A refresh keeps the
+ * place you were at: the same file, as far down it; and what you folded.
  */
 export async function load(v: View, io: LoadIo): Promise<void> {
   const again = !!v.pr
@@ -323,6 +346,8 @@ export async function load(v: View, io: LoadIo): Promise<void> {
   v.isLoading = false
   v.version++
   io.draw()
+  const talk = loadTalk(v, pr, io)
+  const logs = loadLogs(v, pr, io)
   const d = await io.gh(['pr', 'diff', pr.url || String(pr.number), '--color=never'], v.cwd)
   if (d.ok) {
     const patches = d.stdout.trim() ? parsePatch(d.stdout) : []
@@ -337,13 +362,42 @@ export async function load(v: View, io: LoadIo): Promise<void> {
   v.version++
   if (keep) restore(v, keep)
   io.draw()
+  await Promise.all([talk, logs])
+}
+
+/** The comments and threads, in the background; where you are stays where it was when they come. */
+async function loadTalk(v: View, pr: Pr, io: LoadIo): Promise<void> {
+  v.isTalkLoading = true
+  const got = await fetchTalk(io.gh, pr, v.cwd)
+  v.isTalkLoading = false
+  const keep = v.layout ? anchorOf(v) : undefined
+  if ('error' in got) v.talkFailed = got.error
+  else {
+    v.talk = got
+    delete v.talkFailed
+  }
+  v.version++
+  if (keep && !v.restoreTo) restore(v, keep)
+  io.draw()
+}
+
+/** The log lines of each failing GitHub Actions check (once per check's link, again if it failed). */
+async function loadLogs(v: View, pr: Pr, io: LoadIo): Promise<void> {
+  const todo = pr.checks.filter(c => c.state === 'fail' && runOf(c.url) && (!v.logs.has(c.url!) || 'error' in v.logs.get(c.url!)!))
+  await Promise.all(
+    todo.map(async c => {
+      v.logs.set(c.url!, { loading: true })
+      const log = await fetchLog(io.gh, pr.url, c, v.cwd)
+      v.logs.set(c.url!, log)
+      v.version++
+      io.draw()
+    }),
+  )
 }
 
 // ---- Drawing helpers -----------------------------------------------------------------------
 
 const t = (text: string, style?: Style, action?: () => void): Span => (action ? { text, ...(style ? { style } : {}), action } : { text, ...(style ? { style } : {}) })
-const DIM: Style = { fg: 243 }
-const EDGE: Style = { fg: 240 }
 /** The band under the row you are on (the panel's, the picker's). */
 const ON_BG = 237
 /** The pinned bar's shade, a step lighter than a file's own bar (K.headBg). */
@@ -369,24 +423,7 @@ export const hintSpans = (pairs: [string, string][]): Span[] => pairs.flatMap(([
 /** A row widened to `w` on its last span's background (a diff row's fill). */
 const widen = (l: Line, w: number): Line => (lineCells(l) >= w ? l : [...l, { ...pad(w - lineCells(l), { bg: l.at(-1)?.style?.bg ?? K.bg }), noCopy: true }])
 
-/** A person's colour, the same for a name every time. */
-const PALETTE = [C.blue, C.magenta, 179, C.cyan, C.green, 209, 141, 37]
-export function colourOf(login: string): number {
-  let h = 0
-  for (const ch of login) h = (h * 31 + ch.codePointAt(0)!) >>> 0
-  return PALETTE[h % PALETTE.length]!
-}
-/** A person: a coloured block with their initial, their name in bold in that colour; the author and bot tags. */
-export function personSpans(login: string, opts: { author?: boolean; bot?: boolean } = {}): Span[] {
-  const fg = opts.bot ? 250 : colourOf(login)
-  const initial = [...login.replace(/^app\//, '')][0]?.toUpperCase() ?? '?'
-  return [
-    t(` ${initial} `, { bg: opts.bot ? 246 : fg, fg: 16, bold: true }),
-    t(` ${login}`, { fg, bold: true }),
-    ...(opts.author ? [t(' '), t(' author ', { bg: C.magenta, fg: 16, bold: true })] : []),
-    ...(opts.bot ? [t(' '), t(' bot ', { bg: 240, fg: 252 })] : []),
-  ]
-}
+export { colourOf, personSpans }
 
 const CHECK_LOOK: Record<CheckState, { icon: string; fg: number }> = {
   pass: { icon: '✓', fg: C.green },
@@ -407,6 +444,8 @@ export type Acts = {
   draw: () => void
   goFile: (i: number) => void
   goOverview: () => void
+  /** To a comment or thread (by its unit's key), selected. */
+  goThread: (key: string) => void
   toggleViewed: (i: number) => void
   close: () => void
 }
@@ -416,8 +455,8 @@ export function files(v: View): ReviewFile[] {
 }
 const isFolded = (v: View, f: ReviewFile) => v.viewed.has(f.path) && !v.opened.has(f.path)
 
-/** The overview's lines: title, who and where, reviews, the description, the checks. */
-function overviewLines(v: View, w: number, now: number, acts: Acts, spin: string): Line[] {
+/** The overview's lines: title, who and where, reviews, the description, the checks, the conversation. */
+function overviewLines(v: View, w: number, now: number, acts: Acts, spin: string, units: Unit[]): Line[] {
   const out: Line[] = [[]]
   const pr = v.pr
   if (!pr) {
@@ -468,10 +507,175 @@ function overviewLines(v: View, w: number, now: number, acts: Acts, spin: string
     const look = CHECK_LOOK[c.state]
     const name = clip(c.name, nw - 1)
     const open = c.url ? () => acts.open(c.url!) : undefined
-    const detail: Span[] = c.state === 'running' ? [t('running…', { fg: C.yellow })] : c.state === 'queued' ? [t('queued', { fg: C.yellow })] : c.state === 'fail' ? [t('failed', { fg: C.red })] : c.state === 'pass' ? [] : [t(c.state, DIM)]
+    const log = c.state === 'fail' && c.url ? v.logs.get(c.url) : undefined
+    const step = log && 'lines' in log ? log.step : undefined
+    const failed: Span[] = step ? [t('failed at ', { fg: C.gray }), t(`"${clip(step, Math.max(8, w - nw - 30))}"`, { fg: 250 })] : [t('failed', { fg: C.red })]
+    const detail: Span[] = c.state === 'running' ? [t('running…', { fg: C.yellow })] : c.state === 'queued' ? [t('queued', { fg: C.yellow })] : c.state === 'fail' ? failed : c.state === 'pass' ? [] : [t(c.state, DIM)]
     out.push(row(w, [t(' '), t(look.icon, { fg: look.fg, bold: c.state === 'fail' }), t(' '), t(name, { fg: C.white }, open), pad(nw - cells(name)), ...detail], [t(duration(c, now), DIM)]))
+    if (log) out.push(...logRows(log, w, open))
+  }
+  out.push([])
+  out.push(...conversationLines(v, w, now, acts, units, out.length))
+  return out
+}
+
+/** A failing check's log lines under it, a faint red rule at their left, then ↗ full log. */
+function logRows(log: Log, w: number, open?: () => void): Line[] {
+  const edge = t('│ ', { fg: 88 })
+  const lead = [pad(3), edge]
+  const room = Math.max(8, w - 5)
+  if ('loading' in log) return [[...lead, t('loading the log…', { ...DIM, italic: true })]]
+  const said = 'error' in log ? [[...lead, t(clip(log.error, room), { ...DIM, italic: true })]] : log.lines.map(l => [...lead, t(clip(l, room), { fg: 244 })])
+  return [...said, ...(open ? [[...lead, t('↗ full log', { fg: C.cyan }, open)]] : [])]
+}
+
+// ---- Comments and threads, folded or open ------------------------------------------------------
+
+/** How many of the newest people's comments the conversation shows open; those before fold into one row. */
+const NEWEST = 2
+
+const noteOpts = (v: View, now: number): NoteOpts => ({ author: v.pr?.author ?? '', now, since })
+
+/** Folds or opens a comment or thread, its head staying on the row it was on. */
+export function toggleUnit(v: View, key: string) {
+  const u = v.layout?.units.find(x => x.key === key)
+  const shut = u ? u.shut : !!v.folds.get(key)
+  v.folds.set(key, !shut)
+  v.sel = key
+  v.version++
+  // The layout as it was stays till the next frame lays it out again (the version changed): the
+  // footer, drawn first, still knows which file you are in.
+  if (u) v.restoreTo = { unit: key, row: u.from - v.top }
+}
+
+/**
+ * A comment or thread's rows, `w` wide: folded, one row (`shut`); open, each comment's head (▾ where
+ * the rule starts, or the rule going on from the one above: `lead`) and its body, a faint rule down
+ * the left. Selected, its head row on a band, "c fold" or "c unfold" at the right. A click on the head
+ * folds or opens it. `units` learns where its head is (`at`: the line its rows start on).
+ */
+function unitRows(v: View, key: string, notes: Note[], w: number, o: NoteOpts, opts: { shut: boolean; total?: number; lead?: '▾' | '│'; tags?: Span[]; isResolved?: boolean; gap?: boolean; body: (n: Note, w: number) => Line[]; draw: () => void }, units: Unit[], at: number): Line[] {
+  const isSel = v.sel === key
+  const toggle = () => {
+    toggleUnit(v, key)
+    opts.draw()
+  }
+  const clickable = (l: Line): Line => l.map(s => (s.action ? s : { ...s, action: toggle }))
+  const band = (l: Line): Line => (isSel ? onBg(l, w, SEL_BG) : l)
+  const hint = (word: string): Span[] => (isSel ? [t(`c ${word}`, { fg: C.gray }), t(' ')] : [])
+  if (opts.shut) {
+    units.push({ key, from: at, to: at + 1, shut: true })
+    return [clickable(band(shutRow(notes[0]!, Math.max(notes.length, opts.total ?? 0) - 1, w, o, { ...(opts.tags ? { tags: opts.tags } : {}), right: hint('unfold'), ...(opts.isResolved ? { isResolved: true } : {}) })))]
+  }
+  const edgeStyle: Style = isSel ? { fg: C.cyan } : EDGE
+  const edge = (l: Span[]): Line => [t('│ ', edgeStyle), ...l]
+  const out: Line[] = opts.gap ? [[]] : []
+  const from = at + out.length
+  notes.forEach((n, k) => {
+    if (k) out.push(edge([]))
+    const extra: Span[] = k ? [] : [...(opts.isResolved ? [t('  ✓ resolved', RESOLVED)] : []), ...(opts.tags ?? [])]
+    const lead = k ? t('│ ', edgeStyle) : isSel || opts.lead !== '│' ? t('▾ ', isSel ? { fg: C.cyan } : DIM) : t('│ ', edgeStyle)
+    const head = [lead, ...noteHead(n, o, extra)]
+    const right = k ? [] : hint('fold')
+    const l = right.length ? row(w, head, right) : head
+    out.push(k ? l : clickable(band(l)))
+    for (const b of opts.body(n, w - 6)) out.push(edge([pad(4), ...b]))
+  })
+  const more = (opts.total ?? 0) - notes.length
+  if (more > 0) out.push(edge([]), edge([pad(4), t(`${more} more on GitHub`, { ...DIM, italic: true })]))
+  out.push(edge([]))
+  units.push({ key, from, to: at + out.length, shut: false })
+  return out
+}
+
+/** The conversation: the newest comments open, the earlier ones folded into one row, bots folded. */
+function conversationLines(v: View, w: number, now: number, acts: Acts, units: Unit[], at: number): Line[] {
+  const out: Line[] = []
+  const list = v.talk?.comments ?? []
+  const head = (right: Span[]) => out.push(row(w, [t('Conversation', { bold: true, fg: C.white })], right))
+  if (!v.talk) {
+    if (v.talkFailed) {
+      head([])
+      out.push([t(' ✗ ', { fg: C.red }), t(clip(`Couldn't load the comments: ${v.talkFailed}`, w - 4), { fg: C.gray })])
+    } else head([t('loading…', DIM)])
+    return out
+  }
+  head([t(list.length ? `${list.length} comment${list.length === 1 ? '' : 's'}` : 'none', DIM)])
+  if (!list.length) out.push([t(' No comments yet.', { ...DIM, italic: true })])
+  // The earlier ones: up to the last person's comment before the newest few people's.
+  const people = list.flatMap((n, i) => (n.isBot ? [] : [i]))
+  const open = people.length > NEWEST ? people[people.length - NEWEST]! : 0
+  const earlierEnd = people.filter(i => i < open).at(-1) ?? -1
+  const earlier = earlierEnd >= 1 ? list.slice(0, earlierEnd + 1) : []
+  const o = noteOpts(v, now)
+  const draw = acts.draw
+  let shown = list.slice(earlier.length)
+  if (earlier.length) {
+    const isShut = v.folds.get('earlier') ?? true
+    const isSel = v.sel === 'earlier'
+    const toggle = () => {
+      toggleUnit(v, 'earlier')
+      draw()
+    }
+    const names = [...new Set(earlier.map(n => n.login))]
+    const lead: Span[] = [t(isShut ? '▸ ' : '▾ ', isSel ? { fg: C.cyan } : DIM), t(`${earlier.length} earlier comments  `, DIM), ...names.flatMap((n, i) => [...(i ? [t(', ', DIM)] : []), t(n, { fg: colourOf(n) })])]
+    const l = row(w, lead, isSel ? [t(`c ${isShut ? 'unfold' : 'fold'}`, { fg: C.gray }), t(' ')] : [])
+    units.push({ key: 'earlier', from: at + out.length, to: at + out.length + 1, shut: isShut })
+    out.push((isSel ? onBg(l, w, SEL_BG) : clipLine(l, w)).map(s => ({ ...s, action: toggle })))
+    if (!isShut) shown = list
+  }
+  let prevOpen = false
+  for (const n of shown) {
+    const key = `c:${n.url || list.indexOf(n)}`
+    const shut = v.folds.get(key) ?? n.isBot
+    out.push(...unitRows(v, key, [n], w, o, { shut, lead: prevOpen ? '│' : '▾', body: (x, bw) => bodyLines(x, bw), draw }, units, at + out.length))
+    prevOpen = !shut
   }
   return out
+}
+
+/** Each thread's file and place, in the order the review shows them: by file, then by line. */
+export function threadsInOrder(v: View): Thread[] {
+  const order = new Map(files(v).map((f, i) => [f.path, i]))
+  const line = (th: Thread) => th.line ?? th.originalLine ?? 0
+  return [...(v.talk?.threads ?? [])].sort((a, b) => (order.get(a.path) ?? 1e9) - (order.get(b.path) ?? 1e9) || a.path.localeCompare(b.path) || line(a) - line(b))
+}
+const threadsOf = (v: View, path: string) => threadsInOrder(v).filter(th => th.path === path)
+
+/** Whether a patch line is the one a thread is on: LEFT by the old file's number, RIGHT by the new's. */
+const isOn = (th: Thread, l: PatchLine) => th.line != null && (th.side === 'LEFT' ? l.kind !== '+' && l.old === th.line : l.kind !== '-' && l.new === th.line)
+
+/** The lines a suggestion replaces: the thread's lines on the new side, when the diff has them all. */
+function replacedBy(th: Thread, p: PatchFile): { from: number; lines: string[] } | undefined {
+  if (th.side !== 'RIGHT' || th.line == null) return undefined
+  const from = th.startLine ?? th.line
+  const lines = p.hunks.flatMap(h => h.lines).filter(l => l.kind !== '-' && l.new != null && l.new >= from && l.new <= th.line!)
+  return lines.length === th.line - from + 1 ? { from, lines: lines.map(l => l.text) } : undefined
+}
+
+/** A thread's rows under its line (or at its file's top when its line isn't in the diff), `indent` in. */
+function threadRows(v: View, th: Thread, w: number, now: number, acts: Acts, units: Unit[], at: number, opts: { indent: number; placed: boolean; patch?: PatchFile; isLost?: boolean }): Line[] {
+  const key = `t:${th.id}`
+  const shut = v.folds.get(key) ?? (th.isResolved || !opts.placed)
+  const where = th.line ?? th.originalLine
+  const tags: Span[] = opts.isLost
+    ? [t(`  ${basename(th.path)}${where != null ? `:${where}` : ''}`, { fg: C.cyan })]
+    : opts.placed
+    ? []
+    : th.isOutdated || where != null
+    ? [t('  outdated', { fg: 180 }), ...(where != null ? [t(` · line ${where}`, DIM)] : [])]
+    : [t('  on the file', DIM)]
+  const tw = Math.max(20, Math.min(110, w - opts.indent))
+  const lines = unitRows(v, key, th.notes, tw, noteOpts(v, now), {
+    shut,
+    total: th.total,
+    tags,
+    isResolved: th.isResolved,
+    gap: true,
+    body: (n, bw) => bodyLines(n, bw, th.path, opts.patch ? replacedBy(th, opts.patch) : undefined),
+    draw: acts.draw,
+  }, units, at)
+  return lines.map(l => (l.length ? [pad(opts.indent), ...l] : l))
 }
 
 /** The title in bold, its number after it; a long title wraps at words. */
@@ -523,7 +727,8 @@ export function fileBar(v: View, i: number, w: number, acts: Acts, opts: { pinne
         acts.goFile(i)
       }
     : undefined
-  const tail: Span[] = [t(` · ${i + 1} of ${list.length} · `, { fg: C.gray, bg }), ...counts(f.additions, f.deletions, bg), ...(folded ? [t(' · folded', { fg: 243, bg })] : []), ...(opts.pinned && v.isRefreshing ? [t(' · refreshing…', { fg: C.gray, bg })] : [])]
+  const talk = threadsOf(v, f.path).length
+  const tail: Span[] = [t(` · ${i + 1} of ${list.length} · `, { fg: C.gray, bg }), ...counts(f.additions, f.deletions, bg), ...(talk ? [t(' · ', { fg: C.gray, bg }), t(`💬${talk}`, { fg: C.cyan, bg })] : []), ...(folded ? [t(' · folded', { fg: 243, bg })] : []), ...(opts.pinned && v.isRefreshing ? [t(' · refreshing…', { fg: C.gray, bg })] : [])]
   const right: Span[] = [
     isViewed ? t('✓ viewed', { fg: C.green, bg }, () => acts.toggleViewed(i)) : t('☐ viewed', { fg: 244, bg }, () => acts.toggleViewed(i)),
     t(' ▸ ', { fg: i < list.length - 1 ? C.cyan : 242, bold: true, bg }, () => i < list.length - 1 && acts.goFile(i + 1)),
@@ -552,11 +757,12 @@ export function overviewBar(v: View, w: number, acts: Acts): Line {
  * folded to its bar). `bars`: the line of each file's bar. Laid out again only when something it
  * shows changed (see View.version).
  */
-export function layout(v: View, w: number, now: number, acts: Acts, spin = '⠋'): { lines: Line[]; bars: number[] } {
+export function layout(v: View, w: number, now: number, acts: Acts, spin = '⠋'): Layout {
   // The minute is in the key: the times in it ("3h ago", a running check) follow the clock.
   const key = `${w}|${v.version}|${v.isLoading || (v.pr && !v.files) ? spin : ''}|${Math.floor(now / 60_000)}`
   if (v.layout?.key === key) return v.layout
-  const lines = overviewLines(v, w, now, acts, spin)
+  const units: Unit[] = []
+  const lines = overviewLines(v, w, now, acts, spin, units)
   const bars: number[] = []
   const list = files(v)
   if (v.pr && !v.files) lines.push([], [t(`${spin} `, { fg: C.cyan }), t('Loading the changes (gh pr diff)…', { fg: C.gray })])
@@ -570,15 +776,40 @@ export function layout(v: View, w: number, now: number, acts: Acts, spin = '⠋'
       lines.push(fileBar(v, i, w, acts))
       if (isFolded(v, f)) return
       const p = f.patch
+      const threads = threadsOf(v, f.path)
+      const hasLines = !!p && !p.isBinary && p.hunks.some(h => h.lines.length)
+      const isPlaced = (th: Thread) => hasLines && !th.isOutdated && p!.hunks.some(h => h.lines.some(l => isOn(th, l)))
+      // A thread's rows go in under the code: the gutter's width in, as the code starts.
+      const maxNo = Math.max(1, ...(p?.hunks ?? []).flatMap(h => h.lines.map(l => Math.max(l.old ?? 0, l.new ?? 0))))
+      const indent = hasLines ? String(maxNo).length + 4 : 2
+      const put = (th: Thread, placed: boolean) => lines.push(...threadRows(v, th, w, now, acts, units, lines.length, { indent, placed, ...(p ? { patch: p } : {}) }))
+      // Those whose line isn't in the diff (outdated), folded at the file's top.
+      for (const th of threads) if (!isPlaced(th)) put(th, false)
       if (!p) return void lines.push([t('  No changes to show here', { ...DIM, italic: true }), t(v.diffFailed ? '' : ' (GitHub doesn\'t give a diff for it)', DIM)])
       if (p.isBinary) return void lines.push([t('  A binary file: not shown', { ...DIM, italic: true })])
-      if (!p.hunks.some(h => h.lines.length)) return void lines.push([t(p.from && p.to && p.from !== p.to ? `  Renamed from ${p.from}, no changes inside` : '  No changes inside (its mode changed)', { ...DIM, italic: true })])
+      if (!hasLines) return void lines.push([t(p.from && p.to && p.from !== p.to ? `  Renamed from ${p.from}, no changes inside` : '  No changes inside (its mode changed)', { ...DIM, italic: true })])
+      // The rest under the line they are on: after its last row (a long line wraps).
+      const under = new Map<number, Thread[]>()
+      const placed = threads.filter(isPlaced)
+      const rows = patchLines(`review:${v.pr?.url}:${f.path}`, [p], w, wide, undefined, false, (l, end) => {
+        const here = placed.filter(th => isOn(th, l) && ![...under.values()].some(list => list.includes(th)))
+        if (here.length) under.set(end, here)
+      })
       // The diff renderer's own header row is the bar above.
-      for (const l of patchLines(`review:${v.pr?.url}:${f.path}`, [p], w, wide, undefined, false).slice(1)) lines.push(widen(l, w))
+      rows.forEach((l, k) => {
+        if (!k) return
+        lines.push(widen(l, w))
+        for (const th of under.get(k + 1) ?? []) put(th, true)
+      })
     })
     if (list.length) lines.push([], [t(`  End of the changes · ${list.length} file${list.length === 1 ? '' : 's'}, ${v.viewed.size} viewed`, DIM)])
   }
-  v.layout = { key, lines, bars }
+  // Threads on files the PR no longer has, last: folded, with their path.
+  const known = new Set(list.map(f => f.path))
+  const lost = v.files ? threadsInOrder(v).filter(th => !known.has(th.path)) : []
+  if (lost.length) lines.push([], [t('  On files no longer in the PR', { ...DIM, italic: true })])
+  for (const th of lost) lines.push(...threadRows(v, th, w, now, acts, units, lines.length, { indent: 2, placed: false, isLost: true }))
+  v.layout = { key, lines, bars, units }
   return v.layout
 }
 
@@ -594,16 +825,19 @@ export function sectionAt(bars: number[], top: number): number {
 /** The furthest down the body scrolls: the end in view, or the last file's bar at the top. */
 export const maxTop = (lines: number, bars: number[], rows: number) => Math.max(0, lines - rows, (bars.at(-1) ?? -1) + 1)
 
-/** Where you are, to come back to after the layout changes: the section, and how far into it. */
-type Anchor = { path: string | null; offset: number }
+/**
+ * Where you are, to come back to after the layout changes: the section, and how far into it; or a
+ * comment or thread (by its unit's key), its head `row` lines under the top.
+ */
+type Anchor = { path: string | null; offset: number } | { unit: string; row: number }
 function anchorOf(v: View): Anchor {
   const bars = v.layout?.bars ?? []
   const s = sectionAt(bars, v.top)
   if (s < 0) return { path: null, offset: v.top }
   return { path: files(v)[s]?.path ?? null, offset: v.top - bars[s]! - 1 }
 }
+/** Every caller changed the version, so the next frame lays it out again, then goes back to `a`. */
 function restore(v: View, a: Anchor) {
-  v.layout = undefined
   v.restoreTo = a
 }
 
@@ -620,8 +854,11 @@ export function bannerLine(v: View, w: number, acts: Acts): Line {
   const branch: Span[] = [t(`  ${pr.head} → ${pr.base}`, { fg: C.gray })]
   const checks = checkSpans(pr.checks)
   const rest: Span[] = checks.length ? [t(' · ', { fg: C.faint }), ...checks] : []
+  const n = v.talk?.threads.length ?? 0
+  const first = threadsInOrder(v)[0]
+  const talk: Span[] = n ? [t(' · ', { fg: C.faint }), t(`${n} review thread${n === 1 ? '' : 's'}`, { fg: C.cyan }, first ? () => acts.goThread(`t:${first.id}`) : undefined)] : []
   const base = [back, t(' '), chip(pr.title)]
-  for (const l of [[...base, ...branch, ...rest], [...base, ...(checks.length ? [t('  '), ...checks] : [])], [...base, ...branch], base]) if (lineCells(l) <= w) return l
+  for (const l of [[...base, ...branch, ...rest, ...talk], [...base, ...branch, ...rest], [...base, ...(checks.length ? [t('  '), ...checks] : [])], [...base, ...branch], base]) if (lineCells(l) <= w) return l
   // Even the title doesn't fit: cut at a word.
   const room = w - lineCells([back, t(' ')]) - cells(` ${head} · `) - 1
   const title = clipWords(pr.title, room)
@@ -648,13 +885,15 @@ function checkSpans(checks: Check[]): Span[] {
 
 /** The footer's key hints for where you are: whole hints drop, from the end, as the room runs out. */
 export function footerLine(v: View, w: number, onFile: boolean): Line {
+  // The comments' keys once there are some.
+  const talk: [string, string][] = v.talk && (v.talk.comments.length || v.talk.threads.length) ? (onFile ? [['c', 'fold/unfold thread'], ['C', 'all threads'], ['n', 'next comment']] : [['c', w < 80 ? 'fold' : 'fold/unfold'], ['C', 'all'], ['n', 'next comment']]) : []
   const keys: [string, string][] = v.picker
     ? [['↑↓', 'choose'], ['Enter', 'go to it'], ['Esc', 'close']]
     : !v.pr
     ? [['r', 'try again']]
     : onFile
-    ? [['↑↓', 'lines'], ['[ ]', 'prev/next file'], ['v', 'viewed'], ['Ctrl+P', 'go to file'], ['o', 'overview'], ['g', 'GitHub'], ['r', 'refresh']]
-    : [['↑↓', 'move'], [']', w < 80 ? 'files' : 'first file'], ['o', 'overview'], ['Ctrl+P', 'go to'], ['g', 'GitHub'], ['r', 'refresh']]
+    ? [['↑↓', 'lines'], ...talk, ['[ ]', 'prev/next file'], ['v', 'viewed'], ['Ctrl+P', 'go to file'], ['o', 'overview'], ['g', 'GitHub'], ['r', 'refresh']]
+    : [['↑↓', 'move'], ...talk, [']', w < 80 ? 'files' : 'first file'], ['o', 'overview'], ['Ctrl+P', 'go to'], ['g', 'GitHub'], ['r', 'refresh']]
   const right = hintSpans([['Esc', 'back']])
   for (let n = keys.length; n > 0; n--) {
     const left = hintSpans(keys.slice(0, n))
@@ -666,7 +905,7 @@ export function footerLine(v: View, w: number, onFile: boolean): Line {
 /** The status line's note: what Claude has of this PR (nothing, in this part). */
 export const unseenSpans = (): Span[] => [t('◌ ', { fg: C.faint }), t('Claude hasn’t seen this PR', { fg: 243, italic: true })]
 
-/** The panel in the review: the PR, the overview, the files (viewed ones ticked), the checks. */
+/** The panel in the review: the PR, the overview, the files (viewed ones ticked), the review threads, the checks. */
 export function panelRows(v: View, pw: number, h: number, acts: Acts, claude: Span[], now: number): Line[] {
   const pr = v.pr
   const s = sectionAt(v.layout?.bars ?? [], v.top)
@@ -674,14 +913,35 @@ export function panelRows(v: View, pw: number, h: number, acts: Acts, claude: Sp
   if (!pr) return head
   const ov = row(pw, [s < 0 ? t('▸ ', { fg: C.cyan, bold: true }) : t('  '), t('Overview', s < 0 ? { bold: true, fg: C.white } : {}, acts.goOverview)], [t('o', { fg: 244 })])
   const list = files(v)
+  const threads = threadsInOrder(v)
+  const talkOf = new Map<string, number>()
+  for (const th of threads) talkOf.set(th.path, (talkOf.get(th.path) ?? 0) + 1)
+  // In a wide panel the counts line up, a file's 💬 or not.
+  const lineUp = pw >= 30 && talkOf.size > 0
   const fileRows: Line[] = list.map((f, i) => {
     const isOn = i === s
     const isViewed = v.viewed.has(f.path)
     const name = pw < 30 ? basename(f.path) : f.path
     const lead = isOn ? t('▸ ', { fg: C.cyan, bold: true }) : isViewed ? t('✓ ', { fg: C.green }) : t('  ')
-    const l = row(pw, [lead, t(name, isOn ? { bold: true, fg: C.white } : isViewed ? { fg: C.gray } : {}, () => acts.goFile(i))], counts(f.additions, f.deletions))
+    const n = talkOf.get(f.path) ?? 0
+    const l = row(pw, [lead, t(name, isOn ? { bold: true, fg: C.white } : isViewed ? { fg: C.gray } : {}, () => acts.goFile(i))], [...counts(f.additions, f.deletions), ...(n ? [t(` 💬${n}`, { fg: C.cyan })] : lineUp ? [t('    ')] : [])])
     return isOn ? onBg(l, pw, ON_BG) : l
   })
+  // The review threads: where, who, open or resolved (those last); a click goes to one.
+  const threadRows: Line[] = [...threads.filter(th => !th.isResolved), ...threads.filter(th => th.isResolved)].map(th => {
+    const where = `${basename(th.path)}:${th.line ?? th.originalLine ?? ''}`.replace(/:$/, '')
+    const who = pw < 30 ? '' : ` ${th.notes[0]?.login ?? ''}`
+    const go = () => acts.goThread(`t:${th.id}`)
+    const l = th.isResolved
+      ? row(pw, [t(' ✓ ', { fg: C.faint }), t(`${where}${who}`, { fg: C.faint }, go)], [t('resolved', { fg: C.faint })])
+      : row(pw, [t(' ● ', { fg: C.gray }), t(where, { fg: C.cyan }, go), t(who, { fg: C.gray }, go)], [th.isOutdated ? t('outdated', { fg: C.gray }) : t('open', { fg: C.cyan })])
+    return v.sel === `t:${th.id}` ? onBg(l, pw, ON_BG) : l
+  })
+  const talkHead = row(pw, [t('Review threads', { bold: true })], [!v.talk ? t(v.talkFailed ? 'couldn\'t load' : 'loading…', { fg: C.faint }) : t(String(threads.length), { fg: C.faint })])
+  const showTalk = !v.talk ? v.isTalkLoading || !!v.talkFailed : threads.length > 0
+  const MAX_THREADS = 6
+  const shownThreads = threadRows.length > MAX_THREADS ? [...threadRows.slice(0, MAX_THREADS - 1), [t(`  ↓ ${threadRows.length - MAX_THREADS + 1} more: n goes through them`, { fg: C.faint })]] : threadRows
+  const talkRows: Line[] = showTalk ? [rule(pw), talkHead, ...shownThreads] : []
   const checks = pr.checks
   const n = tally(checks)
   const checkHead = row(pw, [t('Checks', { bold: true })], n.fail ? [t(`${n.fail} failed`, { fg: C.red })] : n.running ? [t(`${n.running} running`, { fg: C.yellow })] : checks.length ? [t(`${n.pass} passed`, { fg: C.green })] : [t('none', { fg: C.faint })])
@@ -692,7 +952,7 @@ export function panelRows(v: View, pw: number, h: number, acts: Acts, claude: Sp
   })
   const filesHead = row(pw, [t('Files', { bold: true })], [t(`${list.filter(f => v.viewed.has(f.path)).length} of ${list.length} viewed`, { fg: C.faint })])
   // The files' box fits what room the rest leaves, the file you are on in it.
-  const fixed = head.length + 2 + 1 + 1 + Math.min(checkRows.length, 6) + 1
+  const fixed = head.length + 2 + 1 + 1 + Math.min(checkRows.length, 6) + 1 + talkRows.length
   const room = Math.max(3, h - fixed)
   let shownFiles = fileRows
   if (fileRows.length > room) {
@@ -701,7 +961,7 @@ export function panelRows(v: View, pw: number, h: number, acts: Acts, claude: Sp
     const more = fileRows.length - from - cut.length
     shownFiles = [...(from ? [[t(`  ↑ ${from} more`, { fg: C.faint })]] : []), ...cut.slice(from ? 1 : 0), ...(more > 0 ? [[t(`  ↓ ${more} more`, { fg: C.faint })]] : [])]
   }
-  return [...head, s < 0 ? onBg(ov, pw, ON_BG) : ov, filesHead, ...(v.files ? shownFiles : [[t('  loading…', { fg: C.faint })]]), rule(pw), checkHead, ...checkRows]
+  return [...head, s < 0 ? onBg(ov, pw, ON_BG) : ov, filesHead, ...(v.files ? shownFiles : [[t('  loading…', { fg: C.faint })]]), ...talkRows, rule(pw), checkHead, ...checkRows]
 }
 
 // ---- Ctrl+P: go to a file --------------------------------------------------------------------
@@ -852,8 +1112,13 @@ export function chatArea(v: View, w: number, rows: number, now: number, acts: Ac
   if (v.restoreTo) {
     const a = v.restoreTo
     delete v.restoreTo
-    const i = a.path == null ? -1 : files(v).findIndex(f => f.path === a.path)
-    v.top = a.path == null ? Math.min(a.offset, (bars[0] ?? lines.length) - 1) : i >= 0 ? bars[i]! + 1 + Math.max(0, a.offset) : 0
+    if ('unit' in a) {
+      const u = v.layout!.units.find(x => x.key === a.unit)
+      if (u) v.top = Math.max(0, u.from - a.row)
+    } else {
+      const i = a.path == null ? -1 : files(v).findIndex(f => f.path === a.path)
+      v.top = a.path == null ? Math.min(a.offset, (bars[0] ?? lines.length) - 1) : i >= 0 ? bars[i]! + 1 + Math.max(0, a.offset) : 0
+    }
   }
   v.width = w
   v.top = Math.max(0, Math.min(v.top, maxTop(lines.length, bars, v.rows)))
@@ -886,6 +1151,54 @@ export function goFile(v: View, i: number) {
 
 export function goOverview(v: View) {
   v.top = 0
+}
+
+/** To a comment or thread, selected: its file opened if it was folded, its head a little under the top. */
+export function goUnit(v: View, key: string) {
+  const th = key.startsWith('t:') ? v.talk?.threads.find(x => `t:${x.id}` === key) : undefined
+  if (th && v.viewed.has(th.path)) v.opened.add(th.path)
+  v.sel = key
+  v.version++
+  v.restoreTo = { unit: key, row: 2 }
+}
+
+/** n / N: the next (or previous) comment or thread, in the order they are on the screen, selected and in view. */
+export function stepUnit(v: View, d: 1 | -1): string {
+  const units = v.layout?.units ?? []
+  if (!units.length) return !v.talk ? (v.talkFailed ? 'The comments couldn\'t load: r tries again.' : 'The comments are still loading.') : 'No comments or threads to go to.'
+  const at = units.findIndex(u => u.key === v.sel)
+  let next: Unit | undefined
+  if (at >= 0) next = units[at + d]
+  else next = d > 0 ? units.find(u => u.from >= v.top) ?? units.at(-1) : [...units].reverse().find(u => u.from < v.top + v.rows) ?? units[0]
+  if (!next) return d > 0 ? 'That\'s the last comment.' : 'That\'s the first comment.'
+  v.sel = next.key
+  v.version++
+  // In view: the whole of it when it fits, else its head a little under the top.
+  if (next.from < v.top || next.to > v.top + v.rows) v.top = Math.max(0, next.from - 2)
+  return ''
+}
+
+/** c: folds or opens the selected comment or thread, or else the first one on the screen. */
+export function foldOne(v: View): string {
+  const units = v.layout?.units ?? []
+  const shown = (u: Unit) => u.to > v.top && u.from < v.top + v.rows
+  const u = units.find(x => x.key === v.sel) ?? units.find(x => x.from >= v.top && shown(x)) ?? units.find(shown)
+  if (!u) return units.length ? 'No comment on the screen: n goes to the next one.' : !v.talk ? 'The comments are still loading.' : 'No comments or threads to fold.'
+  toggleUnit(v, u.key)
+  return ''
+}
+
+/** C: every comment and thread folded, or (when all are) opened. */
+export function foldAll(v: View): string {
+  const talk = v.talk
+  if (!talk || (!talk.comments.length && !talk.threads.length)) return talk ? 'No comments or threads to fold.' : 'The comments are still loading.'
+  const isAnyOpen = (v.layout?.units ?? []).some(u => !u.shut && u.key !== 'earlier')
+  const keys = ['earlier', ...talk.comments.map((n, i) => `c:${n.url || i}`), ...talk.threads.map(th => `t:${th.id}`)]
+  for (const k of keys) v.folds.set(k, isAnyOpen)
+  v.version++
+  const keep = anchorOf(v)
+  restore(v, keep)
+  return ''
 }
 
 /** v: the file you are in marked viewed (it folds), or not; kept for this PR and its head commit. */
@@ -987,6 +1300,9 @@ function letter(v: View, k: string, io: KeyIo) {
   else if (k === 'v') {
     if (s < 0) return io.toast(n ? 'v marks the file you are in as viewed: ] goes to the first file.' : 'No files yet.')
     io.toggleViewed(s)
+  } else if (k === 'n' || k === 'N' || k === 'c' || k === 'C') {
+    const said = k === 'n' ? stepUnit(v, 1) : k === 'N' ? stepUnit(v, -1) : k === 'c' ? foldOne(v) : foldAll(v)
+    if (said) io.toast(said)
   } else if (k === 'g') {
     if (!v.pr) return io.toast('The PR is still loading.')
     io.open(v.pr.url)

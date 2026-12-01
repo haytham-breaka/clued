@@ -173,7 +173,7 @@ export function viewsKey(src: string): string {
 // ---- Drawing -------------------------------------------------------------------------------
 
 /** One side of a diff line, ready to draw: its number, kind and coloured spans. */
-type Side = { no: number; kind: ' ' | '-' | '+'; spans: Span[] }
+type Side = { no: number; kind: ' ' | '-' | '+'; spans: Span[]; src: PatchLine }
 type Item =
   | { t: 'file'; f: PatchFile; index: number }
   | { t: 'hunk'; h: Hunk }
@@ -232,7 +232,7 @@ function* items(files: PatchFile[], split: boolean): Generator<Item> {
         if (l.kind === '-') spans = overlay(spans, pieces, K.delWordBg, lang ? undefined : K.wordFg)
         if (l.kind === '+') spans = overlay(spans, pieces, K.addWordBg, lang ? undefined : K.wordFg)
         if (l.noEol) spans = [...spans, { text: '  ⊘ no newline at end', style: { fg: K.comment, italic: true }, noCopy: true }]
-        return { no: (l.kind === '-' ? l.old : l.new) ?? 0, kind: l.kind, spans }
+        return { no: (l.kind === '-' ? l.old : l.new) ?? 0, kind: l.kind, spans, src: l }
       }
       for (let i = 0; i < h.lines.length; ) {
         const l = h.lines[i]!
@@ -278,8 +278,10 @@ const changedIn = (it: Item) => (it.t === 'one' ? (it.s.kind !== ' ' ? 1 : 0) : 
  * A parsed diff block's lines: `width` cells at most unified, `wide` side by side (when it is at
  * least SPLIT_AT and the block wasn't flipped to unified). `raw`: the block as written, which ⧉ copy
  * copies and which keys its view. `foldable` false: never folded, every line shown (a /review's files).
+ * `onLine`: told of each diff line drawn unified, with the count of rows drawn so far (its last row's
+ * index + 1), for what goes under it (a /review's comment threads).
  */
-export function patchLines(raw: string, files: PatchFile[], width: number, wide = width, copy?: (text: string) => void, foldable = true): Line[] {
+export function patchLines(raw: string, files: PatchFile[], width: number, wide = width, copy?: (text: string) => void, foldable = true, onLine?: (l: PatchLine, end: number) => void): Line[] {
   const view = viewOf(raw)
   const canSplit = wide >= SPLIT_AT
   const isSplit = canSplit && view.split !== false
@@ -357,6 +359,7 @@ export function patchLines(raw: string, files: PatchFile[], width: number, wide 
     }
     if (it.t === 'one') {
       out.push(...sideRows(it.s, w))
+      onLine?.(it.s.src, out.length)
       continue
     }
     const a = sideRows(it.a, hw)

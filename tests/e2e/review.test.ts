@@ -24,7 +24,7 @@ const panel = (app: App, s: string) => {
 /** The pinned bar: the second row of the chat area. */
 const bar = (app: App, s: string) => chat(app, s)[1] ?? ''
 
-/** The PR and its diff loaded, no refresh on its way (the panel lists the files once the diff is in). */
+/** The PR, its diff and its comments loaded, no refresh on its way (the panel says loading… until they are in). */
 const loaded = (t: string) => (t.includes('1 failing · 1 running') || /Checks +1 failed/.test(t)) && !t.includes('loading…') && !t.includes('refreshing…') && !t.includes('Loading the changes')
 
 /** Nothing of the PR went to Claude: no message, no words of it in Claude Code's start line. */
@@ -58,9 +58,9 @@ describe('/review', () => {
       assert.ok(c.some(l => /Reviews {2}carol ✓ approved · bob ✎ changes requested/.test(l)))
       assert.ok(c.some(l => /▾ Description +alice · 3h ago/.test(l)))
       assert.ok(c.some(l => /│ {2}Customers can type a discount code at checkout\./.test(l)))
-      assert.ok(c.some(l => /✗ test \(macos\) {2}failed +3m 02s/.test(l)))
-      assert.ok(c.some(l => /◂ src\/checkout\.ts · 1 of 5 · \+14 −2 +☐ viewed ▸/.test(l)))
-      assert.match(s, /↑↓ move · \] first file · o overview · Ctrl\+P go to · g GitHub · r refresh +Esc back/)
+      assert.ok(c.some(l => /✗ test \(macos\) {2}failed( at "npm test")? +3m 02s/.test(l)))
+      assert.ok(c.some(l => /Conversation +6 comments/.test(l)))
+      assert.match(s, /↑↓ move · c fold\/unfold · C all · n next comment · \] first file +Esc back/)
       assert.match(rowOf(s, 'Fake 1.0'), /Fake 1\.0 .* ◌ Claude hasn’t seen this PR/)
       const p = panel(app, s)
       assert.match(p[0]!, /≡ PR #152 +○ idle/)
@@ -73,7 +73,7 @@ describe('/review', () => {
       s = await app.waitFor('▸ Description')
       assert.ok(!s.includes('Customers can type'))
       const log = readFileSync(join(app.dir, 'gh.log'), 'utf8').split('\n').filter(Boolean)
-      assert.ok(log.every(l => l.startsWith('pr view 152 --json ') || l === 'pr diff https://github.com/acme/shop/pull/152 --color=never'), log.join('\n'))
+      assert.ok(log.every(l => l.startsWith('pr view 152 --json ') || l === 'pr diff https://github.com/acme/shop/pull/152 --color=never' || l.startsWith('api graphql -f query=') || l === 'run view 2 --log-failed --job 3 -R acme/shop'), log.join('\n'))
       // Esc: back to the chat, as it was.
       app.keys('Escape')
       s = await app.waitGone('← back')
@@ -91,7 +91,7 @@ describe('/review', () => {
       app.type(']')
       let s = await app.waitFor(t => /◂ src\/checkout\.ts · 1 of 5/.test(bar(app, t)))
       assert.match(chat(app, s)[2]!, /⋯ line 9 ⋯/)
-      assert.match(s, /↑↓ lines · \[ \] prev\/next file · v viewed · Ctrl\+P go to file/)
+      assert.match(s, /↑↓ lines · c fold\/unfold thread · C all threads · n next comment +Esc back/)
       assert.ok(panel(app, s).some(l => /▸ src\/checkout\.ts/.test(l)))
       app.type(']]')
       s = await app.waitFor(t => /◂ src\/types\.ts · 3 of 5 · \+2 −0/.test(bar(app, t)))
@@ -133,7 +133,7 @@ describe('/review', () => {
       assert.ok(panel(app, s).some(l => /✓ src\/types\.ts/.test(l)))
       app.type(']v')
       s = await app.waitFor('2 of 5 viewed')
-      assert.match(bar(app, s), /▸ src\/checkout\.ts · 1 of 5 · \+14 −2 · folded +✓ viewed ▸/)
+      assert.match(bar(app, s), /▸ src\/checkout\.ts · 1 of 5 · \+14 −2 · 💬3 · folded +✓ viewed ▸/)
       const kept = () => JSON.parse(app.read('home/.clued/reviews.json')).viewed
       await app.waitFor(() => kept()['acme/shop#152@abc123']?.length === 2)
       assert.deepEqual(kept()['acme/shop#152@abc123'], ['src/checkout.ts', 'src/types.ts'])
@@ -141,7 +141,7 @@ describe('/review', () => {
       // Viewed again: open, and off the list.
       app.type('v')
       s = await app.waitFor('1 of 5 viewed')
-      assert.match(bar(app, s), /◂ src\/checkout\.ts · 1 of 5 · \+14 −2 +☐ viewed ▸/)
+      assert.match(bar(app, s), /◂ src\/checkout\.ts · 1 of 5 · \+14 −2 · 💬3 +☐ viewed ▸/)
       assert.deepEqual(kept()['acme/shop#152@abc123'], ['src/types.ts'])
       // A click on ☐ viewed in the bar marks it too.
       await app.click('☐ viewed', { area: 'chat' })
@@ -195,7 +195,7 @@ describe('/review', () => {
       assert.ok(p.some(l => /^ {2}checkout\.test\.ts +\+31 −0/.test(l)))
       assert.match(chat(app, s)[0]!, /← back {2}PR #152 · Add discount codes {3}✓ test {2}✗ test \(macos\) {2}● lint$/)
       assert.match(bar(app, s), /◂ Overview +▸$/)
-      assert.match(s, /↑↓ move · \] files · o overview · Ctrl\+P go to · g GitHub +Esc back/)
+      assert.match(s, /↑↓ move · c fold · C all · n next comment · \] files +Esc back/)
       app.resize(80, 40)
       s = await app.waitFor(t => t.split('\n')[0]!.indexOf('│') === 26 && /PR #152 · Add discount codes {3}discount-codes → main$|PR #152 · Add discount codes $/.test(chat(app, t)[0]!.trimEnd() + ' '))
       for (const l of chat(app, s)) assert.ok(!/\S…\S/.test(l), l)
@@ -259,7 +259,7 @@ describe('/review', () => {
     }))
 
   test('the diff gh couldn\'t give: the files still listed, the reason said', () =>
-    withApp({ setup: ({ dir }) => (fakeGh(dir), writeFileSync(join(dir, 'gh-diff-fails'), '')) }, async app => {
+    withApp({ height: 70, setup: ({ dir }) => (fakeGh(dir), writeFileSync(join(dir, 'gh-diff-fails'), '')) }, async app => {
       await app.send('/review 152')
       const s = await app.waitFor('HTTP 406')
       assert.match(s, /◂ src\/checkout\.ts · 1 of 5 · \+14 −2/)

@@ -1,7 +1,9 @@
-// A fake `gh` for the /review tests: canned `gh pr view --json` and `gh pr diff` answers, read from
-// files in the test's dir (pr.json, pr.diff), so a test can change them (a refresh) or make gh fail
-// (gh-mode: auth, nopr, notgit, noremote, notfound, bad) or wait (gh-hold, gh-hold-diff: until the file
-// goes). Every call is logged to gh.log. It never reaches GitHub.
+// A fake `gh` for the /review tests: canned `gh pr view --json`, `gh pr diff`, `gh api graphql` (the
+// comments and review threads) and `gh run view --log-failed` answers, read from files in the test's
+// dir (pr.json, pr.diff, talk.json and talk-2.json for a second page of threads, run.log), so a test
+// can change them (a refresh) or make gh fail (gh-mode: auth, nopr, notgit, noremote, notfound, bad;
+// gh-talk-fails, gh-log-fails) or wait (gh-hold, gh-hold-diff, gh-hold-talk: until the file goes).
+// Every call is logged to gh.log, one line each. It never reaches GitHub.
 
 import { chmodSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -33,7 +35,7 @@ export function prJson(now = Date.now(), over: Record<string, unknown> = {}) {
     reviewRequests: [],
     statusCheckRollup: [
       { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: at(600_000), completedAt: at(600_000 - 134_000), workflowName: 'Tests', detailsUrl: 'https://github.com/acme/shop/actions/runs/1/job/1' },
-      { __typename: 'CheckRun', name: 'test (macos)', status: 'COMPLETED', conclusion: 'FAILURE', startedAt: at(600_000), completedAt: at(600_000 - 182_000), workflowName: 'Tests' },
+      { __typename: 'CheckRun', name: 'test (macos)', status: 'COMPLETED', conclusion: 'FAILURE', startedAt: at(600_000), completedAt: at(600_000 - 182_000), workflowName: 'Tests', detailsUrl: 'https://github.com/acme/shop/actions/runs/2/job/3' },
       { __typename: 'CheckRun', name: 'lint', status: 'IN_PROGRESS', conclusion: '', startedAt: at(41_000), completedAt: '0001-01-01T00:00:00Z', workflowName: 'Lint' },
     ],
     files: [
@@ -46,6 +48,67 @@ export function prJson(now = Date.now(), over: Record<string, unknown> = {}) {
     ...over,
   }
 }
+
+const who = (login: string, bot = false) => ({ __typename: bot ? 'Bot' : 'User', login })
+const note = (login: string, body: string, ago: number, now: number, id: string) => ({ author: who(login), body, createdAt: new Date(now - ago).toISOString(), url: `https://github.com/acme/shop/pull/152#discussion_${id}` })
+const page = (nodes: unknown[], next?: string) => ({ pageInfo: { hasNextPage: !!next, endCursor: next ?? null }, nodes })
+const thread = (id: string, path: string, line: number | null, notes: unknown[], over: Record<string, unknown> = {}) => ({ id, isResolved: false, isOutdated: false, path, line, originalLine: line, startLine: null, diffSide: 'RIGHT', comments: { totalCount: notes.length, nodes: notes }, ...over })
+
+export const ROUND = 'Rounding tax and total separately can lose a cent on some carts. Round once at the end, like roundMoney does in cart.ts?'
+
+/**
+ * The comments and threads, as `gh api graphql` gives them: six in the conversation (three earlier,
+ * a bot's, bob's review asking for changes, alice's answer), carol's approval without words, and
+ * five threads: a resolved one with a suggestion, an open one, one with replies, one on a removed
+ * line (LEFT), and an outdated one. `threadsNext`: a second page of threads follows (talk-2.json).
+ */
+export function talkJson(now = Date.now(), opts: { threadsNext?: string } = {}) {
+  const h = 3600_000
+  const m = 60_000
+  return {
+    data: {
+      repository: {
+        pullRequest: {
+          comments: page([
+            note('carol', 'Taking a look this afternoon.', 5 * h, now, 'c1'),
+            note('bob', 'Can we get a test for an **empty** code?', 4 * h, now, 'c2'),
+            note('alice', 'Added one in `checkout.test.ts`.', 3 * h, now, 'c3'),
+            { author: who('codecov', true), body: 'Coverage 91.2% (+0.8%) · 5 files changed · discounts.ts 100% · checkout.ts 88%', createdAt: new Date(now - 2 * h).toISOString(), url: 'https://github.com/acme/shop/pull/152#issuecomment-4' },
+            note('alice', 'Fixing the expiry check now. The macOS failure is new to me, it passes on my machine.', 12 * m, now, 'c6'),
+          ]),
+          reviews: page([
+            { author: who('carol'), body: '', state: 'APPROVED', submittedAt: new Date(now - 90 * m).toISOString(), url: 'https://github.com/acme/shop/pull/152#pullrequestreview-1' },
+            { author: who('bob'), body: 'Close. Two things before I approve: expired codes still apply (see `checkout.ts:18`), and the macOS job is red.', state: 'CHANGES_REQUESTED', submittedAt: new Date(now - 40 * m).toISOString(), url: 'https://github.com/acme/shop/pull/152#pullrequestreview-2' },
+          ]),
+          reviewThreads: page([
+            thread('T1', 'src/checkout.ts', 12, [note('carol', 'nit: codes from the admin sheet are already upper-case, so this could just trim().\n\n```suggestion\n  const key = input.trim()\n```', 3 * h, now, 't1a'), note('alice', 'Keeping it: the sheet has had lower-case codes before.', 2 * h, now, 't1b')], { isResolved: true }),
+            thread('T2', 'src/checkout.ts', 18, [note('bob', 'This breaks when the code is expired; we should check validUntil.', 2 * h, now, 't2a'), note('alice', 'Good catch. Is validUntil inclusive, or does the code end at midnight?', h, now, 't2b')]),
+            thread('T3', 'src/checkout.ts', 45, [note('bob', ROUND, 50 * m, now, 't3a'), note('alice', 'roundMoney rounds to cents, so yes.', 30 * m, now, 't3b'), note('bob', 'Then let us use it here too.', 20 * m, now, 't3c')]),
+            thread('T4', 'src/cart.ts', 22, [note('carol', 'Was the filter here wrong, or only long?', 2 * h, now, 't4a')], { diffSide: 'LEFT' }),
+          ], opts.threadsNext),
+        },
+      },
+    },
+  }
+}
+
+/** The second page of threads: the outdated one. */
+export function talkJson2(now = Date.now()) {
+  return { data: { repository: { pullRequest: { reviewThreads: page([thread('T5', 'src/types.ts', null, [note('bob', 'Should codeError live on the cart at all?', 4 * 3600_000, now, 't5a')], { isOutdated: true, originalLine: 5 })]) } } } }
+}
+
+/** `gh run view --log-failed` for the failing macOS job: job, step and time before each line. */
+export const RUN_LOG = [
+  '> shop@1.0.0 test',
+  '> node --test',
+  'PASS test/cart.test.ts',
+  'FAIL test/checkout.test.ts › keeps a code through its last day',
+  '  Expected: false   Received: true',
+  '',
+  '  at test/checkout.test.ts:24:41',
+  'Tests: 1 failed, 30 passed',
+  '##[error]Process completed with exit code 1.',
+].map((l, i) => `test (macos)\tnpm test\t2026-11-30T10:00:0${i}.0000000Z ${l}`).join('\n') + '\n'
 
 const testLines = Array.from({ length: 31 }, (_, i) => (i === 0 ? "+import { applyCode } from '../src/checkout'" : i === 1 ? '+' : `+test('case ${i - 1}', () => expect(applyCode(cart, 'SAVE${i}', codes).code).toBeDefined())`))
 
@@ -135,13 +198,16 @@ export const PR_DIFF = [
 ].join('\n')
 
 /** Writes the fake gh (bin/gh), and its answers, into an app's dir. */
-export function fakeGh(dir: string, opts: { json?: object; diff?: string; mode?: string } = {}) {
+export function fakeGh(dir: string, opts: { json?: object; diff?: string; mode?: string; talk?: object; log?: string } = {}) {
   writeFileSync(join(dir, 'pr.json'), JSON.stringify(opts.json ?? prJson()))
   writeFileSync(join(dir, 'pr.diff'), opts.diff ?? PR_DIFF)
+  writeFileSync(join(dir, 'talk.json'), JSON.stringify(opts.talk ?? talkJson(Date.now(), { threadsNext: 'P2' })))
+  writeFileSync(join(dir, 'talk-2.json'), JSON.stringify(talkJson2()))
+  writeFileSync(join(dir, 'run.log'), opts.log ?? RUN_LOG)
   if (opts.mode) writeFileSync(join(dir, 'gh-mode'), opts.mode)
   const d = q(dir)
   const body = [
-    `printf '%s\\n' "$*" >> ${d}/gh.log`,
+    `printf '%s\\n' "$(printf '%s' "$*" | tr '\\n' ' ')" >> ${d}/gh.log`,
     `mode=$(cat ${d}/gh-mode 2>/dev/null)`,
     'case "$mode" in',
     "  auth) echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4 ;;",
@@ -156,6 +222,8 @@ export function fakeGh(dir: string, opts: { json?: object; diff?: string; mode?:
     'case "$1 $2" in',
     `  "pr view") cat ${d}/pr.json ;;`,
     `  "pr diff") while [ -f ${d}/gh-hold-diff ]; do sleep 0.05; done; [ -f ${d}/gh-diff-fails ] && { echo 'HTTP 406: Sorry, the diff exceeded the maximum number of files (300).' >&2; exit 1; }; cat ${d}/pr.diff ;;`,
+    `  "api graphql") while [ -f ${d}/gh-hold-talk ]; do sleep 0.05; done; [ -f ${d}/gh-talk-fails ] && { echo 'gh: API rate limit exceeded' >&2; exit 1; }; case "$*" in *threads=P2*) cat ${d}/talk-2.json ;; *) cat ${d}/talk.json ;; esac ;;`,
+    `  "run view") [ -f ${d}/gh-log-fails ] && { echo 'HTTP 410: logs have expired' >&2; exit 1; }; cat ${d}/run.log ;;`,
     '  *) echo "fake gh: $*" >&2; exit 1 ;;',
     'esac',
   ].join('\n')
