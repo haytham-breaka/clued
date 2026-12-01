@@ -1,5 +1,6 @@
 // clued's own versions of Claude Code commands that headless mode refuses ("/help isn't available
-// in this environment"): /help, /status, /plan, /diff, /copy, /export, /branch and /add-dir. What they show is a card
+// in this environment"): /help, /status, /plan, /diff, /copy, /export, /branch and /add-dir (and plugin.ts and
+// login.ts: /plugin, /login and /logout). What they show is a card
 // in the chat, after the message that was last when you typed it, like a /btw answer: no topic, no
 // part, nothing sent to Claude. ✕ or Esc closes it.
 
@@ -38,6 +39,8 @@ export const ABOUT: Record<string, { args?: string; about: string }> = {
   game: { args: '[hints on|off]', about: 'Comet, a game to play while Claude works (Ctrl+G too)' },
   btw: { args: '<question>', about: 'a quick side question: it sees the conversation but stays out of it' },
   notify: { args: 'on|always|off|test|status|uninstall', about: 'a notification with a sound each time Claude waits on you' },
+  login: { args: '[console | sso]', about: 'sign in to Claude Code: a Claude subscription, the Anthropic Console or SSO, in your browser' },
+  logout: { about: 'sign out of Claude Code on this machine (plain claude too), after a y' },
   setup: { about: 'the optional extras: the diagram tool, the font for Arabic in Windows Terminal, the notification click; each installed after a yes' },
   feedback: { args: '[text]', about: 'report a bug or suggest an idea: privacy check and preview, nothing is posted for you; GitHub\'s new-issue page opens filled in for you to submit' },
   review: { args: '[number | link]', about: 'review a GitHub pull request here: its overview, checks and every file\'s diff (alone: the PR of this branch; needs gh)' },
@@ -211,6 +214,8 @@ export type StatusInfo = {
   costUsd: number
   /** More rows from the app (the folders /add-dir added). */
   extra?: [string, string][]
+  /** Who is signed in, as `claude auth status` says it now (it can differ from what Claude Code said as it started). */
+  account?: string
 }
 
 const MODE_WORDS: Record<string, string> = {
@@ -236,7 +241,7 @@ export function statusRows(s: StatusInfo, f: Facts): [string, string][] {
     ['Claude Code', f.version ?? 'not started yet'],
     ['Session', s.sessionId || 'new: no messages yet'],
     ['Folder', tilde(s.cwd) + (s.here && s.here !== s.cwd ? ` (Claude is in ${tilde(s.here)})` : '')],
-    ['Account', [login, key, provider].filter(Boolean).join(' · ') || 'not known yet'],
+    ['Account', s.account || [login, key, provider].filter(Boolean).join(' · ') || 'not known yet'],
     ['Model', s.model ? `${s.model}${model?.description ? ` · ${model.description}` : ''}` : 'not known yet'],
     ['Permission mode', MODE_WORDS[s.permissionMode || 'default'] ?? s.permissionMode],
   ]
@@ -438,6 +443,8 @@ export type Ctx = {
   status: () => StatusInfo
   copy: (text: string, note: string) => void
   toast: (text: string) => void
+  /** Who is signed in, from Claude Code's CLI (`claude auth status`): undefined when it can't say. */
+  account?: (done: (line: string | undefined) => void) => void
   /** The permission mode now, and a change to it (Claude Code is started if it isn't running). */
   permissionMode: string
   setMode: (mode: string) => void
@@ -486,8 +493,10 @@ export class Local {
     takeFacts(this.facts, e)
   }
 
-  private show(ctx: Ctx, c: Omit<CardInput, 'after'>) {
-    ctx.shown(this.cards.add({ ...c, after: ctx.after }))
+  private show(ctx: Ctx, c: Omit<CardInput, 'after'>): Card {
+    const card = this.cards.add({ ...c, after: ctx.after })
+    ctx.shown(card)
+    return card
   }
 
   /** Runs `/cmd arg` when it is one of these commands; false when it isn't. */
@@ -497,8 +506,15 @@ export class Local {
         this.show(ctx, { title: 'help', about: 'clued\'s commands, then Claude Code\'s', body: w => helpLines(ctx.own, this.facts, w) })
         return true
       case 'status': {
-        const rows = statusRows(ctx.status(), this.facts)
-        this.show(ctx, { title: 'status', about: 'this session and the Claude Code under it', body: w => statusLines(rows, w) })
+        const info = ctx.status()
+        let rows = statusRows(info, this.facts)
+        const card = this.show(ctx, { title: 'status', about: 'this session and the Claude Code under it', body: w => statusLines(rows, w) })
+        // The account as the CLI says it now: after a /login or /logout, Claude Code's own word is old.
+        ctx.account?.(line => {
+          if (!line || !this.cards.list.includes(card)) return
+          rows = statusRows({ ...info, account: line }, this.facts)
+          this.cards.redo(card.id)
+        })
         return true
       }
       case 'plan':

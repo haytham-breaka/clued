@@ -124,7 +124,7 @@ The method, every table and the earlier results are in [eval/RESULTS.md](eval/RE
 
 ## Limitations
 
-- **Some Claude Code commands don't work.** Headless Claude Code refuses the commands that need its own interactive screen. clued rebuilds /help, /status, /plan, /diff, /copy, /export, /branch, /add-dir and /plugin; for any other, run `claude` in the same folder ([commands](docs/commands.md#commands-headless-claude-code-refuses)).
+- **Some Claude Code commands don't work.** Headless Claude Code refuses the commands that need its own interactive screen. clued rebuilds /help, /status, /plan, /diff, /copy, /export, /branch, /add-dir, /plugin, /login and /logout; for any other, run `claude` in the same folder ([commands](docs/commands.md#commands-headless-claude-code-refuses)).
 - **The tracking is only as good as Claude's tags.** A finished message can show ✋, a question can show ✓, and a reply can go missing (then it's asked for again and flagged).
 - **It costs more:** about 16% per session in the evaluation, plus a turn when it asks again for a missing reply.
 - **Tracking measured on short sessions with Sonnet only.** Long sessions haven't been evaluated, and on Opus only pictures, reactions and the pre-release checks have.

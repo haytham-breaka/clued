@@ -46,6 +46,8 @@ export type ClaudeEvent =
   | { kind: 'task'; phase: 'started' | 'progress' | 'updated' | 'done'; taskId: string; toolUseId?: string; status?: string; text?: string; lastTool?: string; type?: string; isBackgrounded?: boolean; outputFile?: string; parentTaskId?: string }
   /** Every background task Claude Code runs now (background_tasks_changed, sent on each change): their ids. */
   | { kind: 'live-tasks'; ids: string[] }
+  /** Claude Code isn't signed in, or its sign-in ran out: its words ("Not logged in · Please run /login"). */
+  | { kind: 'auth-failed'; text: string }
 
 export type McpServer = { name: string; status: string }
 export type CommandInfo = { name: string; description?: string; argumentHint?: string }
@@ -317,6 +319,11 @@ export class Claude {
             else if (b.type === 'text' && b.text) emit({ kind: 'agent-text', parent: String(e.parent_tool_use_id), text: b.text })
           }
           return
+        }
+        // Not signed in (or the sign-in ran out): Claude Code says so as a reply of its own, marked.
+        if (e.error === 'authentication_failed') {
+          const said = (e.message?.content ?? []).filter((b: any) => b.type === 'text').map((b: any) => String(b.text)).join('\n')
+          return emit({ kind: 'auth-failed', text: said })
         }
         if (e.message?.usage) emit({ kind: 'usage', usage: e.message.usage })
         for (const b of e.message?.content ?? []) {

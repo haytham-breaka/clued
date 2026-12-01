@@ -51,6 +51,70 @@ if (args[0] === 'plugin' || args[0] === 'plugins') {
   process.exit(0)
 }
 /**
+ * `claude auth …` (/login, /logout, /status): who is signed in is kept in $FAKE_DIR/auth.json (signed in
+ * with a Claude subscription until a test or `auth logout` says otherwise), never the real sign-in. Each
+ * call is logged to auth.log, and so is a code pasted to `auth login` (only here, to check it arrived).
+ * `auth login` prints what the real one prints with no terminal (a link in an OSC 8 terminal link, the
+ * paste prompt with no newline), and opens $BROWSER on its localhost link (FAKE_LOGIN_NO_BROWSER=1: it
+ * doesn't, as when settings name another browser). Then: a line with no # is "not the full code" (it
+ * waits on); good#… signs in; any other code is refused (exit 1); release-login is the browser coming
+ * back (signed in, no code). FAKE_LOGOUT_FAIL=1: logout fails.
+ */
+if (args[0] === 'auth') {
+  const logAuth = (o: unknown) => appendFileSync(`${dir}/auth.log`, JSON.stringify(o) + '\n')
+  logAuth({ args: args.slice(1), browser: process.env.BROWSER ? 'set' : 'unset' })
+  const file = `${dir}/auth.json`
+  type Auth = { loggedIn: boolean; method?: string }
+  const state: Auth = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { loggedIn: true, method: 'claudeai' }
+  const save = (st: Auth) => writeFileSync(file, JSON.stringify(st))
+  const verb = args[1]
+  if (verb === 'status') {
+    const isConsole = state.method === 'console'
+    const st = state.loggedIn
+      ? { loggedIn: true, authMethod: isConsole ? 'api_key' : 'claude.ai', apiProvider: 'firstParty', ...(isConsole ? { apiKeySource: '/login managed key' } : {}), email: isConsole ? 'builder@example.com' : 'you@example.com', orgName: 'Example Org', subscriptionType: isConsole ? null : 'max' }
+      : { loggedIn: false, authMethod: 'none', apiProvider: 'firstParty' }
+    process.stdout.write(JSON.stringify(st, null, 2) + '\n')
+    process.exit(state.loggedIn ? 0 : 1)
+  }
+  if (verb === 'logout') {
+    if (process.env.FAKE_LOGOUT_FAIL) {
+      process.stderr.write("Couldn't log out: the config file couldn't be saved\n")
+      process.exit(1)
+    }
+    save({ loggedIn: false })
+    process.stdout.write('Successfully logged out from your Anthropic account.\n')
+    process.exit(0)
+  }
+  if (verb !== 'login') {
+    process.stderr.write(`error: unknown command '${verb}'\n`)
+    process.exit(1)
+  }
+  const method = args.includes('--console') ? 'console' : args.includes('--sso') ? 'sso' : 'claudeai'
+  const manual = `https://${method === 'console' ? 'platform' : 'claude'}.example.com/oauth/authorize?code=true&mode=${method}&redirect=manual`
+  process.on('SIGTERM', () => {
+    logAuth({ killed: true })
+    process.exit(143)
+  })
+  process.stdout.write(`Opening browser to sign in…\nIf the browser didn't open, visit:\n\x1b]8;;${manual}\x07${manual}\x1b]8;;\x07\nPaste code here if prompted > `)
+  if (process.env.BROWSER && !process.env.FAKE_LOGIN_NO_BROWSER) execFileSync(process.env.BROWSER, [`http://localhost:45454/callback-start?mode=${method}`])
+  const signIn = () => {
+    save({ loggedIn: true, method })
+    process.stdout.write('\nLogin successful.\n')
+    process.exit(0)
+  }
+  setInterval(() => existsSync(`${dir}/release-login`) && signIn(), 40)
+  createInterface({ input: process.stdin }).on('line', line => {
+    logAuth({ code: line })
+    if (!line.includes('#')) process.stderr.write("That doesn't look like the full code. Copy all of it, including the # in the middle.\n")
+    else if (line.startsWith('good#')) signIn()
+    else {
+      process.stderr.write("Couldn't log in: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.\n")
+      process.exit(1)
+    }
+  })
+  await new Promise(() => {})
+}
+/**
  * A /btw side question (app/btw.ts): no tools (`--tools ""`), forked from the session when there is
  * one. It logs to side.log, so claude.log stays the main session's, and answers once (see `sideAnswer`).
  */
@@ -201,6 +265,11 @@ const usability = process.env.FAKE_USABILITY ? await import('./fake-usability.ts
 async function scenario(m: Msg) {
   const t = m.text.toLowerCase()
   const cwd = process.cwd()
+  // Signed out (`auth logout`, or a test's auth.json): what a real Claude Code with no sign-in answers.
+  if (existsSync(`${dir}/auth.json`) && JSON.parse(readFileSync(`${dir}/auth.json`, 'utf8')).loggedIn === false) {
+    out({ type: 'assistant', message: { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text: 'Not logged in · Please run /login' }], usage: { input_tokens: 0, output_tokens: 0 } }, session_id: sessionId, parent_tool_use_id: null, error: 'authentication_failed', is_api_error_message: true })
+    return result({ is_error: true, result: 'Not logged in · Please run /login', terminal_reason: 'api_error' })
+  }
   if (usability)
     return usability.usability(m, { dir, cwd, sessionId, out, say, tool, toolResult, result: () => result(), tag, release, topics, textOf })
   // Notifications (notify-terminals.test.ts): "notify-case ask <question>" replies asking it (its topic
@@ -792,6 +861,15 @@ async function scenario(m: Msg) {
   }
   if (m.images) return finish(m, `I got ${m.images} image(s).`)
   if (t.includes('please fail')) return result({ is_error: true, result: 'Something went wrong on purpose' })
+  // A sign-in that ran out, from a Claude Code that doesn't mark it (no authentication_failed): its words only.
+  if (t.includes('token expired')) {
+    say('OAuth token has expired. Please obtain a new token or refresh your existing token.')
+    return result({ is_error: true, result: 'OAuth token has expired. Please obtain a new token or refresh your existing token.' })
+  }
+  if (t.includes('auth crash')) {
+    process.stderr.write('Error: Not logged in. Run claude auth login to authenticate.\n')
+    process.exit(1)
+  }
   if (t.includes('crash now')) {
     process.stderr.write('fatal: fake crash\n')
     process.exit(3)

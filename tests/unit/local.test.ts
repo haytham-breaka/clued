@@ -40,6 +40,8 @@ describe('local commands', () => {
     assert.match(rows.Cost!, /\$0\.5000/)
     assert.equal(rows.More, 'yes')
     assert.equal(rows['MCP servers'], 'none')
+    // Who is signed in as the CLI says it now (`claude auth status`), over what Claude Code said as it started.
+    assert.equal(Object.fromEntries(L.statusRows({ cliVersion: '1', sessionId: '', cwd: '/tmp', model: 'm', permissionMode: '', contextUsed: 0, contextSize: 0, costUsd: 0, account: 'not signed in: /login' }, f)).Account, 'not signed in: /login')
     // Nothing known yet.
     const none = Object.fromEntries(L.statusRows({ cliVersion: '1', sessionId: 's', cwd: '/tmp', model: '', permissionMode: 'odd', contextUsed: 0, contextSize: 999, costUsd: 0 }, { commands: [], account: { apiProvider: 'bedrock' }, mcpServers: [{ name: 'x', status: 'failed' }, { name: 'y', status: 'pending' }] }))
     assert.equal(none['Claude Code'], 'not started yet')

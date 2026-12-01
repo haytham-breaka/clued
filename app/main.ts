@@ -77,6 +77,7 @@ import type { NotifyHooks, SetupIo, View as SetupView } from './setup.ts'
 import { ABOUT, cluedVersion, Local, LOCAL_COMMANDS } from './local.ts'
 import type { Card, Ctx as LocalCtx } from './local.ts'
 import { PLUGIN_COMMANDS, Plugins } from './plugin.ts'
+import { Auth, isAuthError, LOGIN_ARGS, METHODS, NOT_SIGNED_IN } from './login.ts'
 import { cloneDir, fitNotice, isBusy, nextPending, noticeOf, noticeSpans, pollMs, runningWords, settleMs, Updater, viewLines as updateLines, viewText as updateText } from './update.ts'
 import type { ActionId, Follow, Running, View as UpdateView } from './update.ts'
 import type { ClaudeEvent, Usage } from './claude.ts'
@@ -321,13 +322,28 @@ const S = {
 }
 
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-const OUR_COMMANDS = ['clear', 'resume', 'model', 'effort', 'reload', 'update', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'feedback', 'review', 'hold', 'queue', 'demo', 'btw', 'game']
+const OUR_COMMANDS = ['clear', 'resume', 'model', 'effort', 'reload', 'update', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'feedback', 'review', 'hold', 'queue', 'demo', 'btw', 'game', 'login', 'logout']
 /** /btw side questions: their own Claude Code each, their answers asides in the chat. */
 const btw = new Btw(() => draw())
 /** clued's own /help, /status, /plan, /diff, /copy and /export (headless Claude Code refuses them): cards in the chat. */
 const local = new Local(() => draw())
 /** /plugin: Claude Code's plugin CLI, then the session reloads its plugins. */
 const plugins = new Plugins(local.cards)
+/**
+ * /login and /logout: Claude Code's `claude auth login` driven from here (its code pasted in the box,
+ * never sent or logged), and `claude auth logout`; Claude Code restarts on this session after either.
+ */
+const auth = new Auth(local.cards, {
+  after: () => S.turns.at(-1)?.key ?? '',
+  toast: text => toast(text),
+  shown: card => localCtx().shown(card),
+  open: url => void runCmd(urlOpener(url, process.platform, IS_WSL)),
+  copy: (text, note) => copyText(text, note),
+  draw: () => draw(),
+  isBusy: () => reloadBusy(),
+  isRunning: () => !!S.claude,
+  restart: () => restartHere(),
+})
 
 // ---- Notifications: a system notification, with a sound, each time Claude waits on you -----------
 
@@ -2210,6 +2226,10 @@ function onEvent(e: ClaudeEvent) {
   let t = openTurn()
   if (!t && !quitting && (e.kind === 'text-delta' || e.kind === 'text' || e.kind === 'tool')) t = followUpTurn()
   switch (e.kind) {
+    case 'auth-failed':
+      // The turn ends with NOT_SIGNED_IN (finishTurn), not Claude Code's words as a reply.
+      authFailed = true
+      break
     case 'received': {
       echoes = true
       const sent = S.turns.findLast(x => x.uuid === e.uuid)
@@ -2485,7 +2505,7 @@ function onEvent(e: ClaudeEvent) {
         const turn = openTurn() ?? S.turns.at(-1)
         if (turn) {
           turn.isDone = true
-          turn.error = `Claude Code stopped${e.code ? ` (exit ${e.code})` : ''}${last ? `: ${last}` : ''}. Send a message to start it again.`
+          turn.error = isAuthError(last) ? NOT_SIGNED_IN : `Claude Code stopped${e.code ? ` (exit ${e.code})` : ''}${last ? `: ${last}` : ''}. Send a message to start it again.`
         }
         S.isWorking = false
         S.claude = undefined
@@ -2543,12 +2563,23 @@ function keepTail() {
   keepEarly(t)
 }
 
+/** Claude Code said it isn't signed in during this turn (an auth-failed event). */
+let authFailed = false
+
 function finishTurn(resultText: string, isError: boolean, durationMs: number) {
   settledFrom = turnFrom || Date.now()
   turnFrom = 0
   // A message Claude Code hasn't taken in stays open: it runs next, as a turn of its own.
   const open = S.turns.filter(t => !t.isDone && !waiting(t))
   const last = open.at(-1)
+  // Not signed in, or the sign-in ran out: the turn says so, and how to sign in, as its error alone.
+  // Its words are the result's (and, from a Claude Code that doesn't mark them, its reply's too).
+  const notSignedIn = isError && (authFailed || isAuthError(resultText))
+  authFailed = false
+  if (notSignedIn) {
+    if (last && last.pending.trim() === resultText.trim()) last.pending = ''
+    resultText = ''
+  }
   // The turn ended on a part already shown: that part is the final answer (where it is, so it keeps its id).
   const tail = S.turns.findLast(x => x.tail != null)
   let shown = false
@@ -2575,6 +2606,7 @@ function finishTurn(resultText: string, isError: boolean, durationMs: number) {
     last.pending = ''
     if (isError) last.error = firstLine(raw, 200)
   }
+  if (last && notSignedIn) last.error = NOT_SIGNED_IN
   if (last) last.durationMs = durationMs || last.durationMs
   S.isWorking = S.turns.some(t => !t.isDone)
   if (!raw) return
@@ -3823,6 +3855,9 @@ function menuItems(): string[] {
   // /update's argument: what to follow.
   const follow = S.text.match(/^\/update (\S+)$/)
   if (follow) return ['update main', 'update release'].filter(c => c.startsWith(`update ${follow[1]}`))
+  // /login's argument: how to sign in.
+  const how = S.text.match(/^\/login (\S+)$/)
+  if (how) return LOGIN_ARGS.map(a => `login ${a}`).filter(c => c.startsWith(`login ${how[1]}`))
   const m = S.text.match(/^\/(\S*)$/)
   if (!m) return []
   // Old names (/bug) aren't listed, but typed they offer the command they run as (command.ts ALIASES).
@@ -3837,6 +3872,7 @@ function menuAbout(c: string): string | undefined {
   const model = c.startsWith('model ') ? S.models.find(x => `model ${x.value}` === c) : undefined
   if (model) return `${model.name}${model.about ? ` · ${model.about}` : ''}`
   if (c.startsWith('effort ')) return `${effortLabel(c.slice(7))}${c.slice(7) === effortLevel ? ' ✔' : ''}`
+  if (c.startsWith('login ')) return METHODS.find(m => `login ${m.id}` === c)?.name
   if (c === 'update main' || c === 'update release') return `${c === 'update main' ? 'follow every change on main' : 'follow releases (the default)'}${c.slice(7) === updater.follow() ? ' ✔' : ''}`
   return (Object.hasOwn(ABOUT, c) ? ABOUT[c]!.about : undefined) ?? local.facts.commands.find(x => x.name === c)?.description
 }
@@ -3901,8 +3937,10 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
       },
     }))
   }
+  // /login's and /logout's steps
+  if (auth.flow) L.push(...auth.panel(w))
   // Slash menu
-  const items = menuItems()
+  const items = auth.flow ? [] : menuItems()
   if (items.length && !perm) {
     S.menuAt = Math.min(S.menuAt, items.length - 1)
     L.push(...menuRows(items.map(c => ({ name: c, about: menuAbout(c) })), w, S.menuAt, i => pickMenu(items[i]!)))
@@ -3941,6 +3979,19 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
   // Input box
   const inner = w - 4
   S.inputInner = inner
+  // A sign-in code (/login): drawn as dots, in a box of its own; it is never the box's text.
+  const secret = auth.box()
+  if (secret) {
+    const border = { fg: C.yellow }
+    const label = clip(secret.label, Math.max(4, w - 4))
+    L.push([{ text: '╭─', style: border }, { text: label, style: { fg: C.yellow, bold: true } }, { text: '─'.repeat(Math.max(0, w - 3 - cells(label))) + '╮', style: border }])
+    const top = L.length
+    const dots = clip(secret.dots, inner)
+    const text = dots || clip(secret.hint, inner)
+    L.push([{ text: '│ ', style: border }, { text, style: dots ? { fg: C.white } : { fg: C.faint } }, pad(inner - cells(text)), { text: ' │', style: border }])
+    L.push([{ text: '╰' + '─'.repeat(w - 2) + '╯', style: border }])
+    return { lines: L, cursor: { row: top, col: 2 + cells(dots) }, textRow: top, first: 0, count: 1, inner }
+  }
   const { rows, row, col } = inputRows(inner)
   const maxRows = 8
   const first = Math.max(0, Math.min(row - maxRows + 1, rows.length - maxRows))
@@ -4724,6 +4775,7 @@ function localCtx(): LocalCtx {
     ] }),
     copy: (text, note) => copyText(text, note),
     toast,
+    account: done => auth.account(done),
     permissionMode: S.permissionMode,
     setMode: mode => {
       if (!S.claude) start(S.sessionId || undefined)
@@ -4867,6 +4919,7 @@ function runCommand(text: string): boolean {
   const ctx = localCtx()
   if (local.run(cmd ?? '', arg, ctx)) return true
   if (plugins.command(cmd ?? '', arg, { ...ctx, isBusy: () => S.isWorking, ...(S.claude ? { reload: done => S.claude?.reloadPlugins(done) ?? done({ ok: false, error: 'Claude Code stopped' }) } : {}) })) return true
+  if (auth.command(cmd ?? '', arg)) return true
   switch (cmd) {
     case 'exit':
     case 'quit':
@@ -5048,7 +5101,7 @@ function enter() {
 }
 
 /** What an Esc can close, as one string: an Esc that changes it closed something (see key). */
-const closable = () => JSON.stringify([S.isGameOpen, !!S.setupView, S.bugView?.step ?? '', !!S.review, S.review?.picker ? 1 : 0, S.agentView, S.requestView, S.jobView, !!S.search, !!S.replyTo, S.isLegend, S.asks.length, S.picked, S.text, local.cards.list.length, btw.asides.length, !!S.modelPicker, !!S.picker, !!S.sel])
+const closable = () => JSON.stringify([S.isGameOpen, !!S.setupView, S.bugView?.step ?? '', !!S.review, S.review?.picker ? 1 : 0, S.agentView, S.requestView, S.jobView, !!S.search, !!S.replyTo, S.isLegend, S.asks.length, S.picked, S.text, local.cards.list.length, btw.asides.length, !!S.modelPicker, !!S.picker, !!S.sel, auth.flow?.step ?? ''])
 
 /** After something closed, Esc waits this long before it can interrupt Claude again. */
 const ESC_GUARD_MS = 1000
@@ -5063,7 +5116,7 @@ function key(k: string) {
 }
 
 /** Enter picks or starts something (the game, /setup, a picker, the review outside a reply, the /feedback preview), not a message. */
-const isEnterAPick = () => S.isGameOpen || !!S.setupView || !!S.picker || !!S.modelPicker || (!!S.review && !S.review.writing) || S.bugView?.step === 'preview'
+const isEnterAPick = () => S.isGameOpen || !!S.setupView || !!S.picker || !!S.modelPicker || (!!S.review && !S.review.writing) || S.bugView?.step === 'preview' || !!auth.flow
 
 function keyIn(k: string) {
   // The window gained or lost focus (unread replies only count as read while you are looking).
@@ -5084,6 +5137,8 @@ function keyIn(k: string) {
   // Shift+Enter, where the terminal sends it apart from Enter (keys.ts): a new line where you type, as
   // Alt+Enter is; Enter, as it always was, where Enter picks or starts something rather than sends.
   if (k === SHIFT_ENTER) k = isEnterAPick() ? '\r' : '\x1b\r'
+  // /login's and /logout's steps take the keys: a sign-in code never reaches the input box's text.
+  if (auth.flow && auth.key(k)) return
   if (S.isGameOpen && !S.picker && gameKey(k)) return
   if (S.setupView && !S.picker && setupKey(k)) return
   if (S.bugView && !S.picker && !S.modelPicker && bugKeyMain(k)) return
@@ -5553,8 +5608,10 @@ function input(data: string) {
       pasteBuf += s.slice(0, end)
       lastInputAt = Date.now()
       // A dropped or pasted image file goes with the message as the image, not as its path.
-      const img = imagePath(pasteBuf)
-      if (img) attachImage(img)
+      // A sign-in code goes to /login, and nowhere else.
+      const img = auth.flow ? undefined : imagePath(pasteBuf)
+      if (auth.paste(pasteBuf)) {}
+      else if (img) attachImage(img)
       else insert(pasteBuf.replace(/\r\n?/g, '\n'))
       pasteBuf = ''
       pasting = false
@@ -5614,6 +5671,7 @@ let quitting = false
 function quit(code = 0) {
   if (quitting) return
   quitting = true
+  auth.stop()
   keepBest()
   // Held messages: what would go now is written to Claude Code before it closes (as a message sent
   // just before quitting would be); what waits for Claude's turn is kept with the session (parkHeld).

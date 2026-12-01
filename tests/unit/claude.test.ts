@@ -36,6 +36,8 @@ const events = [
   { type: 'stream_event', event: { type: 'message_start' } },
   { type: 'assistant', message: { usage: { input_tokens: 3 }, content: [{ type: 'text', text: 'Hello' }, { type: 'text', text: '' }, { type: 'tool_use', id: 'u1', name: 'Bash', input: { command: 'ls' } }, { type: 'tool_use', id: 'u2', name: 'Read' }] } },
   { type: 'assistant', message: {} },
+  // Not signed in: Claude Code's own reply, marked (its words aren't Claude's).
+  { type: 'assistant', error: 'authentication_failed', message: { model: '<synthetic>', content: [{ type: 'text', text: 'Not logged in · Please run /login' }, { type: 'tool_use', id: 'x' }] } },
   { type: 'assistant', parent_tool_use_id: 'a1', message: { content: [{ type: 'tool_use', id: 's1', name: 'Grep' }, { type: 'text', text: 'agent says' }, { type: 'text', text: '' }] } },
   { type: 'assistant', parent_tool_use_id: 'a1', message: {} },
   { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'u1', content: 'out' }, { type: 'tool_result', tool_use_id: 'u2', content: [{ type: 'text', text: 'a' }, { type: 'image' }, { type: 'text', text: 'b' }], is_error: true }, { type: 'tool_result', tool_use_id: 'u3' }, { type: 'text', text: 'not a result' }] } },
@@ -109,7 +111,7 @@ test('Claude: spawns claude headless, reads every kind of event, writes messages
   const kinds = got.map(e => e.kind)
   assert.deepEqual(kinds, [
     'init', 'init', 'status', 'status', 'task', 'task', 'task', 'task', 'task', 'task', 'task', 'task', 'task', 'live-tasks', 'text-delta', 'output-tokens',
-    'usage', 'text', 'tool', 'tool', 'agent-step', 'agent-text', 'tool-result', 'tool-result', 'tool-result',
+    'usage', 'text', 'tool', 'tool', 'auth-failed', 'agent-step', 'agent-text', 'tool-result', 'tool-result', 'tool-result',
     'agent-tool-result', 'received', 'tool-result', 'agent-tool-result', 'fired', 'rate', 'rate', 'permission', 'permission', 'result', 'result', 'exit',
   ])
   const by = <K extends ClaudeEvent['kind']>(k: K, n = 0) => got.filter(e => e.kind === k)[n] as Extract<ClaudeEvent, { kind: K }>
@@ -137,6 +139,7 @@ test('Claude: spawns claude headless, reads every kind of event, writes messages
   assert.deepEqual(by('tool-result', 3), { kind: 'tool-result', id: 'c1', text: 'Scheduled recurring job 72deb24a (Every minute).', isError: false, data: { id: '72deb24a', nextFireAt: 5 } })
   assert.deepEqual(by('agent-tool-result', 1), { kind: 'agent-tool-result', parent: 'a1', id: 'c2', text: 'Cancelled job 72deb24a.', isError: false, data: { id: '72deb24a' } })
   assert.deepEqual(by('received'), { kind: 'received', uuid: 'u-1' })
+  assert.deepEqual(by('auth-failed'), { kind: 'auth-failed', text: 'Not logged in · Please run /login' })
   assert.equal(written, 1, 'told once it was written')
   assert.deepEqual(by('fired'), { kind: 'fired', source: 'schedule_wakeup' })
   assert.deepEqual(by('rate', 1), { kind: 'rate', info: {} })

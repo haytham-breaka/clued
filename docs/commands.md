@@ -24,7 +24,7 @@ Type `/` and a menu lists the commands that match what you typed, each with a fe
 | Command | Does |
 |---|---|
 | `/help` | every command, clued's and Claude Code's |
-| `/status` | version, session, account, model, permission mode and MCP servers |
+| `/status` | version, session, account (who `claude auth status` says is signed in now), model, permission mode and MCP servers |
 | `/plan [description]` | plan mode, then your message |
 | `/diff` | the uncommitted changes, drawn like Claude's edits |
 | `/copy [N]` | Claude's last reply, or the Nth back |
@@ -37,6 +37,8 @@ Type `/` and a menu lists the commands that match what you typed, each with a fe
 | `/resume` | pick a session |
 | `/model [name]` | pick a model: the list Claude Code offers, each with what it is for, the one in use ticked. ↑↓ to move, ←→ to change the effort (for models that have levels), Enter or a click to switch, Esc to cancel. `/model <name>` switches straight away, and the slash menu completes the names. The running Claude Code switches, with no restart, and the conversation goes on; the choice holds for this session, after a `/reload` too |
 | `/effort [level]` | the effort level, as `/model` does it: `/effort` alone opens the same card, ←→ to change the effort; `/effort high` sets it straight away, and the slash menu completes the levels the model in use has (the one in use ticked). The running Claude Code changes, with no restart; the level holds for this session, after a `/reload` too |
+| `/login [console \| sso]` | sign in to Claude Code: pick a Claude subscription (the default), the Anthropic Console or SSO, or name one. clued runs `claude auth login` and opens your browser on its sign-in page; once you sign in there, clued goes on by itself. If the browser can't come back (or didn't open), the card's link shows a code: paste it in the box, which shows only dots. Then Claude Code restarts on this session with the new sign-in, once Claude's work is over. Esc cancels ([details](usage.md#signing-in-login-and-logout)) |
+| `/logout` | sign out of Claude Code on this machine, after a `y` (plain `claude` is signed out too): `claude auth logout`, then Claude Code restarts signed out, and clued can't talk to Claude until you `/login` |
 | `/setup` | the optional extras, each with its status: the diagram tool, the diagram-design skill for Claude, the font for Arabic in Windows Terminal, the notification click handler, and which images this terminal draws. Enter shows what installing one does; `y` installs it ([details](usage.md#setup-the-optional-extras)) |
 | `/feedback [text]` | report a bug or suggest an idea: a title, a description, images, and diagnostics safe for a public page (shown in full, attached unless you switch them off). A preview shows exactly what will be filled in; `y` opens GitHub's new-issue page with it, for you to check and submit there. clued never posts anything itself ([details](usage.md#feedback-a-bug-or-an-idea)). `/bug`, `/report` and `/issue` do the same. Claude Code's own `/feedback` and `/bug` are for Claude Code: use plain `claude` for those |
 | `/review [number \| link]` | review a GitHub pull request in the chat's place: its overview (description, reviews, checks) and every file's diff in one scroll, with the files marked viewed kept. Alone, the PR of this branch. It needs the GitHub CLI (`gh`), signed in. Nothing about the PR goes to Claude until you ask about one part of it (a thread, a comment, a failing check, lines you pick, or the whole PR), and then only that part; drafts are posted and threads resolved only after your `y` ([details](usage.md#reviewing-a-pull-request)) |
@@ -55,6 +57,6 @@ Every other slash command goes to Claude Code as usual.
 
 ## Commands headless Claude Code refuses
 
-clued runs Claude Code headless, and headless Claude Code refuses its own /help, /status, /plan, /diff, /copy, /export, /branch, /add-dir and /plugin ("isn't available in this environment"). So clued runs those itself: what they show is a card in the chat, closed with ✕ or Esc.
+clued runs Claude Code headless, and headless Claude Code refuses its own /help, /status, /plan, /diff, /copy, /export, /branch, /add-dir, /plugin, /login and /logout ("isn't available in this environment"). So clued runs those itself: what they show is a card in the chat, closed with ✕ or Esc. /login and /logout run Claude Code's own CLI for it, `claude auth login` and `claude auth logout`.
 
 Other Claude Code commands that only work in its own interactive screen, and that clued hasn't rebuilt, are still refused. For those, run `claude` in the same folder; `claude --resume` opens the same session.

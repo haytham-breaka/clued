@@ -216,6 +216,18 @@ clued runs straight from its git clone, so a running clued keeps the code it sta
 
 A clone with uncommitted changes to its files, commits of its own, or on a branch other than origin's default one is never touched: `/update` and `clued update` say so and show the command to update by hand, and the daily check skips it. If `bin/clued` itself changed, a `/reload` isn't enough for that part: quit and start clued again.
 
+## Signing in: /login and /logout
+
+Headless Claude Code refuses its own `/login`, so clued runs Claude Code's CLI for it, `claude auth login`, and drives it from its own screen. `/login` shows a card above the input box: **Claude subscription** (the default: Pro, Max, Team or Enterprise), **Anthropic Console** (API usage billing) or **SSO**. ↑↓ or a number chooses, Enter signs in, Esc cancels. `/login console` and `/login sso` go straight to that one.
+
+clued then opens your browser on the sign-in page (the Windows browser on WSL), and the card says so. Sign in there: the page comes back to Claude Code by itself, and clued goes on. If the browser didn't open, or can't come back (an error page at the end, as when it runs on another machine), the card has the link to sign in by hand (click it, or `copy link`): its last page shows a code. Paste the code in the input box, which becomes the code's box, and press Enter. The code shows only as dots, and goes to `claude auth login` and nowhere else: not to Claude, not to `~/.clued/sent.log`, not into the chat or the box's history. If it isn't the whole code, the card says so and you can paste it again. Esc, or the card's ✕, stops the sign-in, and nothing changes.
+
+Signed in, a card says who as: `Signed in as you@example.com · Claude Max · Your Org`, from `claude auth status`. Claude Code then restarts on this session so it uses the new sign-in, and the conversation goes on. If Claude is working (a turn, agents or background commands), the restart waits until it has finished, and the card says so. If the sign-in fails, the card shows the CLI's reason, and nothing changes.
+
+`/logout` asks first: `Log out of Claude Code on this machine? This signs out plain claude too.` `y` (or a click) runs `claude auth logout`, and Claude Code restarts signed out; `n` or Esc keeps the sign-in. From then on clued can't talk to Claude until you `/login` again.
+
+When Claude Code isn't signed in, or its sign-in has run out, a message's answer is the line `✕ Not signed in to Claude Code: /login`, instead of Claude Code's own error. `/status` says who is signed in, as `claude auth status` says it now.
+
 ## Permissions
 
 When Claude Code needs permission for a tool, clued asks you in the app, the way `claude` would: with Claude's description of the command and the whole command, wrapped (a very long one has `⧉ copy all`). Your allow and deny rules apply as usual.
