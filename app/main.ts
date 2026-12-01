@@ -1522,20 +1522,52 @@ const shellView = () => (S.jobView ? S.shells.list.find(x => x.id === S.jobView)
 
 // ---- The system's own scheduler (crontab, launchd) ------------------------------------------
 
-/** The crontab and launch agents, read off the frame path; a change draws. */
-const sysJobs = new SystemJobs({ crontab: 'crontab', launchctl: 'launchctl', plutil: 'plutil', home: homedir(), uid: process.getuid?.() ?? 0, onChange: () => draw() })
+/**
+ * The crontab and launch agents, read off the frame path; a change draws. What this session's calls
+ * added or changed is kept with the session (Kept.system), so it is still marked after a restart.
+ */
+const sysJobs = new SystemJobs({
+  crontab: 'crontab', launchctl: 'launchctl', plutil: 'plutil', home: homedir(), uid: process.getuid?.() ?? 0,
+  onChange: () => draw(),
+  onMarks: m => {
+    S.kept.system = { ...S.kept.system, byClaude: m.byClaude, touched: m.touched }
+    keep()
+  },
+})
+/** The session sysJobs has the marks of. */
+let sysFor: string | undefined
+/** The session changed (or started): sysJobs takes its marks, as kept with it. */
+function sysSession() {
+  if (sysFor === S.sessionId) return
+  sysFor = S.sessionId
+  sysJobs.useSession(S.kept.system)
+}
 /** The ids of the Scheduled section's jobs, for an entry that names one (it shows there, not twice). */
 const jobIds = () => S.jobs.list.map(j => j.id)
-/** The entries the System tab lists: all but those that are a job the Scheduled section shows. */
-const sysShown = () => {
+/** Every entry the System tab can list: all but those that are a job the Scheduled section shows. */
+const sysAll = () => {
   const ids = jobIds()
   return sysJobs.entries.flatMap(e => {
     const own = claudeCodeOwn(e, ids)
     return own && 'job' in own ? [] : [{ entry: e, isClaude: sysJobs.byClaude.has(e.key), isDaemon: !!own }]
   })
 }
-/** The System tab shows once it has something: an entry, or Claude touched the scheduler (then even "crontab isn't installed"). */
-const sysTabOn = () => sysJobs.isTouched || sysShown().length > 0
+/** The System tab lists every entry (show all), or only this session's: those its calls added or changed. Kept with the session. */
+const isSysAll = () => !!S.kept.system?.all
+const sysShown = () => (isSysAll() ? sysAll() : sysAll().filter(x => x.isClaude))
+/** show all N jobs / only this session's. */
+function toggleSysAll() {
+  S.kept.system = { ...S.kept.system, all: !isSysAll() }
+  S.listAt.system = 0
+  keep()
+  draw()
+}
+/**
+ * The System tab is about this session: it shows once this session's Claude ran something on the
+ * scheduler (then even "crontab isn't installed"), or while you have it open (chosen, or an entry's
+ * view: another session keeps it until you leave it).
+ */
+const sysTabOn = () => sysJobs.isTouched || !!S.isSysTab || S.jobView.startsWith('sys:')
 /** Which tab the Scheduled section shows: System when chosen, or when there is no job of Claude Code's. */
 const isSysShown = () => sysTabOn() && (!!S.isSysTab || !shownJobs(S.jobs, Date.now()).length)
 const sysView = (): SysEntry | undefined => (S.jobView.startsWith('sys:') ? sysJobs.find(S.jobView.slice(4)) : undefined)
@@ -1916,6 +1948,7 @@ function start(resume?: string) {
     S.historyFrom = 0
     S.kept = { board: emptyBoard(), reactions: {}, links: {} }
   }
+  sysSession()
   S.chatScroll = 0
   initRead()
   unparkHeld()
@@ -2107,6 +2140,7 @@ function onEvent(e: ClaudeEvent) {
         }
         // At once: a restart (/model) reads it back.
         if (local.settle(S.kept)) saveKept(S.sessionId, S.kept, true)
+        sysSession()
       }
       S.model = e.model
       S.commands = e.commands
@@ -3983,7 +4017,7 @@ function paint() {
   // for the times they show, like the chat's layout (see spinOnly).
   // The rows shown whole (pointed at, picked) change its lines: a frame kept for another would be stale.
   const isPickGrown = !!S.picked && (!S.text || !!S.search)
-  const panelKey = `${W}|${H}|${pw}|${sysJobs.version}|${S.isSysTab}|${S.panelGrow}|${isPickGrown ? S.picked : ''}`
+  const panelKey = `${W}|${H}|${pw}|${sysJobs.version}|${S.isSysTab}|${isSysAll()}|${S.panelGrow}|${isPickGrown ? S.picked : ''}`
   const keepPanel = spinOnly && !S.setupView && !S.review && !reviewBehind() && panelCache?.key === panelKey && Date.now() - panelCache.at < 1000
   if (!keepPanel) {
     // Agents and background commands at work, and ones that just ended (Claude follows up on them next).
@@ -4046,7 +4080,7 @@ function paint() {
         requestView: S.requestView,
         jobs: shownJobs(S.jobs, Date.now()).map(j => ({ job: j, by: j.by ? jobBy(j).name : undefined })),
         openJob,
-        ...(sysTabOn() ? { system: { entries: sysShown(), ...(sysJobs.note ? { note: sysJobs.note } : {}), isTab: isSysShown(), tab: on => { S.isSysTab = on; S.listAt.system = 0; if (on) void sysJobs.refresh('look'); draw() }, open: openSystem } } : {}),
+        ...(sysTabOn() ? { system: { entries: sysShown(), all: sysAll().length, isAll: isSysAll(), toggle: toggleSysAll, ...(sysJobs.note ? { note: sysJobs.note } : {}), isTab: isSysShown(), tab: on => { S.isSysTab = on; S.listAt.system = 0; if (on) void sysJobs.refresh('look'); draw() }, open: openSystem } } : {}),
         jobView: S.jobView,
         shells: shownShells(S.shells, Date.now()).map(x => ({ shell: x, by: x.by ? shellBy(x).name : undefined })),
         openShell,
@@ -4581,6 +4615,7 @@ function localCtx(): LocalCtx {
       S.sessionId = id
       S.kept = { ...S.kept, ...more }
       saveKept(id, S.kept, true)
+      sysSession()
       refreshStatus()
     },
     shown: (card: Card) => {

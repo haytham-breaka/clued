@@ -6,7 +6,9 @@
 // with execFile (no shell) and a timeout, never built from Claude's text: at the start, when the
 // panel's System tab opens, while it shows (every SYSTEM_LOOK_MS), and after each call of Claude's that
 // can change the scheduler (touchesScheduler). What a call of Claude's added or changed is told from
-// the list before it: "by Claude".
+// the list before it: "by Claude". Those marks belong to the session whose call it was: kept with it
+// (Kept.system, by each entry's key), so they come back on a restart or --resume, never in another
+// session, and each goes once its entry is gone.
 //
 // The one write is removing a single entry, after you confirm it in its view: the crontab written
 // again (`crontab -`) without that line, comments and settings kept, a copy of the old one saved
@@ -353,7 +355,12 @@ export type SysOpts = {
   run?: Runner
   /** Something it shows changed. */
   onChange: () => void
+  /** The session's marks changed (byClaude, isTouched): to keep with the session. */
+  onMarks?: (m: SysMarks) => void
 }
+
+/** A session's marks on the scheduler, as kept with it: the entries its calls added or changed (by key), and that it ran something there. */
+export type SysMarks = { byClaude: string[]; touched: boolean }
 
 type Part = { state: 'unread' | 'ok' | 'none' | 'missing' | 'error'; note?: string; entries: SysEntry[] }
 
@@ -361,10 +368,12 @@ export class SystemJobs {
   cron: Part = { state: 'unread', entries: [] }
   /** Only where launchctl runs (macOS). */
   launchd: Part = { state: 'unread', entries: [] }
-  /** The entries a call of Claude's added or changed, this session (by key). */
+  /** The entries a call of Claude's added or changed, this session (by key; kept with the session, see useSession). */
   byClaude = new Set<string>()
   /** Claude ran something on the scheduler this session (the System tab shows from then on). */
   isTouched = false
+  /** Bumped as the session changes: a read that started in the one before marks nothing in this one. */
+  private session = 0
   /** Bumped by every change it shows: part of the panel's and the view's cache keys. */
   version = 0
   readAt = 0
@@ -391,6 +400,24 @@ export class SystemJobs {
     return this.entries.find(e => e.key === key)
   }
 
+  /** The session's marks, to keep with it. */
+  get marks(): SysMarks {
+    return { byClaude: [...this.byClaude], touched: this.isTouched }
+  }
+
+  /**
+   * Another session (or the first): its marks as kept with it, none for a new one. A call of the
+   * session before that is still running is no longer this one's.
+   */
+  useSession(m?: Partial<SysMarks>) {
+    this.byClaude = new Set(m?.byClaude ?? [])
+    this.isTouched = !!m?.touched || this.byClaude.size > 0
+    this.calls.clear()
+    this.epoch++
+    this.session++
+    this.bump()
+  }
+
   /** A call Claude made; true when it can change the scheduler. */
   onCall(tool: ToolUse): boolean {
     if (!touchesScheduler(tool)) return false
@@ -398,6 +425,7 @@ export class SystemJobs {
     this.epoch++
     if (!this.isTouched) {
       this.isTouched = true
+      this.o.onMarks?.(this.marks)
       this.bump()
     }
     return true
@@ -438,18 +466,24 @@ export class SystemJobs {
     const before = new Map(this.entries.map(e => [e.key, e.sig]))
     const known = this.cron.state !== 'unread' && this.cron.state !== 'error'
     const e0 = this.epoch
+    const s0 = this.session
     const busy = this.calls.size > 0
     const [cron, launchd] = await Promise.all([this.readCron(), this.launchd.state === 'missing' ? Promise.resolve(this.launchd) : this.readLaunchd()])
-    const was = JSON.stringify([this.cron, this.launchd, [...this.byClaude]])
+    const was = JSON.stringify([this.cron, this.launchd])
+    const marked = JSON.stringify([...this.byClaude])
     this.cron = cron
     this.launchd = launchd
     this.readAt = Date.now()
     const now = new Set(this.entries.map(e => e.key))
     // A look that a call of Claude's on the scheduler overlapped sees what that call did: Claude's too.
+    // Not when the session changed meanwhile: that call was the session before's.
     const isClaude = why === 'claude' || busy || this.calls.size > 0 || this.epoch !== e0
-    if (isClaude && known) for (const e of this.entries) if (before.get(e.key) !== e.sig) this.byClaude.add(e.key)
-    for (const k of this.byClaude) if (!now.has(k)) this.byClaude.delete(k)
-    if (JSON.stringify([this.cron, this.launchd, [...this.byClaude]]) !== was) this.bump()
+    if (isClaude && known && s0 === this.session) for (const e of this.entries) if (before.get(e.key) !== e.sig) this.byClaude.add(e.key)
+    // A mark goes with its entry; a part that couldn't be read keeps its marks (its entries may well be there).
+    for (const k of this.byClaude) if (!now.has(k) && (k.startsWith('launchd:') ? launchd : cron).state !== 'error') this.byClaude.delete(k)
+    const isMarked = JSON.stringify([...this.byClaude]) !== marked
+    if (isMarked) this.o.onMarks?.(this.marks)
+    if (isMarked || JSON.stringify([this.cron, this.launchd]) !== was) this.bump()
   }
 
   private bump() {

@@ -187,6 +187,12 @@ export type Kept = {
   reviewAsks?: Record<string, AskMark[]>
   /** What Claude has seen of each PR (by its link) in this session: the parts sent, in order. */
   reviewSeen?: Record<string, string[]>
+  /**
+   * The system's scheduler (system-jobs.ts) as this session knows it: the entries its calls added or
+   * changed (by key), that it ran something there (its System tab shows from then on), and whether the
+   * tab lists every entry or only those.
+   */
+  system?: { byClaude?: string[]; touched?: boolean; all?: boolean }
 }
 
 /**

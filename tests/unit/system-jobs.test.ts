@@ -7,7 +7,7 @@ import {
   agentEntry, claudeCodeOwn, DAEMON_LABEL, entryLine, intervalWords, nextRun, parseCrontab, parseLaunchctlList, parsePlist, runFile, SystemJobs,
   touchesScheduler, whenWords, withoutLine,
 } from '../../app/system-jobs.ts'
-import type { Run, Runner, SysEntry } from '../../app/system-jobs.ts'
+import type { Run, Runner, SysEntry, SysMarks } from '../../app/system-jobs.ts'
 
 const at = (s: string) => new Date(s).getTime()
 const CRONTAB = [
@@ -182,7 +182,7 @@ function fakeSystem(cron: string | null, opts: { missing?: string[]; agents?: Ma
 const home = () => realHomeless(mkdtempSync(join(tmpdir(), 'clued-sys-')))
 /** A temp HOME, never the real one. */
 const realHomeless = (d: string) => (assert.ok(!d.startsWith(process.env.HOME + '/.') && d.includes('clued-sys-')), d)
-const jobs = (run: Runner, h: string, onChange = () => {}) => new SystemJobs({ crontab: 'crontab', launchctl: 'launchctl', plutil: 'plutil', home: h, uid: 501, run, onChange })
+const jobs = (run: Runner, h: string, onChange = () => {}, onMarks?: (m: SysMarks) => void) => new SystemJobs({ crontab: 'crontab', launchctl: 'launchctl', plutil: 'plutil', home: h, uid: 501, run, onChange, ...(onMarks ? { onMarks } : {}) })
 
 describe('reading the scheduler', () => {
   test("what a call of Claude's added or changed is by Claude; what was there, or changed outside, isn't", async () => {
@@ -276,6 +276,86 @@ describe('reading the scheduler', () => {
     f.sys.agents.set('com.b', 0)
     await s.onResult('l')
     assert.deepEqual([...s.byClaude], ['launchd:com.b.plist'])
+  })
+})
+
+describe("a session's marks", () => {
+  test("kept with the session: told as they change, taken back by the next clued on it, never another session's", async () => {
+    const f = fakeSystem('0 1 * * * /tmp/yours\n', { missing: ['launchctl'] })
+    const told: SysMarks[] = []
+    const s = jobs(f.run, home(), () => {}, m => told.push(m))
+    s.useSession(undefined)
+    await s.refresh('look')
+    assert.deepEqual(told, [])
+    s.onCall({ id: 'c', name: 'Bash', input: { command: 'crontab -' } })
+    assert.deepEqual(told, [{ byClaude: [], touched: true }])
+    f.sys.cron = '0 1 * * * /tmp/yours\n*/5 * * * * /tmp/claudes\n'
+    await s.onResult('c')
+    const key = s.entries.find(e => e.command === '/tmp/claudes')!.key
+    assert.deepEqual(told.at(-1), { byClaude: [key], touched: true })
+    assert.deepEqual(s.marks, { byClaude: [key], touched: true })
+
+    // The next clued on this session: its marks as kept, before and after it reads the crontab.
+    const again = jobs(f.run, home())
+    again.useSession(s.marks)
+    assert.ok(again.isTouched)
+    await again.refresh('look')
+    assert.deepEqual([...again.byClaude], [key])
+    // Another session: none of them is its own, and it hasn't touched the scheduler.
+    again.useSession({})
+    assert.equal(again.byClaude.size, 0)
+    assert.equal(again.isTouched, false)
+    // Marks alone (an older file without touched) are enough to show the tab.
+    again.useSession({ byClaude: [key] })
+    assert.ok(again.isTouched)
+  })
+
+  test('a mark goes with its entry, but not on a read that failed', async () => {
+    const f = fakeSystem('*/5 * * * * /tmp/claudes\n', { missing: ['launchctl'] })
+    const key = parseCrontab(f.sys.cron!)[0]!.key
+    const told: SysMarks[] = []
+    // crontab -l failing at the start: the mark stays (its line may well be there).
+    const failing = jobs(fakeSystem(f.sys.cron, { missing: ['launchctl'], failList: true }).run, home(), () => {}, m => told.push(m))
+    failing.useSession({ byClaude: [key, 'launchd:gone.plist'], touched: true })
+    await failing.refresh('look')
+    assert.equal(failing.cron.state, 'error')
+    assert.deepEqual([...failing.byClaude], [key], 'launchctl is missing here: its marks go')
+    // Read: still there, still marked; then removed outside: the mark goes, and that is told.
+    const s = jobs(f.run, home(), () => {}, m => told.push(m))
+    s.useSession({ byClaude: [key], touched: true })
+    await s.refresh('look')
+    assert.deepEqual([...s.byClaude], [key])
+    f.sys.cron = ''
+    await s.refresh('look')
+    assert.equal(s.byClaude.size, 0)
+    assert.deepEqual(told.at(-1), { byClaude: [], touched: true })
+  })
+
+  test("a read under way as the session changes marks nothing in the new one; the old session's calls are no longer waited on", async () => {
+    const f = fakeSystem('0 1 * * * /tmp/a\n', { missing: ['launchctl'] })
+    let open: () => void = () => {}
+    let gate: Promise<void> | undefined
+    const run: Runner = async (cmd, args, input) => {
+      if (gate) await gate
+      return f.run(cmd, args, input)
+    }
+    const s = jobs(run, home())
+    s.useSession(undefined)
+    await s.refresh('look')
+    s.onCall({ id: 'c', name: 'Bash', input: { command: 'crontab -' } })
+    f.sys.cron = '0 1 * * * /tmp/a\n0 2 * * * /tmp/b\n'
+    gate = new Promise(r => (open = r))
+    const read = s.onResult('c')!
+    await new Promise(r => setImmediate(r))
+    s.onCall({ id: 'd', name: 'Bash', input: { command: 'crontab -' } })
+    s.useSession({})
+    assert.ok(!s.isBusy)
+    assert.equal(s.onResult('d'), undefined)
+    gate = undefined
+    open()
+    await read
+    assert.equal(s.entries.length, 2)
+    assert.equal(s.byClaude.size, 0)
   })
 })
 

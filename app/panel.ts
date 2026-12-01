@@ -222,11 +222,22 @@ export type PanelCtx = {
   openJob: (toolId: string) => void
   jobView: string
   /**
-   * The system's own scheduler (crontab, launchd agents), in a tab beside Scheduled: given when it has
-   * something to show. Each entry, whether a call of Claude's added or changed it, and whether it is
+   * The system's own scheduler (crontab, launchd agents), in a tab beside Scheduled: given once this
+   * session's Claude ran something there (or while the tab is open). Each entry, whether a call of Claude's added or changed it, and whether it is
    * Claude Code's own background service; a click opens one (its view is jobView's, as `sys:<key>`).
    */
-  system?: { entries: { entry: SysEntry; isClaude?: boolean; isDaemon?: boolean }[]; note?: string; isTab: boolean; tab: (on: boolean) => void; open: (key: string) => void }
+  system?: {
+    /** What the tab lists: this session's entries, or every one (isAll). */
+    entries: { entry: SysEntry; isClaude?: boolean; isDaemon?: boolean }[]
+    /** How many there are in all, and whether the tab lists them all; toggle switches. */
+    all: number
+    isAll: boolean
+    toggle: () => void
+    note?: string
+    isTab: boolean
+    tab: (on: boolean) => void
+    open: (key: string) => void
+  }
   /** Background shell commands to list (with the agent's name when one ran it), and opening one (its view is jobView's). */
   shells?: { shell: Shell; by?: string }[]
   openShell?: (id: string) => void
@@ -699,7 +710,8 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     })
 
   // ---- Scheduled jobs (crons, /loop wakeups): what each is, when it runs next, how it stands. Its
-  // other tab, System, is the system's own scheduler (crontab, launchd), once that has something to show.
+  // other tab, System, is the system's own scheduler (crontab, launchd), once this session's Claude has
+  // run something there: what this session added or changed, or (show all) every entry.
   const sys = p.system
   const isSys = !!sys && (sys.isTab || !p.jobs.length)
   /** The first of `notes` that fits beside the header's tabs (none when none does). */
@@ -728,8 +740,11 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       ], by))
       rows.push(row(iw, [{ text: '   ' }, { text: slide(entryLine(e, now), p.hscroll), style: { fg: e.lastExit ? C.red : C.gray }, action: open }]))
     }
-    if (!rows.length) rows.push(row(iw, [{ text: `   ${sys.note ?? 'no crontab entries'}`, style: { fg: C.faint, italic: true } }]))
+    if (!rows.length) rows.push(row(iw, [{ text: `   ${sys.note ?? (sys.isAll ? 'no crontab entries' : 'nothing added in this session')}`, style: { fg: C.faint, italic: true } }]))
     else if (sys.note) rows.push(row(iw, [{ text: `   ${sys.note}`, style: { fg: C.faint, italic: true } }]))
+    // Only this session's, or every entry: kept with the session. Below the list, where it always shows.
+    const more = sys.all - sys.entries.length
+    const toggle = sys.isAll ? "only this session's" : more > 0 ? `show all ${sys.all} job${sys.all === 1 ? '' : 's'}` : ''
     const mine = sys.entries.filter(x => x.isClaude).length
     const total = sys.entries.length
     sections.push({
@@ -739,6 +754,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
         ? [[{ text: `${mine} by Claude`, style: { fg: C.magenta } }], [{ text: `✻ ${mine}`, style: { fg: C.magenta } }]]
         : [[{ text: total ? String(total) : 'none', style: { fg: C.faint } }]])),
       rows,
+      ...(toggle ? { footer: [row(width, [{ text: `    ${toggle}`, style: { fg: C.gray }, action: sys.toggle }])] } : {}),
     })
   } else if (p.jobs.length) {
     const rows: Line[] = []

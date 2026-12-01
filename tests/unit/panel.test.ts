@@ -177,7 +177,7 @@ describe("the system's scheduler (Scheduled's System tab)", () => {
   const job = (over: Partial<Job> = {}): Job => ({ id: 'a1b2c3d4', toolId: 'tu-1', kind: 'cron', cron: '*/5 * * * *', recurring: true, prompt: 'Check the deploy', createdAt: NOW, nextAt: Date.now() + 60_000, for: [], state: 'scheduled', runs: [], ...over })
   const [mine, old] = parseCrontab('*/10 * * * * /tmp/sync.sh --quiet\n@reboot /tmp/start.sh\n')
   const agent = agentEntry('/h/a.plist', '', { Label: 'com.example.sync', StartInterval: 300 }, new Map([['com.example.sync', { status: 1 }]]))
-  const sys = (over: Partial<NonNullable<PanelCtx['system']>> = {}): NonNullable<PanelCtx['system']> => ({ entries: [{ entry: mine!, isClaude: true }, { entry: old! }, { entry: agent }], isTab: true, tab: noop, open: noop, ...over })
+  const sys = (over: Partial<NonNullable<PanelCtx['system']>> = {}): NonNullable<PanelCtx['system']> => ({ entries: [{ entry: mine!, isClaude: true }, { entry: old! }, { entry: agent }], all: 3, isAll: true, toggle: noop, isTab: true, tab: noop, open: noop, ...over })
 
   test('its tab beside Scheduled: each entry, two rows, "✻ by Claude" on what Claude added; a click opens one', () => {
     const opened: string[] = []
@@ -217,6 +217,33 @@ describe("the system's scheduler (Scheduled's System tab)", () => {
     // Claude Code's own background service: named so, never "by Claude".
     const d = text(ctx([], { system: sys({ entries: [{ entry: agent, isDaemon: true }] }) }), 56)
     assert.match(d.find(l => l.includes('background service'))!, /⌘  Claude Code background service +Claude Code$/)
+  })
+
+  test("only this session's by default: \"show all N jobs\" below the list, \"only this session's\" back; nothing of this session's says so", () => {
+    let toggled = 0
+    const toggle = () => toggled++
+    const only = sys({ entries: [{ entry: mine!, isClaude: true }], isAll: false, toggle })
+    const lines = text(ctx([], { system: only }), 56)
+    assert.ok(lines.some(l => l.includes('/tmp/sync.sh')))
+    assert.ok(!lines.some(l => l.includes('/tmp/start.sh') || l.includes('com.example.sync')), "others' entries hidden")
+    assert.match(lines.find(l => l.startsWith('Scheduled'))!, /^Scheduled  System +1 by Claude$/)
+    const foot = panelLines(ctx([], { system: only }), 56).lines.find(l => l.some(s => s.text.includes('show all')))!
+    assert.equal(foot.map(s => s.text).join('').trim(), 'show all 3 jobs')
+    foot.find(s => s.action)!.action!()
+    assert.equal(toggled, 1)
+    // Shown all: every entry, and the way back.
+    const all = panelLines(ctx([], { system: sys({ toggle }) }), 56).lines
+    assert.ok(all.some(l => l.some(s => s.text.includes('/tmp/start.sh'))))
+    const back = all.find(l => l.some(s => s.text.includes("only this session's")))!
+    back.find(s => s.action)!.action!()
+    assert.equal(toggled, 2)
+    // Nothing of this session's: said, with the way to the rest (one: "job").
+    const none = text(ctx([], { system: sys({ entries: [], all: 1, isAll: false }) }), 56)
+    assert.ok(none.some(l => /^ +nothing added in this session *$/.test(l)))
+    assert.ok(none.some(l => /^ +show all 1 job *$/.test(l)))
+    // Every entry is this session's: nothing more to show, no toggle.
+    const mineOnly = text(ctx([], { system: sys({ entries: [{ entry: mine!, isClaude: true }], all: 1, isAll: false }) }), 56)
+    assert.ok(!mineOnly.some(l => /show all|only this session/.test(l)))
   })
 
   test('narrow: the header keeps its tabs whole (its count shortens, then goes); a cut row shows whole on hover', () => {
