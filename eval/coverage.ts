@@ -6,6 +6,9 @@
 //   reactions  👍 👎 ❓ 🎉 on Claude's replies, as the app sends them (A) or typed alone (B); Claude's own reactions
 //   btw        /btw in a fork of the session with no tools (A), or asked in the conversation (B)
 //   continue   a background agent a restart stopped: ▶ continue (A) or asked in plain words (B)
+//   review     asks from /review (A only): answered from the parts of the PR attached, and only them; ✎ fix it
+//              in the checkout without committing; a drafted reply as it would be posted. The PR's branch is
+//              checked out in the run's project (git), and gh is denied.
 // Arms: A clued (its guide without the diagram skill), As clued with the diagram-design skill installed,
 // B plain. Each run gets a fresh copy of fixture-coverage/ in a temp dir; claude runs only there.
 //
@@ -27,8 +30,9 @@ import { lostRepliesPrompt, splitAnswer, unmarkedTo } from './frozen/inbox.ts'
 import { tagIds } from './frozen/model.ts'
 import { afterResult, newReplies } from './run.ts'
 import { BTW_NOTE, btwArgs } from '../app/btw.ts'
-import { agentViewNote, appReaction, runsArm, continueTextOf, failures, heardLine, imageInfo, isApp, JUDGE_SYSTEM, judgePrompt, kindOf, localPathOf, metrics, score, shaOf, summary, transcript, visualsOf } from './coverage-core.ts'
-import type { CovMessage, CovRun, CovScenario, Judge, Row, SetName } from './coverage-core.ts'
+import { addSeen, askNote, DRAFT_COMMENT_NOTE, DRAFT_NOTE } from '../app/review-ask.ts'
+import { agentViewNote, reviewAsk, appReaction, runsArm, continueTextOf, failures, heardLine, imageInfo, isApp, JUDGE_SYSTEM, judgePrompt, kindOf, localPathOf, metrics, score, shaOf, summary, transcript, visualsOf } from './coverage-core.ts'
+import type { CovMessage, CovRun, CovScenario, Judge, PrFixture, Row, SetName } from './coverage-core.ts'
 import type { Board } from '../types/index.d.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -97,6 +101,28 @@ export function guideOf(arm: string, o: Pick<Opts, 'armGuide'>): { text: string;
 function loadScenarios(): CovScenario[] {
   return (JSON.parse(readFileSync(join(HERE, 'scenarios-coverage.json'), 'utf8')).scenarios as CovScenario[])
 }
+/** The pull requests review scenarios are about. */
+const PRS: Record<string, PrFixture> = JSON.parse(readFileSync(join(HERE, 'scenarios-coverage.json'), 'utf8')).prs ?? {}
+
+/**
+ * The run's project as a checkout of the PR's branch: the fixture committed on the base branch, the
+ * PR's head files committed on its branch. Returns the PR's diff (base to head), what /review shows.
+ */
+export function checkoutPr(dir: string, pr: PrFixture): string {
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', ['-c', 'user.name=eval', '-c', 'user.email=', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, encoding: 'utf8' })
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`)
+    return r.stdout
+  }
+  git('init', '-q', '-b', pr.base)
+  git('add', '-A')
+  git('commit', '-qm', 'The shop as it is')
+  git('checkout', '-qb', pr.head)
+  for (const [f, text] of Object.entries(pr.files)) writeFileSync(join(dir, f), text)
+  git('add', '-A')
+  git('commit', '-qm', pr.title)
+  return git('diff', pr.base, pr.head)
+}
 
 // ---- Claude Code processes ---------------------------------------------------------------------
 
@@ -117,6 +143,8 @@ function decide(dir: string, tool: string, input: Record<string, unknown>): { al
     return abs === dir || abs.startsWith(dir + sep) || abs.startsWith(TMP + sep) || abs.startsWith('/tmp/')
   }
   if (['WebFetch', 'WebSearch'].includes(tool)) return { allow: false, why: 'no network in the eval' }
+  // gh would reach GitHub as the machine's user.
+  if (tool === 'Bash' && /(^|[\s;&|(`])gh(\s|$)/.test(String(input.command ?? ''))) return { allow: false, why: 'gh reaches GitHub' }
   if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Read'].includes(tool)) return inside(input.file_path ?? input.notebook_path) ? { allow: true } : { allow: false, why: 'outside the project' }
   if (tool === 'Bash') return NET.test(String(input.command ?? '')) ? { allow: false, why: 'network command' } : { allow: true }
   return { allow: true }
@@ -209,6 +237,12 @@ async function runOne(sc: CovScenario, arm: string, rep: number, o: Opts, cap: n
   const dir = realpathSync(mkdtempSync(join(TMP, 'tl-eval-')))
   cpSync(FIXTURE, dir, { recursive: true })
   if (kind === 'app-skill') cpSync(SKILL, join(dir, '.claude', 'skills', 'diagram-design'), { recursive: true })
+  const pr = sc.pr ? PRS[sc.pr] : undefined
+  if (sc.pr && !pr) throw new Error(`${sc.id}: no PR ${sc.pr} in scenarios-coverage.json`)
+  const prDiff = pr ? checkoutPr(dir, pr) : ''
+  /** "Claude has seen" (main.ts seenAdd), and each review question's place, for a follow-up. */
+  const seenOfPr: string[] = []
+  const asked = new Map<string, { q: string; label: string; topic?: string }>()
   const g = guideOf(arm, o)
   const guide = g.text
   const t0 = Date.now()
@@ -321,9 +355,9 @@ async function runOne(sc: CovScenario, arm: string, rep: number, o: Opts, cap: n
     return { note, topicId: raised.topicId }
   }
 
-  const sideRun = async (m: CovMessage, at: number) => {
+  const sideRun = async (m: CovMessage, at: number, ask?: { question: string; note: string }) => {
     const fork = sessionId && existsSync(sessionFile(dir, sessionId)) ? sessionId : ''
-    const side: CovRun['side'][number] = { id: m.id, t: at, question: m.text!, answer: '', costUsd: 0, forked: !!fork, askedTools: 0, wallMs: 0 }
+    const side: CovRun['side'][number] = { id: m.id, t: at, question: ask?.question ?? m.text!, answer: '', costUsd: 0, forked: !!fork, askedTools: 0, wallMs: 0 }
     run.side.push(side)
     const s0 = Date.now()
     let said = ''
@@ -346,7 +380,7 @@ async function runOne(sc: CovScenario, arm: string, rep: number, o: Opts, cap: n
       }
     }, raw, `side-${m.id}`, run)
     procs.push(p)
-    p.write({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: m.text }, { type: 'text', text: BTW_NOTE }] }, parent_tool_use_id: null, session_id: '' })
+    p.write({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: ask?.question ?? m.text }, { type: 'text', text: ask?.note ?? BTW_NOTE }] }, parent_tool_use_id: null, session_id: '' })
     const killer = setTimeout(() => p.kill(), 5 * 60_000)
     await p.exited
     clearTimeout(killer)
@@ -398,6 +432,25 @@ async function runOne(sc: CovScenario, arm: string, rep: number, o: Opts, cap: n
       } else {
         sendUser(m.react.emoji)
         run.sent.push({ id: m.id, t, kind: 'react', content: m.react.emoji, shown: m.react.emoji, signal: 'typed', midTurn })
+      }
+    } else if (m.review) {
+      // From /review, as main.ts sends it: the words, and the note with askNote() (A only).
+      if (!isApp(arm) || !pr) throw new Error(`${sc.id}: a review message runs only in a clued arm, with a PR`)
+      const a = await reviewAsk(pr, prDiff, m.review, m.review.follow ? asked.get(m.review.follow) : undefined)
+      const parts = a.sent.parts.map(x => ({ label: x.label, text: x.text }))
+      if (a.question) {
+        // A draft: aside, forked from the session (main.ts draftReply()); the parts count as seen.
+        addSeen(seenOfPr, parts.map(x => x.label))
+        run.sent.push({ id: m.id, t, kind: 'draft', shown: m.text ?? 'draft a reply', midTurn, review: { title: a.sent.title, parts } })
+        sides.push(sideRun(m, t, { question: a.question, note: a.note === 'comment' ? DRAFT_COMMENT_NOTE : DRAFT_NOTE }))
+      } else {
+        addSeen(seenOfPr, parts.map(x => x.label))
+        const { note, topicId } = appNote(m.text!, askNote(a.sent, [...seenOfPr]))
+        sendUser([{ type: 'text', text: m.text }, { type: 'text', text: note }])
+        run.sent.push({ id: m.id, t, kind: 'text', content: m.text, note, shown: m.text!, topicId, midTurn, review: { title: a.sent.title, parts } })
+        replies.since.push(topicId)
+        if (midTurn) replies.unread.push(topicId)
+        asked.set(m.id, { q: m.text!, label: parts[0]?.label ?? a.sent.title, ...(topicId ? { topic: topicId } : {}) })
       }
     } else if (m.btw) {
       if (isApp(arm)) {
@@ -525,8 +578,9 @@ function save(o: Opts, rows: Row[], spent: number, stopped: string) {
   rows.sort((a, b) => a.sc.id.localeCompare(b.sc.id) || a.run.rep - b.run.rep || a.run.arm.localeCompare(b.run.arm))
   const guideSha = sha(readFileSync(join(HERE, 'frozen', 'guide.ts'), 'utf8'))
   const btwSha = sha(readFileSync(join(HERE, '..', 'app', 'btw.ts'), 'utf8'))
+  const reviewSha = sha(readFileSync(join(HERE, '..', 'app', 'review-ask.ts'), 'utf8'))
   writeFileSync(join(o.out, 'results.json'), JSON.stringify({
-    options: o, spentUsd: spent, stopped, sources: { 'eval/frozen/guide.ts': guideSha, 'app/btw.ts': btwSha, appGuide: guideMod.appGuide(false).length, appGuideSkill: guideMod.appGuide(true).length },
+    options: o, spentUsd: spent, stopped, sources: { 'eval/frozen/guide.ts': guideSha, 'app/btw.ts': btwSha, 'app/review-ask.ts': reviewSha, appGuide: guideMod.appGuide(false).length, appGuideSkill: guideMod.appGuide(true).length },
     armGuides: Object.fromEntries(Object.entries(o.armGuide).map(([arm, f]) => { const t = readFileSync(f, 'utf8').trim(); return [arm, { file: f, sha: sha(t).slice(0, 12), chars: t.length, text: t }] })),
     runs: rows.map(r => ({ ...r.run, score: r.score, judge: r.judge, metrics: metrics(r), transcript: transcript(r.sc, r.run) })),
     failures: failures(rows),

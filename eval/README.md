@@ -161,6 +161,11 @@ node --no-warnings eval/run.ts --scenarios burst --reps 5 --concurrency 2 --seed
 - **Arms.** `A` clued, `As` clued with the diagram-design skill installed (in the run's project, `.claude/skills/`), `B` plain. Any other label is a variant of the kind its name starts with (`Ac` clued, `As2` with the skill, `Bx` plain) and runs wherever a scenario runs that kind.
 - **`--arm-guide ARM=file,…`** gives an arm a guide of its own: the file's text is appended as it is, instead of `frozen/guide.ts`'s `appGuide()`. Each run records its guide's sha and length (`guide`), and `results.json` keeps every arm guide's text under `armGuides`.
 - **The skill, counted.** A message's answer used the skill when a tool call between it and the next message loaded it (the Skill tool) or ran its files (`export_png.py`), Claude's or an agent's.
+- **The review set** (`--set review`, arm A only) sends asks as `/review` sends them, about the pull request in the file's `prs` (`pr42`: SAVE10 as a percent, with a floor before VAT that a review thread and a failing test point at):
+  - **The project** is a git checkout of the PR's branch: the fixture committed on `main`, the PR's head files on its branch. The PR's diff is `git diff main <branch>`.
+  - **The parts** are built by `app/review-ask.ts` itself (`diffPart`, `threadParts`, `failureParts`, `wholeParts`), and the note ends with `askNote()`, as `main.ts` adds it. A follow-up attaches nothing and names the question it follows. A draft (`draft`, `draft-comment`) goes aside, forked from the session, with `draftQuestion()` and `DRAFT_NOTE`, as `/btw` does.
+  - **Scored:** the facts; whether the ask's tool calls (Claude's and its agents') fetched more of the PR (`gh` at all, `git log`/`show`/`fetch`/`blame`, a `git diff` against a branch or commit, the web); looks at the checkout's files, counted apart (allowed); after `✎ fix it`, the change and that nothing was committed, pushed or posted; a draft as it would be posted (no lead-in, no app marks, at most 1,200 characters). The judge reads the parts each ask attached.
+  - **`gh` is denied** in every set, since it would reach GitHub as the machine's user.
 - **The summary** compares each clued arm with `B`, and every other clued arm with `A`.
 
 ```sh

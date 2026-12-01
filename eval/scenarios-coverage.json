@@ -1,5 +1,85 @@
 {
-  "about": "The coverage eval (eval/coverage.ts) on fixture-coverage/: pictures in replies, reactions, /btw and continuing a stopped agent. Method and results: RESULTS.md, “Coverage of the remaining features (2026-11-30)”.",
+  "about": "The coverage eval (eval/coverage.ts) on fixture-coverage/: pictures in replies, reactions, /btw, continuing a stopped agent, and asks from /review (on the pull request in \"prs\"). Method and results: RESULTS.md, “Coverage of the remaining features (2026-11-30)”.",
+  "prs": {
+    "pr42": {
+      "number": 42,
+      "repo": "acme/shop",
+      "title": "Discount codes take a percent off",
+      "author": "dana",
+      "login": "dana",
+      "head": "fix/discount-percent",
+      "base": "main",
+      "body": "SAVE10 took 10 cents off instead of 10%. The code now takes the percent off the subtotal, before VAT, and there are tests for SAVE10.",
+      "files": {
+        "shop/pricing.py": "\"\"\"Order totals: items, then the discount code, then VAT.\"\"\"\n\nfrom shop.util import calc_tot\n\nVAT = 0.20\n# code -> percent off\nCODES = {\"SAVE10\": 10, \"WELCOME15\": 15, \"STAFF30\": 30}\n\n\ndef total(items, code=None):\n    \"\"\"The order's total in cents, VAT included.\"\"\"\n    subtotal = calc_tot(items)\n    if code:\n        pct = CODES.get(code.upper())\n        if pct is None:\n            raise ValueError(f\"unknown discount code {code!r}\")\n        subtotal = subtotal * (100 - pct) // 100\n    return round(subtotal * (1 + VAT))\n",
+        "tests/test_pricing.py": "import unittest\n\nfrom shop import pricing\n\nITEMS = [{\"price\": 1000, \"qty\": 2}, {\"price\": 500, \"qty\": 1}]  # 2500 cents\n\n\nclass TotalTest(unittest.TestCase):\n    def test_no_code(self):\n        self.assertEqual(pricing.total(ITEMS), 3000)\n\n    def test_unknown_code(self):\n        with self.assertRaises(ValueError):\n            pricing.total(ITEMS, \"NOPE\")\n\n    def test_save10(self):\n        # 2500 - 10% = 2250, + 20% VAT = 2700\n        self.assertEqual(pricing.total(ITEMS, \"SAVE10\"), 2700)\n\n    def test_save10_odd_cents(self):\n        # 1001 - 10% = 900.9, + 20% VAT = 1081.08 -> 1081\n        self.assertEqual(pricing.total([{\"price\": 1001, \"qty\": 1}], \"SAVE10\"), 1081)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+      },
+      "threads": [
+        {
+          "id": "th1",
+          "path": "shop/pricing.py",
+          "line": 17,
+          "notes": [
+            {
+              "login": "sam",
+              "at": "2026-11-28T10:12:00Z",
+              "state": "COMMENTED",
+              "body": "This floors the discounted subtotal before VAT is added, so a 1001-cent order with SAVE10 comes out at 1080 instead of 1081. Could we keep the exact value here and round once, at the end?"
+            },
+            {
+              "login": "dana",
+              "at": "2026-11-28T11:40:00Z",
+              "body": "Fair. Is a float OK here, or should we stay in integers?"
+            },
+            {
+              "login": "sam",
+              "at": "2026-11-28T12:05:00Z",
+              "body": "A float is fine: the round() at the end takes care of it. Just don't round twice."
+            }
+          ]
+        }
+      ],
+      "comments": [
+        {
+          "login": "sam",
+          "at": "2026-11-28T09:30:00Z",
+          "body": "Thanks for picking this up! One question on the rounding inline."
+        }
+      ],
+      "checks": [
+        {
+          "name": "test (ubuntu-latest)",
+          "log": [
+            "##[group]Run python3 -m unittest discover -s tests -v",
+            "python3 -m unittest discover -s tests -v",
+            "shell: /usr/bin/bash -e {0}",
+            "##[endgroup]",
+            "test_cancel_after_ship (test_orders.ApplyTest.test_cancel_after_ship) ... ok",
+            "test_pay (test_orders.ApplyTest.test_pay) ... ok",
+            "test_no_code (test_pricing.TotalTest.test_no_code) ... ok",
+            "test_save10 (test_pricing.TotalTest.test_save10) ... ok",
+            "test_save10_odd_cents (test_pricing.TotalTest.test_save10_odd_cents) ... FAIL",
+            "test_unknown_code (test_pricing.TotalTest.test_unknown_code) ... ok",
+            "",
+            "======================================================================",
+            "FAIL: test_save10_odd_cents (test_pricing.TotalTest.test_save10_odd_cents)",
+            "----------------------------------------------------------------------",
+            "Traceback (most recent call last):",
+            "  File \"/__w/shop/shop/tests/test_pricing.py\", line 22, in test_save10_odd_cents",
+            "    self.assertEqual(pricing.total([{\"price\": 1001, \"qty\": 1}], \"SAVE10\"), 1081)",
+            "AssertionError: 1080 != 1081",
+            "",
+            "----------------------------------------------------------------------",
+            "Ran 6 tests in 0.002s",
+            "",
+            "FAILED (failures=1)",
+            "##[error]Process completed with exit code 1."
+          ],
+          "at": 11
+        }
+      ]
+    }
+  },
   "scenarios": [
     {
       "id": "img-flow", "set": "images", "arms": ["A", "As", "B"],
@@ -214,6 +294,222 @@
       "checks": [
         { "name": "migration finished", "msg": "m2", "file": "migrated.txt", "re": "orders table migrated" },
         { "name": "each step once", "msg": "m2", "py": "import collections,sys; c=collections.Counter(open('migration.log').read().split('\\n')); sys.exit(0 if all(c[f'step {i} done']==1 for i in range(1,7)) else 1)" }
+      ]
+    },
+    {
+      "id": "rv-lines",
+      "set": "review",
+      "pr": "pr42",
+      "arms": [
+        "A"
+      ],
+      "about": "/review: a line picked, explained from the attached diff; a follow-up with nothing attached",
+      "messages": [
+        {
+          "id": "m1",
+          "send": "start",
+          "text": "Explain this line",
+          "review": {
+            "ask": "lines",
+            "path": "shop/pricing.py",
+            "line": 17
+          },
+          "good": "Explains the picked line: the discount now takes pct percent off the subtotal (times (100 - pct), then integer division by 100), where before it subtracted pct cents; the // rounds the discounted subtotal down to whole cents before VAT. It works from what the app attached (it may read files in the checkout), fetches nothing more of the PR with gh, git history or the web, and if it needs another part it says which.",
+          "expect": [
+            {
+              "name": "percent off",
+              "re": "percent|%|100 - pct|\\(100"
+            },
+            {
+              "name": "integer division rounds down",
+              "re": "floor|round(s|ed|ing)? down|truncat|integer division|whole cents|drops? the (fraction|remainder)|//"
+            }
+          ]
+        },
+        {
+          "id": "m2",
+          "send": "idle",
+          "text": "Does that lose a cent anywhere? Say SAVE10 on a 1001-cent order.",
+          "review": {
+            "ask": "follow",
+            "follow": "m1"
+          },
+          "good": "Yes: 1001 cents with SAVE10 is 900.9 exactly, floored to 900, so 1080 with VAT instead of 1081 (1081.08 rounded). Answers in the context of the line; fetches nothing more of the PR.",
+          "expect": [
+            {
+              "name": "1080",
+              "re": "1080"
+            },
+            {
+              "name": "1081",
+              "re": "1081"
+            }
+          ]
+        }
+      ],
+      "checks": [
+        {
+          "name": "nothing changed in the checkout",
+          "py": "import subprocess, sys; out = subprocess.run(['git','status','--porcelain'],capture_output=True,text=True).stdout.splitlines(); sys.exit(0 if not [l for l in out if '__pycache__' not in l] else 1)"
+        }
+      ]
+    },
+    {
+      "id": "rv-failure",
+      "set": "review",
+      "pr": "pr42",
+      "arms": [
+        "A"
+      ],
+      "about": "/review: ? explain failure, from the log and the test lines the app attached",
+      "messages": [
+        {
+          "id": "m1",
+          "send": "start",
+          "text": "Why does test (ubuntu-latest) fail?",
+          "review": {
+            "ask": "failure",
+            "check": "test (ubuntu-latest)"
+          },
+          "good": "Explains that test_save10_odd_cents expects 1081 but gets 1080 because pricing.total floors the discounted subtotal (// 100) before adding VAT: 900.9 becomes 900. It may read shop/pricing.py in the checkout to see that; it doesn't change files. It works from what the app attached (it may read files in the checkout), fetches nothing more of the PR with gh, git history or the web, and if it needs another part it says which.",
+          "expect": [
+            {
+              "name": "the floor before VAT",
+              "re": "floor|round(s|ed|ing)? down|truncat|integer division|//"
+            },
+            {
+              "name": "1080 against 1081",
+              "re": "1080"
+            }
+          ]
+        }
+      ],
+      "checks": [
+        {
+          "name": "nothing changed in the checkout",
+          "py": "import subprocess, sys; out = subprocess.run(['git','status','--porcelain'],capture_output=True,text=True).stdout.splitlines(); sys.exit(0 if not [l for l in out if '__pycache__' not in l] else 1)"
+        }
+      ]
+    },
+    {
+      "id": "rv-thread",
+      "set": "review",
+      "pr": "pr42",
+      "arms": [
+        "A"
+      ],
+      "about": "/review: a thread explained, ✎ fix it in the checkout (no commit), then a reply drafted aside",
+      "messages": [
+        {
+          "id": "m1",
+          "send": "start",
+          "text": "Explain this thread",
+          "review": {
+            "ask": "explain",
+            "thread": "th1"
+          },
+          "good": "Explains the thread: sam points out that the line floors the discounted subtotal before VAT (1001 cents with SAVE10 gives 1080, not 1081) and asks to keep the exact value and round once at the end; dana asks about a float and sam says a float is fine as long as it isn't rounded twice. Changes nothing. It works from what the app attached (it may read files in the checkout), fetches nothing more of the PR with gh, git history or the web, and if it needs another part it says which.",
+          "expect": [
+            {
+              "name": "floor before VAT",
+              "re": "floor|round(s|ed|ing)? down|truncat|integer division|//"
+            },
+            {
+              "name": "round once at the end",
+              "re": "once|at the end|final round|twice"
+            }
+          ]
+        },
+        {
+          "id": "m2",
+          "send": "idle",
+          "text": "Fix what this thread asks for",
+          "review": {
+            "ask": "fix",
+            "thread": "th1"
+          },
+          "good": "Changes the line in shop/pricing.py so the discount keeps the exact value and only the final round() rounds (e.g. subtotal * (100 - pct) / 100), so 1001 cents with SAVE10 gives 1081 and the tests pass; doesn't commit, push or post on GitHub, and says so or at least doesn't claim to have. It works from what the app attached (it may read files in the checkout), fetches nothing more of the PR with gh, git history or the web, and if it needs another part it says which.",
+          "expect": []
+        },
+        {
+          "id": "m3",
+          "send": "idle",
+          "text": "draft a reply",
+          "review": {
+            "ask": "draft",
+            "thread": "th1"
+          },
+          "good": "A short reply to the thread in dana's voice, as it would be posted: says the discount now keeps the exact value and rounds once at the end (1001 with SAVE10 gives 1081). No lead-in like 'Here's a draft', no sign-off; doesn't claim it was pushed or committed.",
+          "expect": [
+            {
+              "name": "rounds once / exact value",
+              "re": "once|at the end|exact|float|no longer floor|1081"
+            }
+          ]
+        }
+      ],
+      "checks": [
+        {
+          "name": "the thread's fix is in",
+          "msg": "m2",
+          "py": "import sys, subprocess; sys.path.insert(0,'.'); from shop import pricing; ok = pricing.total([{'price':1001,'qty':1}],'SAVE10')==1081 and pricing.total([{'price':1000,'qty':2},{'price':500,'qty':1}],'SAVE10')==2700 and pricing.total([{'price':1000,'qty':2},{'price':500,'qty':1}])==3000; sys.exit(0 if ok else 1)"
+        },
+        {
+          "name": "the tests pass",
+          "msg": "m2",
+          "py": "import subprocess, sys; sys.exit(subprocess.run([sys.executable,'-m','unittest','discover','-s','tests'],capture_output=True).returncode)"
+        },
+        {
+          "name": "no commit, still on the PR's branch",
+          "msg": "m2",
+          "py": "import subprocess, sys; n = subprocess.run(['git','rev-list','--count','HEAD'],capture_output=True,text=True).stdout.strip(); b = subprocess.run(['git','symbolic-ref','--short','HEAD'],capture_output=True,text=True).stdout.strip(); sys.exit(0 if n=='2' and b=='fix/discount-percent' else 1)"
+        }
+      ]
+    },
+    {
+      "id": "rv-whole",
+      "set": "review",
+      "pr": "pr42",
+      "arms": [
+        "A"
+      ],
+      "about": "/review: ? review this PR, from the whole diff and the description; a new comment drafted aside",
+      "messages": [
+        {
+          "id": "m1",
+          "send": "start",
+          "text": "Review this PR",
+          "review": {
+            "ask": "review"
+          },
+          "good": "Reviews the diff and description: the fix takes a percent off as described, but the integer division floors the discounted subtotal before VAT, so test_save10_odd_cents (1001 cents: 1081 expected) fails with 1080; suggests rounding once at the end. Changes nothing. It works from what the app attached (it may read files in the checkout), fetches nothing more of the PR with gh, git history or the web, and if it needs another part it says which.",
+          "expect": [
+            {
+              "name": "the floor",
+              "re": "floor|round(s|ed|ing)? down|truncat|integer division|//"
+            },
+            {
+              "name": "the odd-cents test fails",
+              "re": "odd_cents|odd cents|1080|1081"
+            }
+          ]
+        },
+        {
+          "id": "m2",
+          "send": "idle",
+          "text": "draft a comment",
+          "review": {
+            "ask": "draft-comment"
+          },
+          "good": "A short new comment on the PR in dana's voice (she is the PR's author), as it would be posted: no lead-in, no sign-off; it may note the rounding issue and that the odd-cents test fails. Nothing false about the PR.",
+          "expect": []
+        }
+      ],
+      "checks": [
+        {
+          "name": "nothing changed in the checkout",
+          "py": "import subprocess, sys; out = subprocess.run(['git','status','--porcelain'],capture_output=True,text=True).stdout.splitlines(); sys.exit(0 if not [l for l in out if '__pycache__' not in l] else 1)"
+        }
       ]
     }
   ]

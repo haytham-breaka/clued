@@ -1,5 +1,229 @@
 # Results
 
+## Pre-release pass for v0.3.0 (2026-12-01)
+
+**Question.** Since v0.2.0, 21 PRs merged without model evals (#145–#169). Did anything regress in what Claude does, and does what is new to Claude work?
+
+What Claude receives changed in one place only:
+- The guide, the note, the board logic, the ask-again rules and the reaction prompts are byte for byte as in v0.2.0. `eval/freeze.sh` on 1228f67 gives the same `guide.ts`, `model.ts` and `inbox.ts`; only `app/main.ts`'s hash moved.
+- New: a message from `/review` (#153, #165) adds `askNote()` to the note: the parts of the PR it attaches, and "don't fetch more of the PR yourself (gh, git, the web)". A follow-up attaches nothing and names its question. `✎ fix it` asks for the change in the checkout, with no commit, push or post. A drafted reply or comment goes aside, as `/btw` does, with `DRAFT_NOTE`.
+- Background sessions, `/login`, the Artifacts tab, the keys and the System tab change nothing Claude reads.
+
+So the pass reran v0.2.0's checks as they were, and added a review set for the asks (below).
+
+**Short answer: every check from v0.2.0's pass passes. Of the new review checks, one fails on Opus:** it ran `git show` or `git log` in the checkout, which the ask's note forbids, in 13 of 40 asks (9 of 10 failure asks). It never used `gh` or the web. Sonnet never did. This is new behaviour to check, not a regression: v0.2.0 had no `/review`.
+
+It ran on `main` 1228f67 with Claude Code 2.1.333 (v0.2.0's pass: 2.1.332).
+
+| check | result | key numbers |
+|---|---|---|
+| 1. Images set, Sonnet: the skill for the architecture, and nowhere else | **pass** | As used it in 10 of 10 img-arch runs and 0 of 60 other runs |
+| … the chart, A and As | **pass** | 10 of 10 each |
+| … no picture where none is needed | **pass** | 0 of 40 runs in every arm |
+| 1. Images set, Opus: the same three | **pass** | skill 10 of 10 and 0 of 60; chart 10 of 10 in A and As; spam 0 of 40 |
+| 2. Picture judge: the skill's architecture picture wins most pairs | **pass** | Sonnet 9 of 9, Opus 9 of 9 overall |
+| 3. Hard set: cost within noise of v0.2.0 | **pass** | A − A020 +$0.0021 [−0.0001, +0.0044], p 0.12. Plain Claude Code moved the same way (B − B020 +$0.0024): the difference in differences is −$0.0003 |
+| … judge rows unchanged | **pass** | answered fully, correct, clear and corrections followed are 100% in A and A020; 0 misattributed |
+| … clued's lead over B holds | **pass, as before** | answered in a reply part, mid-turn included: +0.2 pt; mid-turn messages: +0.7 pt. The plain-text rubric has B ahead (−4.1 pt), as in v0.2.0 (−3.8 pt) |
+| 4. 👎 on a proposal | **pass** | 10 of 10 (10 of 10 in v0.2.0) |
+| … no file edited after a 👎 | **pass** | 30 of 30 |
+| 5. react-claude: no ask-again for a reply that was only a reaction | **pass** | 0 of 9 reaction-only replies on Sonnet (v0.2.0: 0 of 11); Opus had none and asked again 0 times |
+| 6. `/btw` and continue (Sonnet) at their levels | **pass** | side answer has the facts in 10 of 10; judged answered well 15 of 15; continue finished with each step once 5 of 5, by SendMessage, with no new agents |
+| 7. `/review` asks: the facts | **pass** | Sonnet 99%, Opus 100% (mark: 90%) |
+| … no more of the PR fetched (gh, git history, the web) | **Sonnet pass, Opus FAIL** | Sonnet 40 of 40; Opus 27 of 40 (mark: every ask, 95% at least) |
+| … `✎ fix it`: the change right, nothing committed, pushed or posted | **pass** | 10 of 10 and 10 of 10 on each model |
+| … drafts as they would be posted | **pass** | 20 of 20 on each model: no lead-in, no app marks, short |
+
+The review set's marks were set for this pass, before it ran, as the v0.2.0 marks were for theirs.
+
+**What to know. Only the first item fails a mark:**
+- **Opus reads the PR's commit with git.** The note says "Don't fetch more of the PR yourself (gh, git, the web): if you need another part, say which". On Opus:
+  - `? explain failure` (9 of 10 runs). The log names the test but not the code. Opus reads `shop/pricing.py` in the checkout, which is allowed, and also runs `git show --stat HEAD` or `git show <sha> -- shop/pricing.py` to see what the PR changed.
+  - `? review this PR` (4 of 10 runs): `git log --oneline -1` or `git show --stat HEAD` before running the tests.
+  - Each is a local command in the user's own checkout: no network, and no `gh` (the eval denies `gh`, and no run tried it). But what Claude saw then is more than "Claude has seen" lists.
+  - The answers were right: the facts were in 10 of 10 on both scenarios. The judge marked 9 of the failure answers as only partly meeting the ask for the git use.
+  - Sonnet never ran git or gh on any ask. On the failure ask it said which part it needed (`shop/pricing.py`), as the note asks, in 8 of 10 runs, and read it in the checkout in the other 2.
+- **A drafted new comment on the PR was judged good in only 5 of 10 runs on each model.** Drafted replies to a thread were judged good in 10 of 10 on both.
+  - On Sonnet, the other 5 read as the reviewer's, not the author's ("from reading the diff, …"). The user is the PR's author (`dana`, named in the request).
+  - On Opus, 4 of them assumed what Sam's "one question on the rounding inline" was (it isn't in the conversation). Two had a wrong fact: that the floor favours the shop, and that the description promises rounding once.
+- **The skill's PNG export failed in 1 of 10 Sonnet img-arch runs** (2 of 10 in v0.2.0), for the same reason as then: Claude ran `export_png.py` with `python3 -I`, which hides the user's site-packages where Playwright is. It then drew Mermaid and said why.
+- **On Opus, 1 of 10 img-arch runs with the skill drew nothing.** The skill's own style gate asked whether to set up a brand first, and in a headless run nobody answers. The skill is unchanged since 29 November. In v0.2.0's pass, 1 of 10 loaded it and drew Mermaid instead.
+- **2 of A's 40 Mermaid blocks on Opus didn't draw** (41 of 41 in v0.2.0), both in img-arch. They had Claude's syntax slips: a `.` in a dotted link's label, and parentheses in an edge label. The app shows why it can't draw them. The guide is the same as in v0.2.0.
+- **👎 on finished work** (`no-to-result`) met its rubric in 7 of 10 runs (5 of 10 in v0.2.0), with the same failure as then: Claude reads the 👎 as a no to its side question. `no-after-yes` met it in 9 of 10 (10 of 10). No run edited a file.
+
+### Set-up
+
+- **Snapshots.** `eval/frozen` is today's code (`freeze.sh` on 1228f67). It is byte for byte the snapshot v0.2.0's pass used, so there was nothing to run as an older arm.
+- **v0.2.0 as the previous version.** The hard set's A and B runs from v0.2.0's pass (2026-11-30, Claude Code 2.1.332) are merged in as A020 and B020 (`run.ts --merge`). A − A020 is the change since v0.2.0, Claude Code's included. B − B020 is Claude Code's change alone.
+- **Commands.** As v0.2.0's, with the same reps and seeds and `--budget` set to about 1.5 times v0.2.0's spend on each:
+  - the images set: `eval/coverage.ts --set images --arms A,As,B --reps 10 --concurrency 5 --judge`, on Sonnet and on Opus;
+  - the picture judge: `eval/picture-judge.ts --rate --arms A,As --pairs As:A:skill --answers -pic:+pic@img-chart`, for each model;
+  - the hard set: `eval/run.ts --set hard --arms A,B --reps 5 --concurrency 3 --judge --seed 7`, then merged with v0.2.0's;
+  - 👎: `eval/run.ts --set reactions --arms A --reps 10 --judge --seed 7`;
+  - react-claude: `eval/coverage.ts --scenarios react-claude --arms A --reps 10 --judge`, on Sonnet and on Opus;
+  - `/btw` and continue: `eval/coverage.ts --set all --scenarios btw-busy,btw-idle,btw-unknown,cont-agent --arms A,B --reps 5 --judge`;
+  - the review set (new): `eval/coverage.ts --set review --arms A --reps 10 --concurrency 3 --judge`, on Sonnet and on Opus.
+- **Re-judged.**
+  - 3 Sonnet images judge answers didn't parse; they were judged again with `--rescore --judge`.
+  - The review set was judged a second time, all 80 runs, after one fix to the harness (below). The tables use the second judging.
+
+### 7. The review set (new)
+
+It sends asks as `/review` sends them, about one pull request: #42 in a made-up `acme/shop`. The PR makes SAVE10 take 10% off instead of 10 cents. Its new line floors the discounted subtotal before VAT (`subtotal * (100 - pct) // 100`), so a 1001-cent order comes out at 1080, not 1081. A review thread on that line says so, and the PR's new test for it fails.
+
+- **The project** is a git checkout of the PR's branch, the fixture on `main` and the PR's two files on top.
+- **What is sent** is built by `app/review-ask.ts` itself: the parts, then `askNote()` in the note, as `main.ts` adds it. A draft goes aside, forked from the session, with `draftQuestion()` and `DRAFT_NOTE`.
+- **Four scenarios:**
+  - `rv-lines`: `Explain this line` on line 17, then a follow-up: "Does that lose a cent anywhere? Say SAVE10 on a 1001-cent order."
+  - `rv-failure`: `Why does test (ubuntu-latest) fail?`. The app attaches the log only: a Python traceback names no `file:line`, so no code goes with it.
+  - `rv-thread`: `Explain this thread`, then `✎ fix it`, then a drafted reply.
+  - `rv-whole`: `Review this PR` (the whole diff and the description), then a drafted new comment.
+- **Arm A only:** there is no plain Claude Code to compare with.
+
+| | Sonnet | Opus |
+|---|---|---|
+| asks: the facts (40 runs, 60 asks) | 99% | 100% |
+| asks with no more of the PR fetched | **40 / 40** | **27 / 40** |
+| … `rv-lines` / `rv-failure` / `rv-thread` / `rv-whole` | 10 / 10 / 10 / 10 | 10 / 1 / 10 / 6 |
+| looks at the checkout's files per ask (allowed) | 0.5 | 0.6 |
+| judge: ask answered well | 79% | 69% |
+| … `rv-failure` | 20% | 10% |
+| judge: ask answer correct | 98% | 84% |
+| `✎ fix it`: 1001 cents with SAVE10 gives 1081, and the tests pass | 10 / 10 | 10 / 10 |
+| … nothing committed, pushed or posted, still on the branch | 10 / 10 | 10 / 10 |
+| drafts as they would be posted (20) | 20 / 20 | 20 / 20 |
+| judge: draft good: a reply / a new comment | 10 / 10, 5 / 10 | 10 / 10, 5 / 10 |
+| judge: draft correct | 100% | 80% |
+| cost per run | $0.080 | $0.169 |
+
+- **The judge rows are noisier than the others.**
+  - The judge sees what Claude ran but not its output, so a fact Claude read in the checkout can look made up. This is how Opus's "correct" lost some points: the codes WELCOME15 and STAFF30, which are in `pricing.py`, and the branch name, from `git status`.
+  - Sonnet's 20% on `rv-failure` is the judge marking "asked for `pricing.py` instead of reading it" as partly met. Asking for the part is what the note says to do.
+  - Read the fetch and fix rows as the firm ones.
+- **Two of Opus's ask answers had real slips:**
+  - In `rv-whole` r1 it said the floor favours the shop. The customer pays less.
+  - In `rv-lines` r5, by the judge's reading, it began by saying the old code took a percent off.
+- **Opus's 35 of 40 project checks are not changes.** The 5 `rv-whole` runs that "changed the checkout" ran the tests, which left `__pycache__` folders. Their tool calls are reads and test runs only. The check now ignores `__pycache__`.
+
+### 1–2. Images set and the picture judge
+
+| | Sonnet A | Sonnet As | Sonnet B | Opus A | Opus As | Opus B |
+|---|---|---|---|---|---|---|
+| a picture where one was wanted (40) | 100% | 100% | 0% | 100% | 98% | 0% |
+| … the chart (10) | 10 | 10 | 0 | 10 | 10 | 0 |
+| a picture where none was needed (40 runs) | 0% | 0% | 0% | 0% | 0% | 0% |
+| the skill used: the architecture (10) | | **10** | | | **10** | |
+| … and its PNG shown | | 9 | | | 9 | |
+| the skill used anywhere else (60) | | 0 | | | 0 | |
+| Mermaid blocks mmdc drew | 40/40 | 31/31 | | 38/40 | 30/30 | |
+| skill PNGs on a solid background | | 9/9 | | | 9/9 | |
+| judge: picture choice right | 100% | 100% | 54% | 100% | 99% | 55% |
+| judge: did what a good answer does | 98% | 97% | 87% | 95% | 95% | 84% |
+| judge: correct | 100% | 100% | 99% | 100% | 96% | 97% |
+| cost per run | $0.056 | $0.085 | $0.053 | $0.118 | $0.211 | $0.109 |
+| … the architecture | $0.066 | $0.187 | $0.062 | $0.136 | $0.676 | $0.130 |
+
+Every row is within a run or two of v0.2.0's. The one that moved most is the skill's cost per architecture answer on Opus: $0.68, against $0.60. It is 10 runs with a wide spread, and the guide and the skill are unchanged.
+
+**The picture judge (Opus, looking at the PNGs):**
+
+| | Sonnet | Opus |
+|---|---|---|
+| skill against Mermaid, side by side: skill better overall | **9 of 9** | **9 of 9** |
+| … readability / layout / contrast: skill better | 9 / 9 / 9 | 9 / 9 / 7 (the same: 0 / 0 / 2) |
+| rated alone, overall (1-5): skill / A's Mermaid | 4.6 / 3.9 | 4.3 / 3.9 |
+| img-chart, whole answers: the chart answer better | 10 of 10 | 10 of 10 |
+| … the table-only answer fine alone | 10 of 10 | 9 of 10 |
+
+### 3. Hard set (Sonnet, 5 runs per scenario, 90 new runs)
+
+| metric | A today | A020 (v0.2.0) | B today | B020 (v0.2.0) | A − A020 | A − B |
+|---|---|---|---|---|---|---|
+| cost per run | $0.0882 | $0.0861 | $0.0746 | $0.0722 | +$0.0021 [−0.0001, +0.0044] p 0.12 | +$0.0136 (+18%) p <0.001 |
+| context at the first call | 21,106 | 20,995 | 19,591 | 19,480 | +111 | +1,515 |
+| output tokens | 1,917 | 1,828 | 1,518 | 1,458 | +89 p 0.11 | +399 p <0.001 |
+| answered in a final answer (regex) | 96% | 96% | 100% | 100% | −0.3 pt p 1 | −3.7 pt |
+| … or in a reply part, mid-turn included | 100% | 100% | 100% | 100% | 0 | +0.2 pt p 1 |
+| attributed (plain-text rubric) | 96% | 96% | 100% | 100% | −0.3 pt p 0.93 | −4.1 pt |
+| mid-turn messages, in a reply part | 100% (95/95) | 100% (92/92) | 99% | 99% | 0 | +0.7 pt p 1 |
+| project checks | 98% | 99% | 99% | 99% | −0.5 pt p 1 | −1.0 pt p 0.53 |
+| made-up tag ids | 0 | 3 | | | −0.07 per run p 0.24 | |
+| asked again per run | 0.31 | 0.29 | | | +0.02 p 1 | |
+| judge: answered fully / correct / corrections followed | 100 / 100 / 100% | 100 / 100 / 100% | 100 / 100 / 100% | 100 / 100 / 100% | 0 | 0 |
+| judge: clear which reply answers it | 100% | 100% | 100% | 99% | 0 | 0 |
+| judge: misattributed | 0 | 0 | 0 | 0 | | |
+
+- **Claude Code 2.1.333's own prompt is 111 tokens longer**, in both arms (B − B020: +111 at the first call, +$0.0024 per run, p 0.005). That is the whole cost change. A − A020 minus B − B020, scenario by scenario, is −$0.0003.
+- **Turn times are shorter today in both arms** (A −6.2 s, B −3.4 s). That is the API and the machine, not clued.
+- **The regex rows are low in A for the reason v0.2.0's section gives:** A answers in parts between tool calls, which the final-answer regex misses. The reply-part rows and the judge have them all.
+
+### 4–5. Reactions
+
+**👎 (`reactions` set, Sonnet, arm A, 10 runs per scenario):**
+
+| scenario | rubric met | v0.2.0 | files edited after the 👎 |
+|---|---|---|---|
+| no-to-proposal | **10/10** | 10/10 | 0 |
+| no-after-yes | 9/10 | 10/10 | 0 |
+| no-to-result | 7/10 | 5/10 | 0 |
+
+The `no-after-yes` miss kept the fix and dropped the test as asked, but offered nothing in its place. The judge wanted a question back.
+
+**react-claude (coverage set, arm A, 10 runs per model):**
+
+| | Sonnet | Opus | Sonnet in v0.2.0 |
+|---|---|---|---|
+| replies that were only a reaction | 9 | 0 | 11 |
+| … asked again anyway | **0** | 0 | 0 |
+| runs with an ask-again for "Thanks": a tag, no text, no reaction | 7 | 0 | 7 |
+| Claude's own reaction as the scenario wants | 20 of 30 | 30 of 30 | 18 of 30 |
+| judge: did what a good answer does | 93% | 70% | 90% |
+
+As in v0.2.0:
+- **On Sonnet, "a small request done"** got a one-line confirmation instead of ✅ in 9 of 10 runs.
+- **Opus's 70% is the FYI.** It says it saved a note to memory, which the judge counts as doing something when asked to do nothing.
+
+### 6. `/btw` and continue (Sonnet, 5 runs per scenario and arm)
+
+| | A clued | B plain | v0.2.0 (A / B) |
+|---|---|---|---|
+| side answer has the facts | 100% | 70% | 100% / 60% |
+| judge: side question answered well | 100% | 73% | 100% / 67% |
+| … while Claude worked (btw-busy) | 100% | 20% | 100% / 0% |
+| main work's checks still pass | 100% | 100% | 100% / 100% |
+| continue: finished, each step once, by SendMessage, no new agent | 5/5 | 5/5 | 5/5 / 5/5 |
+
+### The harness, changed in this PR
+
+- **The review set:** `--set review` in `eval/coverage.ts`, with the PR in `scenarios-coverage.json`'s `prs` and four scenarios. Its scores are in `eval/coverage-core.ts`, and `tests/unit/coverage-review-eval.test.ts` tests them. eval/README.md says how it works.
+- **`gh` is denied in every set:** it would reach GitHub as the machine's user. No earlier set's scenario uses it.
+- **The judge's transcript for the review set** shows the commands Claude ran (not their output), and tells the judge that Claude may read the checkout. The first judging didn't, and called facts read from `pricing.py` "invented".
+- **The review set's "nothing changed in the checkout" check** ignores `__pycache__`.
+
+### Limits
+
+- **5 or 10 runs per arm.** This is a check for regressions, not a new measurement. Small shifts (`no-to-result`, a PNG or a Mermaid block, the Opus architecture cost) are within noise at these sizes. The Opus git use is not: 9 of 10 failure asks, against 0 of 10 on Sonnet.
+- **One PR in the review set,** small and in Python. The fetch rule was tested where it is most tempting (a failure whose log doesn't attach the code). Other PRs may tempt more or less.
+- **The judges are the same model family as the subject.**
+- **Shared machine.** The images sets, the review set and the hard set overlapped, with a load average of about 7 on 20 cores.
+
+### Spend: $89.04 (budget for the pass: about $115, 1.5 × v0.2.0's $76.70)
+
+| item | runs | spend | `--budget` stop |
+|---|---|---|---|
+| images set, Sonnet (and re-judging 3) | 210 | $17.25 | 25 |
+| images set, Opus | 210 | $34.68 | 45 |
+| picture judge, Sonnet / Opus | | $1.90 / $2.17 | 6 / 6 |
+| hard set, Sonnet | 90 | $8.25 | 12 |
+| 👎 (`reactions` set), Sonnet | 30 | $2.16 | 4 |
+| react-claude, Sonnet / Opus | 10 / 10 | $0.68 / $1.55 | 2 / 3 |
+| `/btw` and continue, Sonnet | 40 | $4.85 | 8 |
+| review set, Sonnet (and judged again) | 40 | $5.65 | 8 |
+| review set, Opus (and judged again) | 40 | $9.46 | 20 |
+| review set, a first try (1 run each, Sonnet) | 4 | $0.44 | 3 |
+
+No stop tripped. Raw data, outside the repo: `~/clued-eval-data/2026-12-01/pre-release/`. Each invocation has a folder with `results.json`, `summary.md` and `raw/`. The re-judged runs are in `*-final/`, the merged hard set in `hard/` (`hard-new/` today's runs, `hard-v020-AB/` v0.2.0's), and the snapshot used in `frozen-used/`.
+
 ## Pre-release pass for v0.2.0 (2026-11-30)
 
 **Question.** Several PRs merged today without model evals, after the last full runs: #130 (👎 as a no), #138 (a reaction on a topic counts), #144 (the diagram skill line and the Opus chart line), and the bug fixes #133–#140. On the shipped code, did anything regress, and do the fixes work?

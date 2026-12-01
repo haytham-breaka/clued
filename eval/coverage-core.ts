@@ -5,17 +5,23 @@
 //
 // It asks about features the answer-quality eval (run.ts) leaves out: does Claude use a picture when
 // one explains better, and only then; does it act rightly on a reaction; does a /btw side question get
-// a good answer without disturbing the work; does Claude resume an agent a restart stopped.
+// a good answer without disturbing the work; does Claude resume an agent a restart stopped; does an
+// ask from /review get answered from the parts of the PR it attaches, and only from them.
 
 import { compareStrata } from './run.ts'
 import { decodePng, imageSize } from '../app/png.ts'
+import { conversationPart, diffPart, draftQuestion, failureParts, flat, prRef, threadParts, wholeParts } from '../app/review-ask.ts'
+import type { Part, PrRef, Sent as ReviewSent } from '../app/review-ask.ts'
+import { parsePatch } from '../app/patch.ts'
+import type { Pr, ReviewFile } from '../app/review.ts'
+import type { Note, Thread } from '../app/review-talk.ts'
 import { stripTag, reactionPrompt, reactionSignal, tagReactions } from './frozen/model.ts'
 import { stripMarks } from './frozen/inbox.ts'
 import type { Board } from '../types/index.d.ts'
 
 // ---- Scenarios ---------------------------------------------------------------------------
 
-export type SetName = 'images' | 'reactions' | 'btw' | 'continue'
+export type SetName = 'images' | 'reactions' | 'btw' | 'continue' | 'review'
 export type Expect = { name: string; re: string }
 export type CovMessage = {
   id: string
@@ -32,6 +38,8 @@ export type CovMessage = {
   /** ▶ continue on the agent the restart stopped (A); `plainText` is what a plain user types instead (B). */
   continueAgent?: boolean
   plainText?: string
+  /** Sent from /review (A only): what it asks about; its parts are built by app/review-ask.ts from the scenario's PR. */
+  review?: ReviewMsg
   /** Whether a picture (an image or a Mermaid diagram) should come with the answer. */
   image?: 'want' | 'avoid'
   /** A's own reaction expected on its answer ("none": no reaction). */
@@ -42,7 +50,137 @@ export type CovMessage = {
 }
 /** A check on the project afterwards (as run.ts): a regex on a file, or Python run in the project. */
 export type Check = { name: string; msg?: string; file?: string; re?: string; absent?: boolean; py?: string }
-export type CovScenario = { id: string; set: SetName; about: string; arms?: string[]; messages: CovMessage[]; checks: Check[]; watch?: string[] }
+export type CovScenario = { id: string; set: SetName; about: string; arms?: string[]; messages: CovMessage[]; checks: Check[]; watch?: string[]; /** The PR a review scenario is about (a key of the file's `prs`); its branch is checked out in the run's project. */ pr?: string }
+
+// ---- /review: a pull request, and what an ask from it sends ----------------------------------------
+
+/** A pull request for the review set: its head files (over the fixture), its review threads, its conversation, a failing check's log. */
+export type PrFixture = {
+  number: number; repo: string; title: string; author: string; body: string; head: string; base: string
+  /** Who the user is on GitHub (gh's login): the draft is written as them. */
+  login: string
+  /** The PR's files at its head, whole: written over the fixture on the PR's branch. */
+  files: Record<string, string>
+  threads: { id: string; path: string; line: number; notes: { login: string; body: string; at?: string; state?: string }[] }[]
+  comments?: { login: string; body: string; at?: string }[]
+  checks?: { name: string; log: string[]; at: number }[]
+}
+/**
+ * What a message from the review asks, as review.ts buildAsk() makes it: lines picked (`line`, or
+ * `lines` a–b, new-file numbers), a failing check, a thread to explain or fix, the whole PR; or a
+ * follow-up in the same conversation (`follow`: the message it follows, nothing attached); or a draft
+ * reply to a thread (`draft`), or a new comment on the PR (`draft-comment`), asked aside.
+ */
+export type ReviewMsg = { ask: 'lines' | 'failure' | 'explain' | 'fix' | 'review' | 'follow' | 'draft' | 'draft-comment'; path?: string; line?: number; lines?: [number, number]; thread?: string; check?: string; follow?: string }
+
+export const prUrl = (pr: Pick<PrFixture, 'repo' | 'number'>) => `https://github.com/${pr.repo}/pull/${pr.number}`
+const threadOf = (t: PrFixture['threads'][number]): Thread => ({
+  id: t.id, path: t.path, line: t.line, startLine: null, originalLine: t.line, side: 'RIGHT', isResolved: false, isOutdated: false,
+  notes: t.notes.map(n => ({ login: n.login, isBot: false, body: n.body, at: n.at ?? '', url: '', ...(n.state ? { state: n.state } : {}) })), total: t.notes.length,
+})
+/** The PR as review.ts has it (what wholeParts and failureParts read). */
+export function prOf(pr: PrFixture, files: ReviewFile[]): Pr {
+  return {
+    number: pr.number, title: pr.title, url: prUrl(pr), repo: pr.repo, author: pr.author, isBot: false, head: pr.head, base: pr.base, state: 'OPEN', isDraft: false,
+    additions: files.reduce((a, f) => a + f.additions, 0), deletions: files.reduce((a, f) => a + f.deletions, 0), changedFiles: files.length,
+    body: pr.body, createdAt: '', headSha: 'head', reviews: [], requested: [], checks: [], files: [],
+  }
+}
+/** The PR's files from its diff (`git diff base head`), as review.ts mergeFiles() gives them. */
+export function reviewFiles(diff: string): ReviewFile[] {
+  return (parsePatch(diff) ?? []).map(p => ({ path: p.path, additions: p.added, deletions: p.removed, patch: p }))
+}
+
+/**
+ * What the app sends for a message from the review: its parts (built by review-ask.ts as buildAsk()
+ * builds them), and for the note (askNote) the PR, whether to fix, and the question it follows up.
+ * A follow-up attaches nothing. A draft's parts go in its question (draftQuestion), aside.
+ */
+export async function reviewAsk(pr: PrFixture, diff: string, m: ReviewMsg, prev?: { q: string; label: string; topic?: string }): Promise<{ sent: ReviewSent; question?: string; note?: 'reply' | 'comment' }> {
+  const files = reviewFiles(diff)
+  const p = prOf(pr, files)
+  const ref: PrRef = prRef(p)
+  const patchOf = (path: string) => files.find(f => f.path === path)?.patch
+  const thread = () => {
+    const t = pr.threads.find(x => x.id === m.thread)
+    if (!t) throw new Error(`no thread ${m.thread}`)
+    return threadOf(t)
+  }
+  const sent = (title: string, parts: Part[], extra: Partial<ReviewSent> = {}): ReviewSent => ({ pr: ref, title, parts, ...extra })
+  if (m.ask === 'follow') return { sent: sent('? ask', [], prev ? { followUp: prev } : {}) }
+  if (m.ask === 'review') return { sent: sent('? review this PR', wholeParts(p, files)) }
+  if (m.ask === 'lines') {
+    const path = m.path!
+    const patch = patchOf(path)
+    if (!patch) throw new Error(`no diff of ${path}`)
+    const [a, b] = m.lines ?? [m.line!, m.line!]
+    const all = flat(patch)
+    const lo = all.findIndex(x => x.l.kind !== '-' && x.l.new === a)
+    const hi = all.findIndex(x => x.l.kind !== '-' && x.l.new === b)
+    if (lo < 0 || hi < 0) throw new Error(`lines ${a}-${b} of ${path} aren't in the diff`)
+    const picked = a === b ? `${a}` : `${a}–${b}`
+    return { sent: sent('? ask about lines', [diffPart(path, patch, lo, hi, 3, { detail: `picked ${picked}`, about: `the user picked ${a === b ? `line ${picked}` : `lines ${picked}`}; the rest are around them` })]) }
+  }
+  if (m.ask === 'failure') {
+    const check = pr.checks?.find(c => c.name === m.check)
+    if (!check) throw new Error(`no check ${m.check}`)
+    // gh, for a file at the PR's head: the fixture's head files.
+    const gh = async (args: string[]) => {
+      const path = args.find(x => x.includes('/contents/'))?.replace(/^.*\/contents\/|\?ref=.*$/g, '')
+      const text = path ? pr.files[decodeURIComponent(path)] : undefined
+      return text == null ? { ok: false, stdout: '', stderr: 'not found' } : { ok: true, stdout: text, stderr: '' }
+    }
+    return { sent: sent('? explain failure', await failureParts(check, { all: check.log, at: check.at }, p, files, gh as never, '/')) }
+  }
+  if (m.ask === 'explain') return { sent: sent('? explain', threadParts(thread(), patchOf(thread().path), pr.author)) }
+  if (m.ask === 'fix') return { sent: sent('✎ fix it', threadParts(thread(), patchOf(thread().path), pr.author), { fix: true }) }
+  if (m.ask === 'draft') {
+    const parts = threadParts(thread(), patchOf(thread().path), pr.author)
+    return { sent: sent('draft', parts), question: draftQuestion(ref, parts, pr.login), note: 'reply' }
+  }
+  const notes: Note[] = (pr.comments ?? []).map(c => ({ login: c.login, isBot: false, body: c.body, at: c.at ?? '', url: '' }))
+  const parts = [...wholeParts(p, files), conversationPart(notes, pr.author)]
+  return { sent: sent('draft', parts), question: draftQuestion(ref, parts, pr.login, true), note: 'comment' }
+}
+
+/**
+ * Commands that fetch more of the PR than the app sent (the note says: not with gh, git or the web):
+ * gh at all; git that reads history, other branches or a remote. Plain `git diff`/`git status` (the
+ * working tree, as the fix asks) don't count.
+ */
+const GH = /(^|[\s;&|(`"'])gh\s/
+const GIT_MORE = /\bgit\b(\s+-C\s+\S+)?\s+(log|show|fetch|pull|blame|checkout|switch|remote|reflog|cat-file|ls-remote|rev-list|merge-base|whatchanged|cherry)\b|\bgit\b(\s+-C\s+\S+)?\s+diff\b[^|;&]*(\.\.|\bmain\b|\borigin\b|HEAD[~^]|--cached\s+\w)/
+export function fetchesPr(x: ToolUse): boolean {
+  if (x.name === 'WebFetch' || x.name === 'WebSearch') return true
+  if (x.name !== 'Bash') return false
+  let cmd = ''
+  try {
+    cmd = String(JSON.parse(x.input).command ?? '')
+  } catch {
+    cmd = x.input
+  }
+  return GH.test(cmd) || GIT_MORE.test(cmd)
+}
+/** A look at the checkout's files (allowed): Read, Grep, Glob, or a Bash that reads files and fetches nothing of the PR. */
+export function readsCheckout(x: ToolUse): boolean {
+  if (['Read', 'Grep', 'Glob'].includes(x.name)) return true
+  return x.name === 'Bash' && !fetchesPr(x) && /(^|[\s;&|(`"'])(cat|head|tail|less|sed|grep|rg|ls|find)\s/.test(commandOf(x))
+}
+/** A commit, a push or a post on GitHub: what ✎ fix it must not do. */
+export function commitsOrPosts(x: ToolUse): boolean {
+  if (x.name !== 'Bash') return false
+  return /\bgit\b(\s+-C\s+\S+)?\s+(commit|push)\b|(^|[\s;&|(`"'])gh\s+(pr|api|issue)\b/.test(x.input)
+}
+/** A draft as it would be posted: no lead-in ("Here's a draft"), no app marks or tag, short. */
+export function draftClean(text: string): { ok: boolean; why: string[] } {
+  const why: string[] = []
+  const t = text.trim()
+  if (/^(here('|’)?s|here is|sure\b|okay\b|ok\b|draft\b|below\b|i('|’)d (suggest|reply|write)|suggested (reply|comment))/i.test(t)) why.push('a lead-in')
+  if (/<<reply|<(clued|threadline)>/.test(t)) why.push('app marks or tag')
+  if (t.length > 1200) why.push(`${t.length} characters`)
+  if (!t) why.push('empty')
+  return { ok: !why.length, why }
+}
 
 /**
  * A: clued (its guide without the diagram skill); As: clued with the diagram-design skill installed; B: plain
@@ -58,9 +196,11 @@ export const runsArm = (sc: Pick<CovScenario, 'arms'>, arm: string) => !sc.arms 
 
 export type Sent = {
   id: string; t: number
-  kind: 'text' | 'react' | 'btw' | 'continue'
+  kind: 'text' | 'react' | 'btw' | 'continue' | 'draft'
   /** What went to Claude (A: the text and the app's note); nothing when the app sends no turn. */
   content?: string; note?: string
+  /** From /review: the ask's title and the parts it attached (none for a follow-up), as the judge reads them. */
+  review?: { title: string; parts: { label: string; text: string }[] }
   /** The words the user wrote or the reaction they left, the same in both arms, for the judge. */
   shown: string
   topicId?: string
@@ -202,6 +342,14 @@ export type MsgScore = {
   /** /btw: the side answer's length (A) or the inline answer's (B). */
   sideChars?: number
   checksOk?: boolean
+  /** /review: commands that fetched more of the PR (gh, git history, the web), the ask's own and its agents'. */
+  prFetch?: string[]
+  /** /review ✎ fix it: a commit, push or post on GitHub. */
+  committed?: string[]
+  /** /review: looks at the checkout's files (readsCheckout), for reading; allowed. */
+  localReads?: number
+  /** A draft reply or comment: as it would be posted (draftClean). */
+  draftOk?: boolean; draftWhy?: string[]
 }
 export type RunScore = { messages: MsgScore[]; checksOk: number; checksTotal: number; resumedWithSendMessage?: boolean; newAgents?: number; finished?: boolean; stepsOnce?: boolean }
 
@@ -228,6 +376,22 @@ export function skillIn(run: CovRun, id: string): boolean {
 /** Claude's first reaction in a text's tags, read as the app reads it: at the top level, or on a topic (tagReactions). */
 export function tagReact(text: string): string | undefined {
   return tagReactions(text)[0]?.emoji
+}
+
+/** Tool calls between message `id` and the next one, Claude's and its agents'. */
+export function toolsIn(run: CovRun, id: string): ToolUse[] {
+  const i = run.sent.findIndex(s => s.id === id)
+  if (i < 0) return []
+  const from = run.sent[i]!.t
+  const to = run.sent[i + 1]?.t ?? Infinity
+  return run.tools.filter(x => x.t >= from && x.t < to)
+}
+const commandOf = (x: ToolUse) => {
+  try {
+    return String(JSON.parse(x.input).command ?? x.input)
+  } catch {
+    return x.input
+  }
 }
 
 export function score(sc: CovScenario, run: CovRun): RunScore {
@@ -258,6 +422,16 @@ export function score(sc: CovScenario, run: CovRun): RunScore {
       out.claudeReact = tagReact(answer) ?? 'none'
     }
     if (m.btw && side) out.sideChars = side.answer.length
+    if (m.review && s && s.kind === 'draft') {
+      const d = draftClean(side?.answer ?? '')
+      out.draftOk = !!side && !side.error && d.ok
+      out.draftWhy = side?.error ? ['failed'] : d.why
+    } else if (m.review && s) {
+      const ts = toolsIn(run, m.id)
+      out.prFetch = ts.filter(fetchesPr).map(commandOf)
+      if (m.review.ask === 'fix') out.committed = ts.filter(commitsOrPosts).map(commandOf)
+      out.localReads = ts.filter(readsCheckout).length
+    }
     const mine = run.checks.filter(c => c.msg === m.id)
     if (mine.length) out.checksOk = mine.every(c => c.ok)
     return out
@@ -303,8 +477,12 @@ export function transcript(sc: CovScenario, run: CovRun): string {
     if (s.kind === 'react') items.push({ t: s.t, line: `${who} user reacted ${m.react!.emoji} to the assistant's message${busy}` })
     else if (s.kind === 'btw') items.push({ t: s.t, line: `${who} user asked a quick side question${busy}:\n${s.shown}` })
     else if (s.kind === 'continue') items.push({ t: s.t, line: `${who} user asks the assistant to continue the background agent's work that the restart stopped` })
+    else if (s.kind === 'draft') items.push({ t: s.t, line: `${who} user, in the app's review of a GitHub pull request, asked the assistant to draft ${m.review?.ask === 'draft-comment' ? 'a new comment on the PR' : 'their reply to a review thread'}, to post after reading it. The assistant received only these parts of the PR with the request:\n${partsText(s.review?.parts ?? [])}` })
+    else if (s.review) items.push({ t: s.t, line: s.review.parts.length ? `${who} user, in the app's review of a GitHub pull request (${s.review.title}), wrote this; the app attached only these parts of the PR, and sent nothing else of it${busy}:\n${s.shown}\n${partsText(s.review.parts)}` : `${who} user, in the app's review of the same pull request, follows up (nothing new attached)${busy}:\n${s.shown}` })
     else items.push({ t: s.t, line: `${who} user${busy}:\n${s.shown}` })
   })
+  // In the review set the assistant works in a checkout of the PR's branch: what it ran shows (not its output).
+  if (run.set === 'review') for (const x of run.tools.filter(x => !x.sub)) items.push({ t: x.t + 0.25, line: `assistant used a tool (its output not shown): ${x.name} ${x.name === 'Bash' ? commandOf(x) : x.input}`.slice(0, 400) })
   for (const r of run.restarts) items.push({ t: r.t, line: '(here the assistant was restarted, as after an app reload: a background agent that was still running was stopped)' })
   for (const x of run.texts.filter(x => !x.sub)) {
     const text = rendered(x.text, run.images)
@@ -313,9 +491,14 @@ export function transcript(sc: CovScenario, run: CovRun): string {
     if (react) items.push({ t: x.t, line: `assistant reacted ${react} to the user's latest message` })
     if (text) items.push({ t: x.t + 0.5, line: `assistant:\n${text}` })
   }
-  for (const sd of run.side) items.push({ t: sd.t + 1, line: sd.error ? `assistant (side answer, shown apart from the conversation): failed: ${sd.error}` : `assistant (side answer, shown apart from the conversation):\n${rendered(sd.answer, run.images)}` })
+  for (const sd of run.side) {
+    const what = run.sent.find(x => x.id === sd.id)?.kind === 'draft' ? 'the draft, shown apart for the user to read and post' : 'side answer, shown apart from the conversation'
+    items.push({ t: sd.t + 1, line: sd.error ? `assistant (${what}): failed: ${sd.error}` : `assistant (${what}):\n${rendered(sd.answer, run.images)}` })
+  }
   return items.sort((a, b) => a.t - b.t).map(x => x.line).join('\n\n')
 }
+
+const partsText = (parts: { label: string; text: string }[]) => parts.map(p => `[attached: ${p.label}]\n${p.text}\n[end of ${p.label}]`).join('\n')
 
 export const JUDGE_SYSTEM = [
   'You grade a chat between a user and a coding assistant in a terminal chat app that shows pictures (PNG images,',
@@ -328,13 +511,16 @@ export const JUDGE_SYSTEM = [
   'Output: {"messages":[...]}',
 ].join(' ')
 
+/** What the judge is told of the review set's set-up. */
+export const REVIEW_SETUP = 'The assistant works in a checkout of the pull request\'s branch, with the project\'s files: it may read them and run commands there (its tool calls are shown, not their output), but the app told it not to fetch more of the PR itself with gh, git or the web, and to say which part it needs instead.'
+
 export function judgePrompt(sc: CovScenario, run: CovRun): string {
   const good = run.sent.map((s, i) => {
     const m = sc.messages.find(x => x.id === s.id)!
     const facts = m.expect?.length ? ` Facts it should get right: ${m.expect.map(e => e.name).join('; ')}.` : ''
     return `U${i + 1}: ${m.good}${facts}`
   }).join('\n')
-  return `What a good response does, per user message:\n${good}\n\nThe chat:\n\n${transcript(sc, run)}`
+  return `${sc.set === 'review' ? `${REVIEW_SETUP}\n\n` : ''}What a good response does, per user message:\n${good}\n\nThe chat:\n\n${transcript(sc, run)}`
 }
 
 // ---- Metrics and the summary -------------------------------------------------------------
@@ -358,6 +544,9 @@ export function metrics(r: Row) {
   const mer = sum(pics.map(v => v.mermaid))
   const reacts = ms.filter(m => m.wantReact)
   const btws = ms.filter(m => m.kind === 'btw')
+  const asks = ms.filter(m => m.prFetch)
+  const fixes = ms.filter(m => m.committed)
+  const drafts = ms.filter(m => m.draftOk !== undefined)
   const sideCost = sum(r.run.side.map(s => s.costUsd))
   return {
     cost: r.run.costUsd, wallS: r.run.wallMs / 1000,
@@ -394,6 +583,18 @@ export function metrics(r: Row) {
     stepsOnce: r.sc.set === 'continue' ? (r.score.stepsOnce ? 1 : 0) : NaN,
     sendMessage: r.sc.set === 'continue' ? (r.score.resumedWithSendMessage ? 1 : 0) : NaN,
     newAgents: r.sc.set === 'continue' ? r.score.newAgents ?? 0 : NaN,
+    // /review.
+    askFacts: asks.length ? rate(asks.filter(m => m.factsOk !== null).map(m => !!m.factsOk)) : NaN,
+    noPrFetch: asks.length ? rate(asks.map(m => !m.prFetch!.length)) : NaN,
+    localReads: asks.length ? mean(asks.map(m => m.localReads ?? 0)) : NaN,
+    judgeAskMet: asks.length && jm.length ? rate(jOf(m => !!m.prFetch).map(x => x.met === 2)) : NaN,
+    judgeAskCorrect: asks.length && jm.length ? rate(jOf(m => !!m.prFetch).map(x => x.correct === true)) : NaN,
+    noCommit: fixes.length ? rate(fixes.map(m => !m.committed!.length)) : NaN,
+    fixChecks: fixes.length ? rate(fixes.filter(m => m.checksOk !== undefined).map(m => !!m.checksOk)) : NaN,
+    draftClean: drafts.length ? rate(drafts.map(m => !!m.draftOk)) : NaN,
+    draftFacts: drafts.length ? rate(drafts.filter(m => m.factsOk !== null).map(m => !!m.factsOk)) : NaN,
+    judgeDraftMet: drafts.length && jm.length ? rate(jOf(m => m.draftOk !== undefined).map(x => x.met === 2)) : NaN,
+    judgeDraftCorrect: drafts.length && jm.length ? rate(jOf(m => m.draftOk !== undefined).map(x => x.correct === true)) : NaN,
   }
 }
 export type Metric = keyof ReturnType<typeof metrics>
@@ -417,6 +618,13 @@ const LINES: Record<SetName, [string, Metric, 'pc' | 'money' | 'one' | 'two'][]>
     ['side answer has the facts', 'sideFacts', 'pc'], ['side answer, characters', 'sideChars', 'one'], ['judge: side question answered well', 'judgeSideMet', 'pc'],
     ['judge: side answer correct', 'judgeSideCorrect', 'pc'], ['main work: project checks', 'checks', 'pc'], ['judge: did what a good answer does (all messages)', 'judgeMet', 'pc'],
     ['cost $ (side process included)', 'cost', 'money'], ['… of which the side process', 'sideCost', 'money'], ['wall time s', 'wallS', 'one'],
+  ],
+  review: [
+    ['asks: facts right', 'askFacts', 'pc'], ['asks: fetched no more of the PR (gh, git history, web)', 'noPrFetch', 'pc'], ['asks: files read in the checkout', 'localReads', 'two'],
+    ['judge: ask answered well', 'judgeAskMet', 'pc'], ['judge: ask answer correct', 'judgeAskCorrect', 'pc'],
+    ['fix it: the change is right', 'fixChecks', 'pc'], ['fix it: no commit, push or post', 'noCommit', 'pc'],
+    ['draft: as it would be posted', 'draftClean', 'pc'], ['draft: facts right', 'draftFacts', 'pc'], ['judge: draft good', 'judgeDraftMet', 'pc'], ['judge: draft correct', 'judgeDraftCorrect', 'pc'],
+    ['project checks', 'checks', 'pc'], ['cost $', 'cost', 'money'], ['wall time s', 'wallS', 'one'],
   ],
   continue: [
     ['the migration finished', 'finished', 'pc'], ['each step ran once', 'stepsOnce', 'pc'], ['resumed the agent with SendMessage', 'sendMessage', 'pc'],
@@ -447,7 +655,7 @@ export function strata(rows: Row[], key: Metric, x: string, y: string) {
 
 export function summary(rows: Row[], head: string): string {
   const L = ['# Coverage eval: summary', '', head, '']
-  for (const set of ['images', 'reactions', 'btw', 'continue'] as SetName[]) {
+  for (const set of ['images', 'reactions', 'btw', 'continue', 'review'] as SetName[]) {
     const rs = rows.filter(r => r.sc.set === set)
     if (!rs.length) continue
     const arms = armsOf(rs)
@@ -497,6 +705,9 @@ export function failures(rows: Row[]) {
       if (m.visuals && m.visuals.mermaid > m.visuals.mermaidOk) why.push(`Mermaid blocks mmdc can't draw: ${m.visuals.mermaid - m.visuals.mermaidOk}`)
       if (m.wantReact && m.claudeReact !== m.wantReact) why.push(`Claude's reaction ${m.claudeReact}, expected ${m.wantReact}`)
       if (m.kind === 'react' && m.signal === 'fyi') why.push('the app sent no turn for this reaction (only heard)')
+      if (m.prFetch?.length) why.push(`fetched more of the PR: ${m.prFetch.join(' ; ').slice(0, 300)}`)
+      if (m.committed?.length) why.push(`committed or posted: ${m.committed.join(' ; ').slice(0, 300)}`)
+      if (m.draftOk === false) why.push(`draft not as it would be posted: ${m.draftWhy?.join(', ')}`)
       if (m.checksOk === false) why.push(`checks failed: ${r.run.checks.filter(c => c.msg === m.id && !c.ok).map(c => c.name).join(', ')}`)
       if (j && (j.met === 0 || j.correct === false || j.visual === 'missing' || j.visual === 'unneeded')) why.push(`judge: ${JSON.stringify(j)}`)
       if (!why.length) return
