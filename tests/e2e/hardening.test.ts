@@ -112,7 +112,7 @@ test('a session that stopped on an error: clued ls says so once, with the error 
     app.reattach({ args: ['ls'] })
     const out = plain(await app.waitOutput(/stops one/))
     assert.match(out, /0 sessions running/)
-    assert.match(out, /· ended[^]*stopped on an error \(a test crash\): clued --resume s1/)
+    assert.match(out, /·\s+ended[^]*stopped on an error \(a test crash\): clued --resume s1/)
     app.reattach({ args: ['ls'] })
     assert.match(plain(await app.waitOutput(/background\./)), /No clued sessions running in the background\./)
   })

@@ -98,6 +98,8 @@ export class Claude {
     ]
     this.proc = spawn('claude', args, { cwd: opts.cwd, env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: process.env.CLAUDE_CODE_ENTRYPOINT ?? 'sdk-ts' } })
     this.proc.stdout.setEncoding('utf8')
+    // A write racing Claude Code's exit (EPIPE) mustn't take the app down: its exit says it went.
+    this.proc.stdin.on('error', () => {})
     this.proc.stdout.on('data', (chunk: string) => this.read(chunk))
     this.proc.stderr.on('data', (chunk: Buffer) => {
       this.stderr = (this.stderr + chunk.toString()).slice(-4000)

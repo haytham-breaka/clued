@@ -19,6 +19,7 @@ import { execFile, spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Account } from './accounts.ts'
 import type { Card, Cards } from './local.ts'
 import { C, cells, clip, pad, wrap } from './text.ts'
 import type { Line, Span } from './text.ts'
@@ -103,11 +104,12 @@ export function whyFailed(r: Ran): string {
 
 // ---- Running the CLI -----------------------------------------------------------------------
 
-export type RunAuth = (args: string[], done: (r: Ran) => void) => void
+/** `env`: on top of clued's own (an account's CLAUDE_CONFIG_DIR). */
+export type RunAuth = (args: string[], done: (r: Ran) => void, env?: Record<string, string>) => void
 
 /** `claude auth <args>`: status and logout, which end by themselves. */
-export const runAuth: RunAuth = (args, done) => {
-  execFile('claude', ['auth', ...args], { timeout: 60_000, maxBuffer: 1024 * 1024 }, (err: any, stdout, stderr) => {
+export const runAuth: RunAuth = (args, done, env) => {
+  execFile('claude', ['auth', ...args], { timeout: 60_000, maxBuffer: 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) }, (err: any, stdout, stderr) => {
     const code = err ? (typeof err.code === 'number' ? err.code : null) : 0
     done({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), ...(err && typeof err.code !== 'number' ? { error: err.code === 'ENOENT' ? 'the claude command is not on PATH' : err.killed ? 'it took too long and was stopped' : String(err.message ?? err) } : {}) })
   })
@@ -163,6 +165,18 @@ export type AuthCtx = {
   isRunning: () => boolean
   /** Claude Code again on this session: it reads the sign-in afresh, and the conversation goes on. */
   restart: () => void
+  /** Several accounts (app/accounts.ts): the one this session runs as, and whether there are others. */
+  accounts?: () => { current: string; isDefault: boolean; many: boolean }
+  /** Adds an account (its folder, links, MCP servers): the account, or why it can't. */
+  addAccount?: (name: string) => Account | string
+  /** An account whose first sign-in failed or was cancelled: its folder goes. */
+  dropAccount?: (a: Account) => void
+  /** What `claude auth status` said of an account, noted for the lists. */
+  noted?: (a: Account | undefined, st: AuthStatus) => void
+  /** A new session here, as account `name`. */
+  useAccount?: (name: string) => void
+  /** A variable that signs Claude Code in whatever the account (ANTHROPIC_API_KEY…). */
+  override?: () => string | undefined
 }
 
 export type AuthIo = {
@@ -182,6 +196,8 @@ const DEFAULT_IO: AuthIo = { spawn: spawnLogin, run: runAuth, pollMs: 150, openA
 type Running = {
   step: 'running'
   method: Method
+  /** Signing in a new account (its own config folder), not this session's. */
+  for?: Account
   child: LoginChild
   /** What it printed, and where its temp folder (the browser script, the link it wrote) is. */
   out: string
@@ -200,7 +216,10 @@ type Running = {
   isChecking: boolean
   timers: NodeJS.Timeout[]
 }
-type Flow = { step: 'choose'; at: number } | { step: 'logout' } | Running
+type Flow = { step: 'choose'; at: number; for?: Account } | { step: 'name'; text: string; problem?: string } | { step: 'logout' } | Running
+
+/** The choice after the ways to sign in: another account, beside this one. */
+const ADD = { name: 'Add another account', about: 'its own sign-in, beside this one' }
 
 /** After a sign-in or out: Claude Code restarts with it (once Claude's turn is over), or nothing runs. */
 type Restart = 'waiting' | 'done' | 'none'
@@ -225,22 +244,38 @@ export class Auth {
       if (word) return this.ctx.toast(USAGE), true
       this.flow = { step: 'logout' }
     } else if (!word) this.flow = { step: 'choose', at: 0 }
+    else if (word === 'add' && this.ctx.addAccount) this.flow = { step: 'name', text: '' }
     else if (METHOD_WORDS[word]) this.login(METHOD_WORDS[word]!)
     else this.ctx.toast(USAGE)
     this.ctx.draw()
     return true
   }
 
+  /** The ways to sign in, and another account when accounts can be added (not while signing one in). */
+  private choices(f: { for?: Account }) {
+    return [...METHODS, ...(!f.for && this.ctx.addAccount ? [ADD] : [])]
+  }
+
+  /** Enter on the name: the account is added, then signed in (its folder goes if that doesn't happen). */
+  private addNamed() {
+    const f = this.flow
+    if (f?.step !== 'name') return
+    if (!f.text.trim()) return void (f.problem = 'Type a name first: work, a client…')
+    const a = this.ctx.addAccount!(f.text)
+    if (typeof a === 'string') return void (f.problem = a)
+    this.flow = { step: 'choose', at: 0, for: a }
+  }
+
   /** Starts `claude auth login --<method>`, its browser link written down by a script of clued's own. */
-  login(method: Method) {
+  login(method: Method, forAcct?: Account) {
     const dir = mkdtempSync(join(this.io.tmp, 'clued-login-'))
     const script = join(dir, 'open-url')
     writeFileSync(script, '#!/bin/sh\nprintf \'%s\\n\' "$1" > "$CLUED_LOGIN_URL"\n')
     chmodSync(script, 0o755)
-    const r: Running = { step: 'running', method, child: { write: () => {}, kill: () => {} }, out: '', err: '', dir, code: '', isChecking: false, timers: [] }
+    const r: Running = { step: 'running', method, ...(forAcct ? { for: forAcct } : {}), child: { write: () => {}, kill: () => {} }, out: '', err: '', dir, code: '', isChecking: false, timers: [] }
     this.flow = r
     const live = () => this.flow === r
-    r.child = this.io.spawn([`--${method}`], { BROWSER: script, CLUED_LOGIN_URL: join(dir, 'url') }, {
+    r.child = this.io.spawn([`--${method}`], { BROWSER: script, CLUED_LOGIN_URL: join(dir, 'url'), ...(forAcct?.dir ? { CLAUDE_CONFIG_DIR: forAcct.dir } : {}) }, {
       out: s => {
         if (!live()) return
         r.out += s
@@ -261,8 +296,9 @@ export class Auth {
       exit: (code, error) => {
         if (!live()) return
         this.end(r)
-        if (code === 0) this.signedIn(method)
-        else this.failed(whyFailed({ code, stdout: r.out, stderr: r.err, ...(error ? { error } : {}) }))
+        if (code === 0) return r.for ? this.added(r.for, method) : this.signedIn(method)
+        if (r.for) this.ctx.dropAccount?.(r.for)
+        this.failed(whyFailed({ code, stdout: r.out, stderr: r.err, ...(error ? { error } : {}) }), r.for)
       },
     })
     // The link the CLI opens the browser on, once its script has written it; or its own, if it never does.
@@ -286,7 +322,8 @@ export class Auth {
       if (!live()) return
       r.child.kill()
       this.end(r)
-      this.failed('it waited too long for the browser and was stopped')
+      if (r.for) this.ctx.dropAccount?.(r.for)
+      this.failed('it waited too long for the browser and was stopped', r.for)
     }, this.io.timeoutMs))
     for (const t of r.timers) t.unref()
     this.ctx.draw()
@@ -306,20 +343,25 @@ export class Auth {
   cancel() {
     const f = this.flow
     this.flow = undefined
+    const gone = f && 'for' in f && f.for
+    if (gone) this.ctx.dropAccount?.(gone)
     if (f?.step === 'running') {
       f.child.kill()
       this.end(f)
-      this.ctx.toast('Sign-in cancelled: nothing changed.')
-    } else if (f?.step === 'logout') this.ctx.toast('Still signed in: nothing changed.')
+      this.ctx.toast(gone ? `Cancelled: no account “${gone.name}” was added.` : 'Sign-in cancelled: nothing changed.')
+    } else if (gone) this.ctx.toast(`Cancelled: no account “${gone.name}” was added.`)
+    else if (f?.step === 'logout') this.ctx.toast('Still signed in: nothing changed.')
     this.ctx.draw()
   }
 
   /** As clued quits: a sign-in still waiting is stopped. */
   stop() {
-    if (this.flow?.step === 'running') {
-      this.flow.child.kill()
-      this.end(this.flow)
+    const f = this.flow
+    if (f?.step === 'running') {
+      f.child.kill()
+      this.end(f)
     }
+    if (f && 'for' in f && f.for) this.ctx.dropAccount?.(f.for)
     this.flow = undefined
   }
 
@@ -336,12 +378,30 @@ export class Auth {
     return card
   }
 
+  /** A new account signed in: noted, and a session as it is one click (or /account) away. */
+  private added(a: Account, method: Method) {
+    let status: AuthStatus | undefined
+    const start = () => this.ctx.useAccount?.(a.name)
+    let card = this.card('login', `added the account ${a.name} · ${METHODS.find(m => m.id === method)!.name}`, w => {
+      const who = status ? signedInLine(status).replace(/^Signed in as /, '') : ''
+      const out = wrap([{ text: `✔ Added the account “${a.name}”${who ? `: ${who}` : ''}.`, style: { fg: C.green } }], w)
+      out.push(...wrap([{ text: `This session stays on ${this.ctx.accounts?.().current ?? 'its account'}. `, style: { fg: C.gray } }, { text: `/account ${a.name}`, style: { fg: C.cyan }, action: start }, { text: ' starts one as it here, and ', style: { fg: C.gray } }, { text: `clued --account ${a.name}`, style: { fg: C.cyan } }, { text: ' in a shell.', style: { fg: C.gray } }], w))
+      return out
+    }, [{ label: `→ Start a session as ${a.name} here`, run: start }])
+    this.io.run(['status', '--json'], r => {
+      status = parseStatus(r.stdout)
+      if (status) this.ctx.noted?.(a, status)
+      card = this.redo(card)
+    }, a.dir ? { CLAUDE_CONFIG_DIR: a.dir } : undefined)
+  }
+
   private signedIn(method: Method) {
     let status: AuthStatus | undefined
     let restart: Restart | undefined
     let card = this.card('login', `signed in with ${METHODS.find(m => m.id === method)!.name}`, w => doneLines(status ? signedInLine(status) : 'Signed in.', restart, w, 'in'))
     this.io.run(['status', '--json'], r => {
       status = parseStatus(r.stdout)
+      if (status) this.ctx.noted?.(undefined, status)
       card = this.redo(card)
     })
     this.restartWhenIdle('in', to => {
@@ -350,9 +410,10 @@ export class Auth {
     })
   }
 
-  private failed(why: string) {
+  private failed(why: string, forAcct?: Account) {
     const said = /^Couldn't log in/.test(why) ? why : `Couldn't log in: ${why}`
-    this.card('login', 'the sign-in failed', w => wrap([{ text: `✘ ${said}`, style: { fg: C.red } }], w).concat(wrap([{ text: 'Nothing changed. /login tries again.', style: { fg: C.gray } }], w)), [{ label: '→ /login', run: () => this.command('login', '') }])
+    const after = forAcct ? `No account “${forAcct.name}” was added. /login add tries again.` : 'Nothing changed. /login tries again.'
+    this.card('login', 'the sign-in failed', w => wrap([{ text: `✘ ${said}`, style: { fg: C.red } }], w).concat(wrap([{ text: after, style: { fg: C.gray } }], w)), [{ label: forAcct ? '→ /login add' : '→ /login', run: () => this.command('login', forAcct ? 'add' : '') }])
     this.ctx.toast(`Sign-in failed: ${clip(why, 80)}`)
   }
 
@@ -383,7 +444,8 @@ export class Auth {
     let card = this.card('logout', 'claude auth logout', w => {
       if (!ran) return [[{ text: 'Logging out…', style: { fg: C.faint, italic: true } }]]
       if (ran.code !== 0) return wrap([{ text: `✘ Couldn't log out: ${whyFailed(ran).replace(/^Couldn't log out: /, '')}`, style: { fg: C.red } }], w)
-      return doneLines('Logged out of Claude Code on this machine. clued can\'t talk to Claude until you sign in again: /login.', restart, w, 'out')
+      const acc = this.ctx.accounts?.()
+      return doneLines(acc?.many ? `Logged out of the account “${acc.current}”. Its sessions can't talk to Claude until you sign in again: /login.` : 'Logged out of Claude Code on this machine. clued can\'t talk to Claude until you sign in again: /login.', restart, w, 'out')
     }, [{ label: '→ /login', run: () => this.command('login', '') }])
     this.io.run(['logout'], r => {
       ran = r
@@ -414,10 +476,16 @@ export class Auth {
     if (k === '\x1b[5~' || k === '\x1b[6~') return false
     if (k === '\x1b' || k === '\x03') return this.cancel(), true
     if (f.step === 'choose') {
-      if (k === '\x1b[A') f.at = (f.at + METHODS.length - 1) % METHODS.length
-      else if (k === '\x1b[B' || k === '\t') f.at = (f.at + 1) % METHODS.length
-      else if (/^[1-9]$/.test(k) && Number(k) <= METHODS.length) f.at = Number(k) - 1
-      if (k === '\r' || /^[1-9]$/.test(k)) return this.login(METHODS[f.at]!.id), true
+      const n = this.choices(f).length
+      if (k === '\x1b[A') f.at = (f.at + n - 1) % n
+      else if (k === '\x1b[B' || k === '\t') f.at = (f.at + 1) % n
+      else if (/^[1-9]$/.test(k) && Number(k) <= n) f.at = Number(k) - 1
+      if (k === '\r' || (/^[1-9]$/.test(k) && Number(k) <= n)) return this.pick(f.at), true
+    } else if (f.step === 'name') {
+      if (k === '\r') this.addNamed()
+      else if (k === '\x7f' || k === '\b') f.text = f.text.slice(0, -1)
+      else if (k === '\x15' || k === '\x17') f.text = ''
+      else if (!/[\x00-\x1f\x7f]/.test(k)) this.paste(k)
     } else if (f.step === 'logout') {
       if (k === 'y' || k === 'Y') return this.logout(), true
       if (k === 'n' || k === 'N') return this.cancel(), true
@@ -435,12 +503,27 @@ export class Auth {
   paste(text: string): boolean {
     const f = this.flow
     if (!f) return false
-    if (f.step === 'running') {
+    if (f.step === 'name') {
+      f.text = (f.text + plain(text).replace(/[\r\n\t]+/g, ' ')).slice(0, 40)
+      f.problem = undefined
+      this.ctx.draw()
+    } else if (f.step === 'running') {
       f.code += plain(text).replace(/\s+/g, '')
       f.problem = undefined
       this.ctx.draw()
     }
     return true
+  }
+
+  /** Choice `at` on the first step: a way to sign in (this session's account, or the one being added), or another account. */
+  private pick(at: number) {
+    const f = this.flow
+    if (f?.step !== 'choose') return
+    if (at >= METHODS.length) {
+      this.flow = { step: 'name', text: '' }
+      return this.ctx.draw()
+    }
+    this.login(METHODS[at]!.id, f.for)
   }
 
   private sendCode() {
@@ -457,6 +540,7 @@ export class Auth {
   /** The input box while a code is wanted: its label and hint, and the code as dots. */
   box(): { label: string; hint: string; dots: string } | undefined {
     const f = this.flow
+    if (f?.step === 'name') return { label: ' a name for the account ', hint: 'work, a client… · Enter goes on · Esc cancels', dots: f.text }
     if (f?.step !== 'running') return undefined
     return { label: ' sign-in code · hidden ', hint: 'Paste the code from the browser · Enter sends · Esc cancels', dots: '•'.repeat(cells(f.code)) }
   }
@@ -476,12 +560,23 @@ export class Auth {
     }
     const foot = (spans: Span[]): Line => [{ text: '╰─ ', style: edge }, ...spans]
     const text = (spans: Span[]) => wrap(spans, Math.max(10, w - 2)).map(l => [bar, ...l])
+    const acc = this.ctx.accounts?.()
+    if (f.step === 'name') {
+      const L: Line[] = [head('Add another account', ' · a Claude Code sign-in of its own')]
+      L.push(...text([{ text: 'Its sessions run signed in as it, beside your other accounts\' sessions. It shares your settings, CLAUDE.md, skills, agents, commands, hooks and plugins; your MCP servers are copied once.', style: { fg: C.gray } }]))
+      const v = this.ctx.override?.()
+      if (v) L.push(...text([{ text: `⚠ ${v} is set: Claude Code signs in with it whatever the account, so every account would use it.`, style: { fg: C.yellow } }]))
+      if (f.problem) L.push(...text([{ text: `⚠ ${f.problem}`, style: { fg: C.yellow } }]))
+      L.push(foot([{ text: clip('Type its name below · Enter goes on · Esc cancel', w - 3), style: { fg: C.faint } }]))
+      return L
+    }
     if (f.step === 'choose') {
-      const L: Line[] = [head('Sign in to Claude Code', ' · plain claude too, on this machine')]
-      const nameW = Math.max(...METHODS.map(m => cells(m.name))) + 3
-      METHODS.forEach((m, i) => {
+      const L: Line[] = [f.for ? head(`Sign in as ${f.for.name}`, ' · its own sign-in, separate from your others') : head('Sign in to Claude Code', acc?.many ? ` · the account “${acc.current}”` : ' · plain claude too, on this machine')]
+      const list = this.choices(f)
+      const nameW = Math.max(...list.map(m => cells(m.name))) + 3
+      list.forEach((m, i) => {
         const isOn = i === f.at
-        const act = () => this.login(m.id)
+        const act = () => this.pick(i)
         const lead = `${isOn ? '▸' : ' '} ${i + 1}. `
         L.push([
           bar,
@@ -495,9 +590,11 @@ export class Auth {
       return L
     }
     if (f.step === 'logout') {
+      const q = acc?.many ? `Log out of the account “${acc.current}”?` : 'Log out of Claude Code on this machine?'
+      const about = !acc?.many ? 'This signs out plain claude too.' : acc.isDefault ? 'This signs out plain claude too; your other accounts stay signed in.' : 'Your other accounts, and plain claude, stay signed in.'
       return [
-        [{ text: '╭─ ', style: { fg: C.yellow } }, { text: 'Log out of Claude Code on this machine?', style: { fg: C.yellow, bold: true } }],
-        ...wrap([{ text: 'This signs out plain claude too.', style: { fg: C.gray } }], Math.max(10, w - 2)).map(l => [{ text: '│ ', style: { fg: C.yellow } }, ...l]),
+        [{ text: '╭─ ', style: { fg: C.yellow } }, { text: q, style: { fg: C.yellow, bold: true } }],
+        ...wrap([{ text: about, style: { fg: C.gray } }], Math.max(10, w - 2)).map(l => [{ text: '│ ', style: { fg: C.yellow } }, ...l]),
         [
           { text: '╰─ ', style: { fg: C.yellow } },
           { text: ' Log out (y) ', style: { bg: C.red, fg: 16, bold: true }, action: () => this.logout() },
@@ -507,7 +604,7 @@ export class Auth {
       ]
     }
     const name = METHODS.find(m => m.id === f.method)!.name
-    const L: Line[] = [head('Signing in', ` · ${name}`)]
+    const L: Line[] = [head(f.for ? `Signing in as ${f.for.name}` : 'Signing in', ` · ${name}`)]
     if (!f.manual) L.push(...text([{ text: 'Starting claude auth login…', style: { fg: C.faint, italic: true } }]))
     else {
       L.push(...text([{ text: f.opened ? 'Your browser opened to sign in: clued goes on by itself once you have.' : 'Opening your browser to sign in…', style: { fg: C.white } }]))

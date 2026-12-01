@@ -251,6 +251,21 @@ Signed in, a card says who as: `Signed in as you@example.com · Claude Max · Yo
 
 When Claude Code isn't signed in, or its sign-in has run out, a message's answer is the line `✕ Not signed in to Claude Code: /login`, instead of Claude Code's own error. `/status` says who is signed in, as `claude auth status` says it now.
 
+## Several Claude accounts
+
+You can keep more than one Claude account signed in (a personal one and a work one, say) and run sessions of each side by side. Each account is a Claude Code config folder of its own (`CLAUDE_CONFIG_DIR`), so each has its own sign-in, sessions and history:
+
+- **personal** is the account you had already: Claude Code's own `~/.claude`, as plain `claude` uses it (clued leaves `CLAUDE_CONFIG_DIR` unset for it).
+- Each account you add is `~/.claude-accounts/<name>/` (only you can open it). It shares your `settings.json`, `settings.local.json`, `CLAUDE.md`, skills, agents, commands, output styles, hooks and plugins with `~/.claude` through symlinks, and nothing else. Your MCP servers (from `~/.claude.json`) are copied into it once, as it is added.
+
+**Adding one:** `/login`, then **4. Add another account** (or `/login add`): type a name (work, a client…), Enter, then pick how it signs in, as for `/login`. Its sign-in goes into its own folder: the session you're in stays signed in as it was. Once it's signed in, the card says who it is (`work@example.com · Claude Team · Your Org`) and offers **Start a session as work here**. If the sign-in fails or you press Esc, the account isn't added. In a shell, `clued accounts add <name>` does the same, its sign-in in that window.
+
+**Using one:** `clued --account <name>` starts a session as that account (`clued new --account <name>` where one runs already); `/account <name>` starts a new session as it in the same window. `/account` alone lists your accounts. A session always goes on as the account it was started with: `clued -c`, `clued --resume` and `/reload` find it in its account's folder. With more than one account, the row under the input box starts with the account's name, and `clued ls` and the folder's picker list the sessions under each account (`name · email · plan`). `/logout` signs out only the account of the session you're in.
+
+**`clued accounts`** lists them, with where each one's folder is and how many of its sessions run. Claude Code saves `settings.json` by writing a new file over the link: an account then has a copy of its own, which `clued accounts` shows with how it differs from yours, and `clued accounts relink <name> [item]` shares yours again (its copy kept beside it as `<item>.own`). clued never merges them. `clued accounts rm <name>` signs it out and stops listing it, and is refused while one of its sessions runs; its folder stays (with its sessions) unless you add `--delete`. `~/.claude-accounts` is not under `~/.clued`, so deleting `~/.clued` never signs anyone out.
+
+If `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` is set, Claude Code signs in with it whatever the account, so every account would use it: clued says so as you add one.
+
 ## Permissions
 
 When Claude Code needs permission for a tool, clued asks you in the app, the way `claude` would: with Claude's description of the command and the whole command, wrapped (a very long one has `⧉ copy all`). Your allow and deny rules apply as usual.

@@ -52,6 +52,7 @@ clued -c               # continue this folder's last session
 clued --resume         # pick a session
 clued --model opus     # any other flag goes to claude
 clued ls               # the sessions running in the background
+clued --account work   # a session as another Claude account (/login add adds one)
 ```
 
 Closing the window leaves the session running in the background, Claude's work included: `clued` in the same folder brings it back. `/exit` while Claude works asks first: `k` keeps it running, `s` stops it ([details](docs/usage.md#keeping-it-running-in-the-background)).

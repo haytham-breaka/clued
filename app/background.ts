@@ -108,7 +108,24 @@ function stateOf(e: Row, p: Paint): { mark: string; words: string; paint: (s: st
  * back last. Sessions that ended without stopping (the machine restarted) show once, with how to
  * open them again.
  */
-export function lsText(rows: Row[], now: number, cols: number, p: Paint, home = homedir()): string {
+/** An account as `clued ls` and the picker head its sessions (app/accounts.ts). */
+export type AccountHead = { name: string; email?: string; plan?: string }
+
+/**
+ * The rows by account, when there are several: each account's head (its name, email and plan) and its
+ * rows; one group with no head otherwise. Accounts with no rows aren't listed.
+ */
+export function byAccount<T extends { account?: string }>(rows: T[], accounts: AccountHead[]): { head?: AccountHead; rows: T[] }[] {
+  const nameOf = (r: T) => r.account ?? accounts[0]?.name ?? ''
+  const names = [...new Set([...accounts.map(a => a.name), ...rows.map(nameOf)])]
+  if (accounts.length < 2 && names.length < 2) return [{ rows }]
+  return names.map(n => ({ head: accounts.find(a => a.name === n) ?? { name: n }, rows: rows.filter(r => nameOf(r) === n) })).filter(g => g.rows.length)
+}
+
+/** "work · you@work.example · Claude Team" */
+export const headText = (a: AccountHead, p: Paint) => `${p.bold(a.name)}${p.dim([a.email, a.plan].filter(Boolean).map(x => ` · ${x}`).join(''))}`
+
+export function lsText(rows: Row[], now: number, cols: number, p: Paint, home = homedir(), accounts: AccountHead[] = []): string {
   const live = rows.filter(r => !r.ended)
   if (!rows.length) return `No clued sessions running in the background.\n${p.dim('clued in a folder starts one; closing its window, or /detach, leaves it running.')}\n`
   const waiting = live.filter(r => r.state === 'waiting').length
@@ -122,16 +139,22 @@ export function lsText(rows: Row[], now: number, cols: number, p: Paint, home = 
   const fw = Math.min(24, Math.max(6, ...rows.map(r => width(folderOf(r)))))
   const idw = Math.max(2, ...[...ids.values()].map(width))
   // State 18, since 6, folder, cost 8, memory 8, id: the title has what is left.
-  const tw = Math.max(12, cols - (3 + 18 + 6 + 2 + fw + 2 + 8 + 8 + 2 + idw + 14))
-  const L: string[] = [head, '', p.dim(`   ${fit('STATE', 18)}${right('SINCE', 5)}  ${fit('FOLDER', fw)}  ${fit('TITLE', tw)}${right('COST', 8)}${right('MEMORY', 8)}  ID`)]
-  for (const r of rows) {
+  const tw = Math.max(12, cols - (4 + 18 + 6 + 2 + fw + 2 + 8 + 8 + 2 + idw + 14))
+  const L: string[] = [head, '', p.dim(`    ${fit('STATE', 18)}${right('SINCE', 5)}  ${fit('FOLDER', fw)}  ${fit('TITLE', tw)}${right('COST', 8)}${right('MEMORY', 8)}  ID`)]
+  const groups = byAccount(rows, accounts)
+  for (const g of groups) {
+    if (g.head) L.push(`${g === groups[0] ? '' : '\n'}${headText(g.head, p)}`)
+    for (const r of g.rows) rowLines(r)
+  }
+  function rowLines(r: Row) {
     const s = stateOf(r, p)
     const at = r.ended ? r.lastChangeAt ?? r.startedAt : r.stateSince ?? r.startedAt
     const cost = r.costUsd ? `$${r.costUsd.toFixed(2)}` : ''
     const mem = r.rss && !r.ended ? memory(r.rss) : ''
     const notes = [...(r.attached && !r.ended ? ['in a window'] : []), ...(r.isOld && !r.ended ? ['older clued: updates once idle'] : [])]
-    L.push(` ${s.mark} ${s.paint(fit(s.words, 18))}${right(since(now - at), 5)}  ${p.bold(fit(folderOf(r), fw))}  ${fit(r.title || '(nothing sent yet)', tw)}${right(cost, 8)}${right(mem, 8)}  ${p.cyan(ids.get(r.hid)!)}${notes.length ? p.dim(p.italic(`  ${notes.join(' · ')}`)) : ''}`)
-    const indent = ' '.repeat(3 + 18 + 5 + 2 + fw + 2)
+    // Every mark two columns wide (✋ and ⏳ are; ✓, ○ and · get a space), so the columns line up.
+    L.push(` ${/[✋⏳]/.test(s.mark) ? s.mark : `${s.mark} `} ${s.paint(fit(s.words, 18))}${right(since(now - at), 5)}  ${p.bold(fit(folderOf(r), fw))}  ${fit(r.title || '(nothing sent yet)', tw)}${right(cost, 8)}${right(mem, 8)}  ${p.cyan(ids.get(r.hid)!)}${notes.length ? p.dim(p.italic(`  ${notes.join(' · ')}`)) : ''}`)
+    const indent = ' '.repeat(4 + 18 + 5 + 2 + fw + 2)
     const resume = r.sessionId ? `: clued --resume ${r.sessionId}` : ''
     // The error as fits (the log has it all).
     const errW = cols - indent.length - 1 - resume.length - 22
@@ -139,8 +162,9 @@ export function lsText(rows: Row[], now: number, cols: number, p: Paint, home = 
     if (r.ended) L.push(indent + p.dim(r.error ? `stopped on an error${error}${resume}` : `stopped without a word (a restart?)${resume}`))
     else if (r.state === 'waiting' && r.waitText) L.push(indent + p.italic(fit(`“${r.waitText}”`, Math.max(12, cols - indent.length - 1))))
   }
-  L.push('', `${p.cyan('clued')} in a folder opens its session · ${p.cyan('clued attach <id>')} opens one from anywhere`, `${p.cyan('clued stop <id>')} stops one`)
-  return L.join('\n') + '\n'
+  L.push('', `${p.cyan('clued')} in a folder opens its session · ${p.cyan('clued attach <id>')} opens one from anywhere`, `${p.cyan('clued stop <id>')} stops one${groups.length > 1 ? ` · ${p.cyan('clued --account <name>')} starts one as an account · ${p.cyan('clued accounts')} lists them` : ''}`)
+  // No spaces at the ends of rows: the picker's numbers would push a full-width row onto the next line.
+  return L.map(l => l.replace(/ +((?:\x1b\[[0-9;]*m)*)$/, '$1')).join('\n') + '\n'
 }
 
 /**
@@ -171,4 +195,24 @@ export function memory(bytes: number): string {
 export function awayFor(ms: number): string {
   const m = Math.floor(ms / 60_000)
   return m < 1 ? `${Math.max(1, Math.round(ms / 1000))} s` : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`
+}
+
+/**
+ * The question as several sessions run in a folder: the `clued ls` rows, numbered (under their accounts
+ * when there are several), and the sessions in that order (1 is the first).
+ */
+export function chooseText(list: Entry[], now: number, cols: number, p: Paint, accounts: AccountHead[] = [], home = homedir()): { text: string; order: Entry[] } {
+  const order = byAccount(list, accounts).flatMap(g => g.rows)
+  const rows = lsText(order, now, cols, p, home, accounts).split('\n')
+  // The table's rows, numbered: its count line, header and footer stay out.
+  const L = [`${p.bold(`${list.length} sessions run in this folder.`)} Which one?`, '']
+  let n = 0
+  for (const r of rows.slice(3)) {
+    if (/^\S*clued/.test(r.replace(/\x1b\[[0-9;]*m/g, ''))) break
+    L.push(/^ \S/.test(r) ? ` ${p.cyan(String(++n))}${r}` : r && !r.startsWith(' ') ? ` ${r}` : r ? `  ${r}` : r)
+  }
+  while (L.at(-1) === '') L.pop()
+  if (accounts.length > 1) L.push('')
+  L.push(` ${p.cyan('n')}   a new session here${accounts.length > 1 ? p.dim(` (as ${accounts[0]!.name}; clued new --account <name> for another)`) : ''}`, '', p.dim(`1–${list.length} attaches (one in a window moves here) · n starts a new one · Esc: none`))
+  return { text: L.join('\n') + '\n', order }
 }

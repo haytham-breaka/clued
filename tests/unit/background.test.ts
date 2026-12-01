@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { awayFor, byId, memory, COLOURS, detachText, lsText, PLAIN, plan, shortIds, since, stopQuestion, tilde } from '../../app/background.ts'
+import { awayFor, byAccount, byId, chooseText, headText, memory, COLOURS, detachText, lsText, PLAIN, plan, shortIds, since, stopQuestion, tilde } from '../../app/background.ts'
 import type { Row } from '../../app/background.ts'
 import type { Entry } from '../../app/run-dir.ts'
 
@@ -70,9 +70,9 @@ test('clued ls: counts, a row per session with its state, folder, title, cost an
   assert.match(out, /✋ waiting on you\s+6m\s+website\s+Hero image on mobile\s+\$0\.42\s+a3f9\n\s+“Should the new logo go in the footer too\?”/)
   // Two folders named shop: each by its path.
   assert.match(out, /⏳ working\s+31m\s+~\/code\/shop\s+Coupon expiry \+ tests\s+\$1\.84\s+7c21  in a window/)
-  assert.match(out, /✓ done · 3 unread\s+22m\s+~\/other\/shop\s+Fix broken links\s+b8e2\n/)
-  assert.match(out, /○ idle\s+2h\s+data\s+\(nothing sent yet\)\s+44aa/)
-  assert.match(out, /· ended\s+1h\s+data\s+Backfill\s+e5b0\n\s+stopped without a word \(a restart\?\): clued --resume sid-1/)
+  assert.match(out, /✓\s+done · 3 unread\s+22m\s+~\/other\/shop\s+Fix broken links\s+b8e2\n/)
+  assert.match(out, /○\s+idle\s+2h\s+data\s+\(nothing sent yet\)\s+44aa/)
+  assert.match(out, /·\s+ended\s+1h\s+data\s+Backfill\s+e5b0\n\s+stopped without a word \(a restart\?\): clued --resume sid-1/)
   assert.match(out, /clued attach <id> opens one from anywhere\nclued stop <id> stops one\n$/)
   // Colours in a terminal; a long title cut to the width.
   assert.ok(lsText(rows, NOW, 120, COLOURS, '/tmp/h').includes('\x1b[33mwaiting on you'))
@@ -108,8 +108,33 @@ test('clued ls: memory, an older clued, an ended one that stopped on an error', 
   const out = lsText(rows, NOW, 120, PLAIN, '/tmp/h')
   assert.match(out, /COST\s+MEMORY\s+ID/)
   assert.match(out, /Old one\s+412 MB\s+a3f9  older clued: updates once idle/)
-  assert.match(out, /· ended .*Broke\s+e5b0\n\s+stopped on an error \(a test crash\): clued --resume sid-2\n/)
+  assert.match(out, /·\s+ended .*Broke\s+e5b0\n\s+stopped on an error \(a test crash\): clued --resume sid-2\n/)
   const narrow = lsText([e('e5b0eeee', { ended: true, sessionId: 'sid-2', error: 'x'.repeat(300) })], NOW, 80, PLAIN, '/tmp/h')
   assert.ok(narrow.split('\n').every(l => [...l].length <= 80), narrow)
   assert.match(narrow, /stopped on an error: clued --resume sid-2/)
+})
+
+test('several accounts: clued ls heads each account\'s sessions (name · email · plan); the picker numbers them in that order', () => {
+  const accounts = [{ name: 'personal', email: 'you@example.com', plan: 'Claude Max' }, { name: 'work', email: 'you@work.example', plan: 'Claude Team' }, { name: 'idle-one' }]
+  const rows: Row[] = [
+    e('7c21bbbb', { state: 'waiting', stateSince: NOW - 3 * 60e3, title: 'Coupon expiry', account: 'work', waitText: 'Before I commit?' }),
+    e('a3f9aaaa', { state: 'waiting', stateSince: NOW - 6 * 60e3, title: 'Hero image' }),
+    e('b8e2cccc', { state: 'done', unread: 3, stateSince: NOW - 22 * 60e3, title: 'Broken links' }),
+    e('99aadddd', { state: 'idle', title: 'Stray', account: 'gone' }),
+  ]
+  const out = lsText(rows, NOW, 120, PLAIN, '/tmp/h', accounts)
+  assert.match(out, /ID\npersonal · you@example\.com · Claude Max\n ✋ waiting on you\s+6m[^\n]*Hero image[^\n]*\n ✓  done · 3 unread[^\n]*\n\nwork · you@work\.example · Claude Team\n ✋ waiting on you\s+3m[^\n]*Coupon expiry[^\n]*\n\s+“Before I commit\?” *\n\ngone\n ○  idle[^\n]*Stray/)
+  assert.ok(!out.includes('idle-one'), 'an account with no sessions is not listed')
+  assert.match(out, /clued stop <id> stops one · clued --account <name> starts one as an account · clued accounts lists them\n$/)
+  // One account: no heads, as before.
+  assert.ok(!lsText(rows.slice(1, 3), NOW, 120, PLAIN, '/tmp/h', accounts.slice(0, 1)).includes('personal'))
+  assert.deepEqual(byAccount(rows.slice(1, 3), []), [{ rows: rows.slice(1, 3) }])
+  assert.equal(headText(accounts[1]!, PLAIN), 'work · you@work.example · Claude Team')
+
+  const { text, order } = chooseText(rows.slice(0, 3) as Entry[], NOW, 120, PLAIN, accounts, '/tmp/h')
+  assert.deepEqual(order.map(r => r.hid), ['a3f9aaaa', 'b8e2cccc', '7c21bbbb'])
+  assert.match(text, /^3 sessions run in this folder\. Which one\?\n\n personal · you@example\.com · Claude Max\n 1 ✋ waiting on you[^\n]*\n 2 ✓  done[^\n]*\n\n work · you@work\.example · Claude Team\n 3 ✋ waiting on you[^\n]*\n\s+“Before I commit\?” *\n\n n   a new session here \(as personal; clued new --account <name> for another\)\n\n1–3 attaches/)
+  // One account: numbered rows, no heads.
+  const one = chooseText(rows.slice(1, 3) as Entry[], NOW, 120, PLAIN, [], '/tmp/h')
+  assert.match(one.text, /Which one\?\n\n 1 ✋ waiting on you[^\n]*\n 2 ✓  done[^\n]*\n n   a new session here\n\n1–2 attaches/)
 })

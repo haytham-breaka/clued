@@ -5,6 +5,7 @@
 #   clued --resume [id]   pick or open one     any other flag     passed to claude
 #   clued ls              the sessions running in the background     clued stop <id>  stop one
 #   clued attach <id>     one of them, from any folder
+#   clued --account <name>  a session as another Claude account     clued accounts  list, add, rm, relink them
 #   clued setup           install the optional extras (y/N for each)   clued setup --check  only their status
 #   clued feedback [text]  report a bug or suggest an idea: a preview, then GitHub's new-issue page opens for you to submit (clued bug too)
 #   clued update [main|release]  update to the newest release (or every change on main), print what changed
@@ -45,7 +46,7 @@ fi
 # running; `clued` in its folder brings it back. Exit 76: it couldn't start there, so it runs here.
 # clued ls, stop and attach work either way, for the sessions running in the background.
 case "${1:-}" in
-  ls|stop|attach) exec env ${cache[@]+"${cache[@]}"} node --no-warnings "$here/app/attach.ts" "$@" ;;
+  ls|stop|attach|accounts) exec env ${cache[@]+"${cache[@]}"} node --no-warnings "$here/app/attach.ts" "$@" ;;
 esac
 case "${CLUED_BACKGROUND:-on}" in
   off|0|no|false)

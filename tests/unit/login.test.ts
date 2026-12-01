@@ -23,7 +23,7 @@ const until = async (ok: () => boolean, ms = 3000) => {
 const SIGNED_IN = JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email: 'tester@example.com', orgName: 'Example Org', subscriptionType: 'pro' })
 
 /** An Auth with a fake `claude auth login` (its events in `on`, what it got in `wrote`) and fake status/logout. */
-function setup(opts: { busy?: boolean; running?: boolean; answers?: Record<string, Ran> } = {}) {
+function setup(opts: { busy?: boolean; running?: boolean; answers?: Record<string, Ran>; ctx?: Partial<AuthCtx> } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'clued-login-test-'))
   const cards = new Cards(() => {})
   const toasts: string[] = []
@@ -45,16 +45,19 @@ function setup(opts: { busy?: boolean; running?: boolean; answers?: Record<strin
     isBusy: () => state.busy,
     isRunning: () => state.running,
     restart: () => void restarts++,
+    ...opts.ctx,
   }
   const calls: string[] = []
+  const runEnvs: (Record<string, string> | undefined)[] = []
   const auth = new Auth(cards, ctx, {
     spawn: (args, env, events) => {
       spawned.push({ args, env })
       on = events
       return { write: t => void wrote.push(t), kill: () => void killed++ }
     },
-    run: (args, done) => {
+    run: (args, done, env) => {
       calls.push(args.join(' '))
+      runEnvs.push(env)
       done(opts.answers?.[args.join(' ')] ?? { code: 0, stdout: SIGNED_IN, stderr: '' })
     },
     pollMs: 5,
@@ -62,7 +65,7 @@ function setup(opts: { busy?: boolean; running?: boolean; answers?: Record<strin
     timeoutMs: 60_000,
     tmp,
   })
-  return { auth, cards, toasts, opened, copied, wrote, spawned, calls, state, tmp, on: () => on, killed: () => killed, restarts: () => restarts, done: () => rmSync(tmp, { recursive: true, force: true }) }
+  return { auth, cards, toasts, opened, copied, wrote, spawned, calls, runEnvs, state, tmp, on: () => on, killed: () => killed, restarts: () => restarts, done: () => rmSync(tmp, { recursive: true, force: true }) }
 }
 
 const PRINTED = 'Opening browser to sign in…\nIf the browser didn\'t open, visit:\n\x1b]8;;https://claude.example.com/oauth/x?a=1&b=2\x07https://claude.example.com/oauth/x?a=1&b=2\x1b]8;;\x07\nPaste code here if prompted > '
@@ -362,5 +365,140 @@ exit 1
       rmSync(dir, { recursive: true, force: true })
     }
     assert.ok(!existsSync(dir))
+  })
+})
+
+describe('login: another account', () => {
+  /** An Auth that can add accounts: what it added, dropped, noted and started. */
+  function withAccounts(answers?: Record<string, Ran>, override?: string) {
+    const added: string[] = []
+    const dropped: string[] = []
+    const noted: string[] = []
+    const used: string[] = []
+    const acc = { current: 'personal', isDefault: true, many: false }
+    const t = setup({
+      ...(answers ? { answers } : {}),
+      ctx: {
+        accounts: () => acc,
+        addAccount: name => {
+          if (name === 'taken') return 'There\'s an account “taken” already.'
+          added.push(name)
+          acc.many = true
+          return { name: name.toLowerCase(), dir: `/tmp/acc/${name.toLowerCase()}` }
+        },
+        dropAccount: a => void dropped.push(a.name),
+        noted: (a, st) => void noted.push(`${a?.name ?? 'this'}: ${st.email}`),
+        useAccount: name => void used.push(name),
+        override: () => override,
+      },
+    })
+    return { t, added, dropped, noted, used, acc }
+  }
+
+  test('4. Add another account: a name, then its own sign-in (CLAUDE_CONFIG_DIR), noted; a session as it is a click away', async () => {
+    const { t, added, noted, used } = withAccounts()
+    t.auth.command('login', '')
+    let shown = t.auth.panel(90).map(text).join('\n')
+    assert.match(shown, /4\. Add another account +its own sign-in, beside this one/)
+    t.auth.key('4')
+    assert.equal(t.auth.flow?.step, 'name')
+    shown = t.auth.panel(90).map(text).join('\n')
+    assert.match(shown, /Add another account · a Claude Code sign-in of its own +✕ \n│ Its sessions run signed in as it/)
+    assert.match(shown, /Type its name below · Enter goes on · Esc cancel/)
+    assert.deepEqual(t.auth.box(), { label: ' a name for the account ', hint: 'work, a client… · Enter goes on · Esc cancels', dots: '' })
+    // Enter with no name, then a taken one: said, it stays.
+    t.auth.key('\r')
+    assert.match(t.auth.panel(90).map(text).join('\n'), /⚠ Type a name first/)
+    for (const k of 'taken') t.auth.key(k)
+    t.auth.key('\r')
+    assert.match(t.auth.panel(90).map(text).join('\n'), /⚠ There's an account “taken” already\./)
+    t.auth.key('\x15')
+    t.auth.paste('Wark\n')
+    t.auth.key('\x7f')
+    t.auth.key('\x7f')
+    t.auth.key('k')
+    assert.equal(t.auth.box()!.dots, 'Wark')
+    t.auth.key('\r')
+    assert.deepEqual(added, ['Wark'])
+    // Its ways to sign in, without "another account".
+    shown = t.auth.panel(90).map(text).join('\n')
+    assert.match(shown, /Sign in as wark · its own sign-in, separate from your others/)
+    assert.ok(!shown.includes('Add another account'))
+    t.auth.key('\r')
+    assert.deepEqual(t.spawned[0]!.args, ['--claudeai'])
+    assert.equal(t.spawned[0]!.env.CLAUDE_CONFIG_DIR, '/tmp/acc/wark')
+    assert.match(t.auth.panel(90).map(text).join('\n'), /Signing in as wark · Claude subscription/)
+    t.on().exit(0)
+    assert.deepEqual(t.calls, ['status --json'])
+    assert.deepEqual(t.runEnvs, [{ CLAUDE_CONFIG_DIR: '/tmp/acc/wark' }])
+    assert.deepEqual(noted, ['wark: tester@example.com'])
+    assert.equal(t.restarts(), 0, 'this session goes on as it was')
+    const body = card(t.cards)
+    assert.match(body, /✔ Added the account “wark”: tester@example\.com · Claude Pro · Example Org\.\nThis session stays on personal\. \/account wark starts one as it here, and clued --account\swark in a shell\./)
+    assert.match(t.cards.list.at(-1)!.about, /added the account wark · Claude subscription/)
+    t.cards.list.at(-1)!.body(90).flat().find(s => s.text.startsWith('/account'))!.action!()
+    t.cards.list.at(-1)!.actions!.find(a => /Start a session as wark here/.test(a.label))!.run()
+    assert.deepEqual(used, ['wark', 'wark'])
+    t.done()
+  })
+
+  test('/login add goes to the name; Esc, a failed or timed-out sign-in, or quitting: the account goes again', async () => {
+    const { t, dropped } = withAccounts(undefined, 'ANTHROPIC_API_KEY')
+    t.auth.command('login', 'add')
+    assert.equal(t.auth.flow?.step, 'name')
+    assert.match(t.auth.panel(90).map(text).join('\n'), /⚠ ANTHROPIC_API_KEY is set: Claude Code signs in with it whatever the account/)
+    t.auth.key('\x1b')
+    assert.equal(t.auth.flow, undefined)
+    assert.deepEqual(dropped, [])
+    // Added, then Esc on its ways to sign in.
+    t.auth.command('login', 'add')
+    t.auth.paste('a')
+    t.auth.key('\r')
+    t.auth.key('\x1b')
+    assert.deepEqual(dropped, ['a'])
+    assert.match(t.toasts.at(-1)!, /Cancelled: no account “a” was added\./)
+    // Signing in, Esc.
+    t.auth.command('login', 'add')
+    t.auth.paste('b')
+    t.auth.key('\r')
+    t.auth.key('2')
+    assert.deepEqual(t.spawned.at(-1)!.args, ['--console'])
+    t.auth.key('\x1b')
+    assert.deepEqual(dropped, ['a', 'b'])
+    // The CLI fails.
+    t.auth.command('login', 'add')
+    t.auth.paste('c')
+    t.auth.key('\r')
+    t.auth.key('\r')
+    t.on().err('Couldn\'t log in: denied\n')
+    t.on().exit(1)
+    assert.deepEqual(dropped, ['a', 'b', 'c'])
+    assert.match(card(t.cards), /✘ Couldn't log in: denied\nNo account “c” was added\. \/login add tries again\./)
+    t.cards.list.at(-1)!.actions![0]!.run()
+    assert.equal((t.auth.flow as { step: string } | undefined)?.step, 'name')
+    // Quitting while it waits.
+    t.auth.paste('d')
+    t.auth.key('\r')
+    t.auth.key('\r')
+    t.auth.stop()
+    assert.deepEqual(dropped, ['a', 'b', 'c', 'd'])
+    t.done()
+  })
+
+  test('with several accounts: /login and /logout name this session\'s', () => {
+    const { t, acc } = withAccounts({ logout: { code: 0, stdout: '', stderr: '' } })
+    acc.many = true
+    t.auth.command('login', '')
+    assert.match(t.auth.panel(90).map(text).join('\n'), /Sign in to Claude Code · the account “personal”/)
+    t.auth.key('\x1b')
+    t.auth.command('logout', '')
+    assert.match(t.auth.panel(90).map(text).join('\n'), /Log out of the account “personal”\?\n│ This signs out plain claude too; your other accounts stay signed in\./)
+    t.auth.key('y')
+    assert.match(card(t.cards), /Logged out of the account “personal”\. Its sessions can't talk to Claude/)
+    acc.current = 'work'
+    acc.isDefault = false
+    t.auth.command('logout', '')
+    assert.match(t.auth.panel(90).map(text).join('\n'), /Your other accounts, and plain claude, stay signed in\./)
+    t.done()
   })
 })

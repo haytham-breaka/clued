@@ -9,6 +9,14 @@ import { dirname } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const dir = process.env.FAKE_DIR ?? '.'
+/**
+ * Claude Code's config folder: CLAUDE_CONFIG_DIR (an account clued added, app/accounts.ts), else ~/.claude.
+ * Sessions go in its projects/; an account's sign-in is its own (fake-auth.json in it: signed out until
+ * `auth login`, then signed in as <its folder's name>@example.com on Claude Team).
+ */
+const configDir = process.env.CLAUDE_CONFIG_DIR
+const claudeHome = configDir || `${process.env.HOME}/.claude`
+const authFile = configDir ? `${configDir}/fake-auth.json` : `${dir}/auth.json`
 const args = process.argv.slice(2)
 
 /**
@@ -62,16 +70,17 @@ if (args[0] === 'plugin' || args[0] === 'plugins') {
  */
 if (args[0] === 'auth') {
   const logAuth = (o: unknown) => appendFileSync(`${dir}/auth.log`, JSON.stringify(o) + '\n')
-  logAuth({ args: args.slice(1), browser: process.env.BROWSER ? 'set' : 'unset' })
-  const file = `${dir}/auth.json`
+  logAuth({ args: args.slice(1), browser: process.env.BROWSER ? 'set' : 'unset', ...(configDir ? { configDir } : {}) })
+  const file = authFile
   type Auth = { loggedIn: boolean; method?: string }
-  const state: Auth = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { loggedIn: true, method: 'claudeai' }
+  const state: Auth = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : configDir ? { loggedIn: false } : { loggedIn: true, method: 'claudeai' }
+  const who = configDir ? configDir.replace(/\/+$/, '').split('/').pop()! : ''
   const save = (st: Auth) => writeFileSync(file, JSON.stringify(st))
   const verb = args[1]
   if (verb === 'status') {
     const isConsole = state.method === 'console'
     const st = state.loggedIn
-      ? { loggedIn: true, authMethod: isConsole ? 'api_key' : 'claude.ai', apiProvider: 'firstParty', ...(isConsole ? { apiKeySource: '/login managed key' } : {}), email: isConsole ? 'builder@example.com' : 'you@example.com', orgName: 'Example Org', subscriptionType: isConsole ? null : 'max' }
+      ? { loggedIn: true, authMethod: isConsole ? 'api_key' : 'claude.ai', apiProvider: 'firstParty', ...(isConsole ? { apiKeySource: '/login managed key' } : {}), email: who ? `${who}@example.com` : isConsole ? 'builder@example.com' : 'you@example.com', orgName: 'Example Org', subscriptionType: isConsole ? null : who ? 'team' : 'max' }
       : { loggedIn: false, authMethod: 'none', apiProvider: 'firstParty' }
     process.stdout.write(JSON.stringify(st, null, 2) + '\n')
     process.exit(state.loggedIn ? 0 : 1)
@@ -130,7 +139,7 @@ const isFork = !!resumed && args.includes('--fork-session')
 const named = args.includes('--session-id') ? args[args.indexOf('--session-id') + 1]! : ''
 const sessionId = named || (isFork ? `fork-of-${resumed}` : resumed || 's1')
 // A fork's session file starts as a copy of the original's (none with --no-session-persistence, as /btw runs).
-const sessionFile = (id: string) => `${process.env.HOME}/.claude/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${id}.jsonl`
+const sessionFile = (id: string) => `${claudeHome}/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${id}.jsonl`
 if (isFork && !args.includes('--no-session-persistence') && existsSync(sessionFile(resumed)))
   writeFileSync(sessionFile(sessionId), readFileSync(sessionFile(resumed), 'utf8').replaceAll(`"sessionId":"${resumed}"`, `"sessionId":"${sessionId}"`))
 const MODEL = 'claude-fake-1-0'
@@ -149,7 +158,7 @@ const modelOf = (name: string) => MODELS.find(m => m.value === name || m.resolve
 const flag = (name: string) => (args.includes(name) ? args[args.lastIndexOf(name) + 1] : undefined)
 let model = modelOf(flag('--model') ?? 'default') ?? flag('--model')!
 let effort = flag('--effort') ?? 'high'
-log({ args, cwd: process.cwd(), ...(process.env.NODE_COMPILE_CACHE ? { compileCache: process.env.NODE_COMPILE_CACHE } : {}) })
+log({ args, cwd: process.cwd(), ...(configDir ? { configDir } : {}), ...(process.env.NODE_COMPILE_CACHE ? { compileCache: process.env.NODE_COMPILE_CACHE } : {}) })
 // A side question's Claude Code says when it ends (the app closes it once it has answered).
 if (isSide) process.on('exit', code => log({ exit: code }))
 
@@ -227,7 +236,7 @@ const hello = {
     { name: 'cost', description: 'Show the total cost and duration of the current session', argumentHint: '' },
     { name: 'clear', description: 'Clear conversation history and free up context', argumentHint: '' },
   ],
-  account: { email: 'you@example.com', subscriptionType: 'Claude Max', apiProvider: 'firstParty' },
+  account: configDir ? { email: `${configDir.replace(/\/+$/, '').split('/').pop()}@example.com`, subscriptionType: 'Claude Team', organization: 'Example Org', apiProvider: 'firstParty' } : { email: 'you@example.com', subscriptionType: 'Claude Max', apiProvider: 'firstParty' },
   claude_code_version: VERSION,
   output_style: 'default',
   // FAKE_NO_MODELS=1: an older Claude Code, that lists none.
@@ -266,7 +275,7 @@ async function scenario(m: Msg) {
   const t = m.text.toLowerCase()
   const cwd = process.cwd()
   // Signed out (`auth logout`, or a test's auth.json): what a real Claude Code with no sign-in answers.
-  if (existsSync(`${dir}/auth.json`) && JSON.parse(readFileSync(`${dir}/auth.json`, 'utf8')).loggedIn === false) {
+  if (configDir ? !existsSync(authFile) || JSON.parse(readFileSync(authFile, 'utf8')).loggedIn === false : existsSync(authFile) && JSON.parse(readFileSync(authFile, 'utf8')).loggedIn === false) {
     out({ type: 'assistant', message: { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text: 'Not logged in · Please run /login' }], usage: { input_tokens: 0, output_tokens: 0 } }, session_id: sessionId, parent_tool_use_id: null, error: 'authentication_failed', is_api_error_message: true })
     return result({ is_error: true, result: 'Not logged in · Please run /login', terminal_reason: 'api_error' })
   }
@@ -711,7 +720,7 @@ async function scenario(m: Msg) {
     out({ type: 'system', subtype: 'task_started', task_id: 'aw-3', tool_use_id: 'aw-1', description: 'Merge helper', task_type: 'local_agent', is_backgrounded: true })
     toolResult('aw-1', 'Async agent launched successfully. agentId: aw-3')
     finish(m, 'Started the merge helper.', 'claude')
-    const file = `${process.env.HOME}/.claude/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}/subagents/agent-aw-3.jsonl`
+    const file = `${claudeHome}/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}/subagents/agent-aw-3.jsonl`
     mkdirSync(dirname(file), { recursive: true })
     const line = (o: unknown) => appendFileSync(file, JSON.stringify(o) + '\n')
     const output = (id: string) => `${dir}/tasks/${id}.output`
@@ -740,7 +749,7 @@ async function scenario(m: Msg) {
     toolResult('bg-1', 'Started in the background. agentId: bg-42')
     finish(m, 'Started it in the background.', 'claude')
     // Claude Code streams none of its steps: it writes them to the agent's own transcript.
-    const file = `${process.env.HOME}/.claude/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}/subagents/agent-bg-42.jsonl`
+    const file = `${claudeHome}/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}/subagents/agent-bg-42.jsonl`
     mkdirSync(dirname(file), { recursive: true })
     const line = (o: unknown) => appendFileSync(file, JSON.stringify(o) + '\n')
     line({ type: 'user', isSidechain: true, message: { content: 'Do the long job.' } })
@@ -757,7 +766,7 @@ async function scenario(m: Msg) {
     tool('hb-1', 'Agent', { description: 'Short job', subagent_type: 'general-purpose', prompt: 'Do the short job.', run_in_background: true })
     toolResult('hb-1', 'Async agent launched successfully. agentId: hb-7')
     finish(m, 'Started it in the background.', 'claude')
-    const file = `${process.env.HOME}/.claude/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}/subagents/agent-hb-7.jsonl`
+    const file = `${claudeHome}/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}/subagents/agent-hb-7.jsonl`
     mkdirSync(dirname(file), { recursive: true })
     appendFileSync(file, JSON.stringify({ type: 'user', isSidechain: true, message: { content: 'Do the short job.' } }) + '\n')
     await release('bg-end', 20_000)
@@ -769,7 +778,7 @@ async function scenario(m: Msg) {
   // A background agent that runs a long tool (its result comes on release-tool), then goes quiet;
   // asked to check on it, Claude says so.
   if (t.includes('quiet agent')) {
-    const file = `${process.env.HOME}/.claude/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}/subagents/agent-qa-9.jsonl`
+    const file = `${claudeHome}/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}/subagents/agent-qa-9.jsonl`
     mkdirSync(dirname(file), { recursive: true })
     const line = (o: unknown) => appendFileSync(file, JSON.stringify({ timestamp: new Date().toISOString(), ...(o as object) }) + '\n')
     tool('qa-1', 'Agent', { description: 'Run the evals', subagent_type: 'general-purpose', prompt: 'Run the evals.', run_in_background: true })
@@ -785,7 +794,7 @@ async function scenario(m: Msg) {
   // One background agent, three tasks: the Agent call, a SendMessage while it runs (queued until its
   // transcript shows it arriving), and one after it finished (which continues it). It keeps a to-do list.
   if (t.includes('agent tasks')) {
-    const file = `${process.env.HOME}/.claude/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}/subagents/agent-at-77.jsonl`
+    const file = `${claudeHome}/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}/subagents/agent-at-77.jsonl`
     mkdirSync(dirname(file), { recursive: true })
     const line = (o: unknown) => appendFileSync(file, JSON.stringify(o) + '\n')
     const step = (id: string, name: string, input: unknown, res: string) => {
@@ -830,7 +839,7 @@ async function scenario(m: Msg) {
   // reference to Claude's context and Claude's own Agent call (its prompt is in that call's result),
   // not with a first message. Claude sends it more (queued); it arrives on release-fork-msg.
   if (t.includes('fork agent')) {
-    const file = `${process.env.HOME}/.claude/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}/subagents/agent-fk-5.jsonl`
+    const file = `${claudeHome}/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}/subagents/agent-fk-5.jsonl`
     mkdirSync(dirname(file), { recursive: true })
     const line = (o: unknown) => appendFileSync(file, JSON.stringify(o) + '\n')
     const input = { description: 'Check the docs', subagent_type: 'fork', prompt: 'Check the docs for the flag.', run_in_background: true }
@@ -1064,7 +1073,7 @@ async function sideAnswer(m: Msg) {
     say(text)
     return result({ result: text })
   }
-  const file = `${process.env.HOME}/.claude/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${resumed}.jsonl`
+  const file = `${claudeHome}/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${resumed}.jsonl`
   const seen = resumed && existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(l => l.includes('"type":"user"')).length : 0
   const text = resumed ? `Side answer to “${m.text}”: I can see ${seen} messages of ${resumed}.` : `Side answer to “${m.text}”: there is no conversation yet.`
   out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Side answer ' } } })

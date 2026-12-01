@@ -35,6 +35,7 @@ The chat comes from Claude Code's own session file (under `~/.claude/projects/`)
 - `reviews.json`: the files you marked viewed in `/review`, per pull request and its head commit (the latest 200 pull requests).
 - `reload`: the session id, for a moment during `/reload`.
 - `run/`: the sessions running in the background: each one's socket, its `.json` (with its state for `clued ls`) and its log (errors only, never what you or Claude wrote), gone when it stops (the log kept after an error). `run/by-session/<session id>` names the one holder that has a session (made with O_EXCL; one left by a holder that has gone is taken over), and `run/ended/` keeps a record of a holder that went without stopping, shown once by `clued ls`.
+- `default-account.json`: who your first Claude account (`~/.claude`) is signed in as, for `clued ls` and `/account`. The other accounts are folders of their own in `~/.claude-accounts/` (see [several accounts](usage.md#several-claude-accounts)), each with `clued-account.json` saying who it is.
 - `update.json`: when clued last checked GitHub for a newer version, and whether it could; and `"follow": "main"` after `/update main` (see [updates](usage.md#updates)).
 
 Apart from that trimming (and `reload`, gone once the app is back), clued never deletes any of these itself. To change the limits, set these before you start clued (0 turns a limit off):

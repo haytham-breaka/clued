@@ -11,6 +11,8 @@
 //   clued attach <id>        that session, from any folder (an id from `clued ls`, or a session id)
 //   clued ls [--json]        the sessions running in the background
 //   clued stop <id>          stops one (asks first when Claude is at work or waits on you)
+//   clued --account <name>   a new session as that Claude account (app/accounts.ts)
+//   clued accounts …         your Claude accounts (app/accounts-cli.ts)
 //
 // Exit 76: no holder could be started here; bin/clued then runs the app in this window as it always did.
 
@@ -20,7 +22,9 @@ import { connect } from 'node:net'
 import type { Socket } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { byId, COLOURS, lsText, PLAIN, plan, stopQuestion } from './background.ts'
+import { byId, chooseText, COLOURS, lsText, PLAIN, plan, stopQuestion } from './background.ts'
+import { findAccount, homeOf, lastSessionAnywhere, listAccounts } from './accounts.ts'
+import { accountsCommand } from './accounts-cli.ts'
 import type { Row } from './background.ts'
 import { ended, ensureDir, isLive, logPath, newHid, pidAlive, readEntry, runDir, sweep } from './run-dir.ts'
 import type { Entry } from './run-dir.ts'
@@ -200,6 +204,8 @@ export function attach(first: Entry): void {
   }
   stdin.setRawMode(true)
   stdin.on('data', (d: Buffer) => isReloading || sock.write(frame(T.input, d)))
+  // Paused by the folder's question (oneKey), a stream stays paused with a listener added: it goes on.
+  stdin.resume()
   stdin.on('end', vanish)
   stdin.on('error', vanish)
   stdout.on('error', vanish)
@@ -254,22 +260,16 @@ function oneKey(): Promise<string> {
 
 /** Several sessions run in this folder: which one (a number), or a new one (n). */
 async function choose(list: Entry[], now: number): Promise<Entry | 'new' | undefined> {
-  const p = paint()
-  const rows = lsText(list, now, process.stdout.columns || 100, p).split('\n')
-  // The table's rows, numbered: its header and footer stay out.
-  const L = [`${p.bold(`${list.length} sessions run in this folder.`)} Which one?`, '']
-  let n = 0
-  for (const r of rows.slice(3)) {
-    if (!r.trim()) break
-    L.push(/^ \S/.test(r) ? ` ${p.cyan(String(++n))}${r}` : `  ${r}`)
-  }
-  L.push(` ${p.cyan('n')}   a new session here`, '', p.dim(`1–${list.length} attaches (one in a window moves here) · n starts a new one · Esc: none`))
-  process.stdout.write(L.join('\n') + '\n')
+  const { text, order } = chooseText(list, now, process.stdout.columns || 100, paint(), heads())
+  process.stdout.write(text)
   const k = await oneKey()
   if (k === 'n' || k === 'N') return 'new'
   const i = Number(k)
-  return Number.isInteger(i) && i >= 1 && i <= list.length ? list[i - 1] : undefined
+  return Number.isInteger(i) && i >= 1 && i <= order.length ? order[i - 1] : undefined
 }
+
+/** The accounts, as the lists head their sessions. */
+const heads = () => listAccounts().map(a => ({ name: a.name, ...(a.email ? { email: a.email } : {}), ...(a.plan ? { plan: a.plan } : {}) }))
 
 /** `clued stop <id>`: asks first when Claude is at work or waits on you, then stops it (SIGTERM: it quits as /exit would). */
 async function stop(e: Entry): Promise<number> {
@@ -326,7 +326,22 @@ async function main(argv: string[]) {
   } catch {
     live = []
   }
-  const what = plan(argv, live, cwd, () => listSessions(cwd)[0]?.id)
+  if (argv[0] === 'accounts') {
+    const auth = (args: string[], env: NodeJS.ProcessEnv, inherit = false) => {
+      const r = spawnSync('claude', ['auth', ...args], { env, encoding: 'utf8', stdio: inherit ? 'inherit' : 'pipe', timeout: inherit ? undefined : 60_000 })
+      return { code: r.error ? null : r.status, stdout: r.stdout ?? '' }
+    }
+    process.exit(accountsCommand(argv.slice(1), live, paint(), { auth, out: s => process.stdout.write(s) }))
+  }
+  // --account <name>: a session as that account; one clued has no account of: said here, before a holder starts.
+  const at = argv.indexOf('--account')
+  const acct = at >= 0 ? findAccount(argv[at + 1] ?? '') : undefined
+  if (at >= 0 && !acct) {
+    say(`clued: no account “${argv[at + 1] ?? ''}”: ${listAccounts().map(a => a.name).join(', ')} (clued accounts add <name> adds one)`)
+    process.exit(2)
+  }
+  // -c: the folder's last session, of that account, or of any.
+  const what = plan(argv, live, cwd, () => (acct ? listSessions(cwd, homeOf(acct))[0]?.id : lastSessionAnywhere(cwd)?.id))
   if (what.do === 'error') {
     say(what.message)
     process.exit(2)
@@ -334,7 +349,7 @@ async function main(argv: string[]) {
   if (what.do === 'ls') {
     const rows: Row[] = [...live.map(e => (isOld(e) ? { ...e, isOld: true } : e)), ...ended(dir).map(e => ({ ...e, ended: true }))]
     if (what.json) process.stdout.write(JSON.stringify(rows.map(({ token, ...r }) => r), null, 2) + '\n')
-    else process.stdout.write(lsText(rows, Date.now(), process.stdout.columns || 100, paint()))
+    else process.stdout.write(lsText(rows, Date.now(), process.stdout.columns || 100, paint(), undefined, heads()))
     return
   }
   if (what.do === 'stop' || what.do === 'attach-id') {

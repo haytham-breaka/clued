@@ -108,6 +108,8 @@ import { claimSession, ensureDir, entries, HID, logPath, markEnded, newToken, re
 import { awayFor, COLOURS, detachText } from './background.ts'
 import type { Entry } from './run-dir.ts'
 import { freshInterop } from './wsl-interop.ts'
+import { addAccount, claudeHome, currentAccount, deleteAccount, findAccount, lastSessionAnywhere, linkStates, listAccounts, noteDetails, overrideVar, sessionAccount, useAccount } from './accounts.ts'
+import { planOf } from './login.ts'
 import { VERSION as WIRE_VERSION } from './wire.ts'
 import type { Bye } from './wire.ts'
 
@@ -142,9 +144,25 @@ if (SERVE !== undefined && !HID.test(SERVE)) {
 let resumeId: string | undefined
 let wantPicker = false
 const passArgs: string[] = []
+// --account <name>: the Claude account the session runs as (app/accounts.ts); without it, a session to
+// go on with runs as the account it was started with.
+const accountAt = argv.indexOf('--account')
+const named = accountAt >= 0 ? argv.splice(accountAt, 2)[1] ?? '' : undefined
+if (named !== undefined) {
+  const a = findAccount(named)
+  if (!a) {
+    console.error(`clued: no account “${named}”: ${listAccounts().map(x => x.name).join(', ')} (/login add adds one)`)
+    process.exit(2)
+  }
+  useAccount(a)
+}
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i]!
-  if (a === '-c' || a === '--continue') resumeId = listSessions(cwd)[0]?.id
+  if (a === '-c' || a === '--continue') {
+    const last = named === undefined ? lastSessionAnywhere(cwd) : undefined
+    if (last) useAccount(last.account)
+    resumeId = last?.id ?? listSessions(cwd)[0]?.id
+  }
   else if (a === '-r' || a === '--resume') {
     const next = argv[i + 1]
     if (next && !next.startsWith('-')) {
@@ -152,6 +170,18 @@ for (let i = 0; i < argv.length; i++) {
       i++
     } else wantPicker = true
   } else passArgs.push(a)
+}
+// A session goes on as the account it was started with, whatever --account says.
+if (resumeId) {
+  const a = sessionAccount(resumeId, cwd)
+  if (a) useAccount(a)
+}
+/** The account this session runs as, and whether there are others (then it is named on the mode row). */
+let account = currentAccount()
+let manyAccounts = listAccounts().length > 1
+const refreshAccounts = () => {
+  account = currentAccount()
+  manyAccounts = listAccounts().length > 1
 }
 
 // ---- State -----------------------------------------------------------------------
@@ -349,7 +379,7 @@ const S = {
 }
 
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-const OUR_COMMANDS = ['clear', 'resume', 'model', 'effort', 'reload', 'update', 'detach', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'feedback', 'review', 'hold', 'queue', 'demo', 'btw', 'game', 'login', 'logout']
+const OUR_COMMANDS = ['clear', 'resume', 'model', 'effort', 'reload', 'update', 'detach', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'feedback', 'review', 'hold', 'queue', 'demo', 'btw', 'game', 'login', 'logout', 'account']
 /** /btw side questions: their own Claude Code each, their answers asides in the chat. */
 const btw = new Btw(() => draw())
 /** clued's own /help, /status, /plan, /diff, /copy and /export (headless Claude Code refuses them): cards in the chat. */
@@ -370,7 +400,73 @@ const auth = new Auth(local.cards, {
   isBusy: () => reloadBusy(),
   isRunning: () => !!S.claude,
   restart: () => restartHere(),
+  accounts: () => ({ current: account.name, isDefault: !account.dir, many: manyAccounts }),
+  addAccount: name => {
+    const a = addAccount(name)
+    refreshAccounts()
+    return a
+  },
+  dropAccount: a => {
+    try {
+      deleteAccount(a)
+    } catch {}
+    refreshAccounts()
+  },
+  noted: (a, st) => {
+    try {
+      noteDetails(a ?? account, { email: st.email ?? null, plan: planOf(st), org: st.orgName ?? null })
+    } catch {}
+  },
+  useAccount: name => switchAccount(name),
+  override: () => overrideVar(),
 })
+
+/**
+ * /account <name>: a new session here, signed in as that account (its Claude Code folder): this one
+ * stays as it was, /resume goes back to it while on its account.
+ */
+function switchAccount(name: string) {
+  const a = findAccount(name)
+  if (!a) return toast(`No account “${name}”: ${listAccounts().map(x => x.name).join(', ')}. /login add adds one.`)
+  if (a.name === account.name) return toast(`This session is ${a.name}'s already (/clear starts a new one).`)
+  if (S.sessionId) saveKept(S.sessionId, S.kept, true)
+  useAccount(a)
+  refreshAccounts()
+  start()
+  saveEntry(true)
+  toast(`New session as ${a.name}.`)
+}
+
+/**
+ * The account as /status says it: with several, its name first; a shared file it has a copy of its own
+ * of (Claude Code wrote over the link) is said too.
+ */
+function accountLine(line: string): string {
+  const own = linkStates(account).filter(l => l.state === 'own').map(l => l.item)
+  return `${manyAccounts ? `${account.name} · ` : ''}${line}${own.length ? ` · its own ${own.join(', ')}, not ~/.claude's (clued accounts)` : ''}`
+}
+
+/** /account alone: the accounts, which one this session is, and how to switch. */
+function showAccounts() {
+  const all = listAccounts()
+  const card = local.cards.add({ title: 'account', about: `${all.length} account${all.length === 1 ? '' : 's'}: this session is ${account.name}'s`, after: S.turns.at(-1)?.key ?? '', body: (w: number) => {
+    const L: Line[] = []
+    for (const a of all) {
+      const isThis = a.name === account.name
+      const go = () => switchAccount(a.name)
+      const tail = isThis ? '  this session' : `  /account ${a.name}`
+      L.push([
+        { text: isThis ? '● ' : '○ ', style: { fg: isThis ? C.green : C.faint } },
+        { text: a.name, style: { bold: true, fg: isThis ? C.green : C.white }, ...(isThis ? {} : { action: go }) },
+        { text: clip([a.email, a.plan, a.org].filter(Boolean).map(x => ` · ${x}`).join(''), Math.max(0, w - 2 - cells(a.name) - cells(tail))), style: { fg: C.gray } },
+        isThis ? { text: tail, style: { fg: C.faint, italic: true } } : { text: tail, style: { fg: C.cyan }, action: go },
+      ])
+    }
+    L.push(...wrap([{ text: all.length > 1 ? '/account <name> starts a new session here as that account; clued --account <name> in a shell. ' : '', style: { fg: C.gray } }, { text: '/login add', style: { fg: C.cyan }, action: () => auth.command('login', 'add') }, { text: ' adds another, with a sign-in of its own.', style: { fg: C.gray } }], w))
+    return L
+  } })
+  localCtx().shown(card)
+}
 
 // ---- Notifications: a system notification, with a sound, each time Claude waits on you -----------
 
@@ -2527,6 +2623,7 @@ function start(resume?: string) {
   if (resume) {
     S.sessionId = resume
     S.kept = loadKept(resume, cwd)
+    S.kept.account = account.name
     const history = readHistory(cwd, resume, S.kept.starts)
     S.turns = history.turns
     S.historyFrom = history.from
@@ -2733,6 +2830,12 @@ function onEvent(e: ClaudeEvent) {
     }
     case 'hello':
       S.models = parseModels(e.info.models)
+      // Who this account is signed in as, for the lists (clued ls, the picker, /account).
+      if (e.info.account?.email)
+        try {
+          const a = e.info.account
+          noteDetails(account, { email: a.email ?? null, plan: planOf({ subscriptionType: a.subscriptionType ?? null, ...(a.apiKeySource ? { authMethod: 'api_key', apiKeySource: a.apiKeySource } : {}) }), org: a.organization ?? null })
+        } catch {}
       // The effort Claude Code runs with (a flag, your settings or its default), for /model and the status line.
       S.claude?.settings(r => {
         const level = r.ok ? r.response?.applied?.effort : undefined
@@ -2750,6 +2853,8 @@ function onEvent(e: ClaudeEvent) {
           S.kept = kept
           initRead()
         }
+        // The account it runs as, so it opens as that one again (sessionAccount).
+        S.kept.account = account.name
         // At once: a restart (/model) reads it back.
         if (local.settle(S.kept)) saveKept(S.sessionId, S.kept, true)
         sysSession()
@@ -3796,14 +3901,14 @@ function jump(anchor: string) {
 let effortLevel = ''
 let settingsModel = ''
 const statusCommand = (() => {
-  for (const f of [`${cwd}/.claude/settings.local.json`, `${cwd}/.claude/settings.json`, `${homedir()}/.claude/settings.json`]) {
+  for (const f of [`${cwd}/.claude/settings.local.json`, `${cwd}/.claude/settings.json`, `${claudeHome()}/settings.json`]) {
     try {
       const s = JSON.parse(readFileSync(f, 'utf8'))
       if (!effortLevel && typeof s.effortLevel === 'string') effortLevel = s.effortLevel
       if (!settingsModel && typeof s.model === 'string') settingsModel = s.model
     } catch {}
   }
-  for (const f of [`${cwd}/.claude/settings.local.json`, `${cwd}/.claude/settings.json`, `${homedir()}/.claude/settings.json`]) {
+  for (const f of [`${cwd}/.claude/settings.local.json`, `${cwd}/.claude/settings.json`, `${claudeHome()}/settings.json`]) {
     try {
       const s = JSON.parse(readFileSync(f, 'utf8'))
       if (s.statusLine?.command) return String(s.statusLine.command)
@@ -3855,6 +3960,13 @@ function cycleMode() {
  * line starting at column `x` (0-based), so its words can be clicked.
  */
 function modeRow(width: number, row = 0, x = 0): string {
+  // With several accounts, the one this session runs as comes first.
+  const name = manyAccounts && width >= 40 ? clip(account.name, 16) : ''
+  if (!name) return modeRowOf(width, row, x)
+  const lead = ` ${name} ·`
+  return `${sgr({ fg: C.cyan })}${lead}${sgr()}${modeRowOf(width - cells(lead), row, x + cells(lead))}`
+}
+function modeRowOf(width: number, row = 0, x = 0): string {
   const m = MODES[S.permissionMode || 'default'] ?? { label: `⏵⏵ ${S.permissionMode} mode on`, fg: C.yellow }
   // Never wider than the chat: a wrapped last row would scroll the whole screen.
   const label = clip(` ${m.label}`, width)
@@ -5301,7 +5413,7 @@ function localCtx(): LocalCtx {
     ] }),
     copy: (text, note) => copyText(text, note),
     toast,
-    account: done => auth.account(done),
+    account: done => auth.account(line => done(line ? accountLine(line) : line)),
     permissionMode: S.permissionMode,
     setMode: mode => {
       if (!S.claude) start(S.sessionId || undefined)
@@ -5466,6 +5578,10 @@ function runCommand(text: string): boolean {
     case 'clear':
       start()
       toast('New session.')
+      return true
+    case 'account':
+      if (arg) switchAccount(arg)
+      else showAccounts()
       return true
     case 'resume':
       S.picker = { sessions: listSessions(cwd), at: 0 }
@@ -6308,8 +6424,14 @@ function startSuccessor() {
       if (startArgs[i + 1] && !startArgs[i + 1]!.startsWith('-')) i++
       continue
     }
+    // The account it runs as now (/account may have changed it).
+    if (a === '--account') {
+      i++
+      continue
+    }
     keep.push(a)
   }
+  if (findAccount(account.name)) keep.push('--account', account.name)
   try {
     const log = openSync(logPath(dir, SERVE!), 'w', 0o600)
     const child = spawn(process.execPath, ['--no-warnings', fileURLToPath(import.meta.url), '--serve', SERVE!, ...keep, ...(S.sessionId ? ['--resume', S.sessionId] : [])], { cwd, env: process.env, detached: true, stdio: ['ignore', log, log] })
@@ -6515,7 +6637,7 @@ function entryState(was: Entry): Partial<Entry> {
   const ask = S.asks[0]
   const waitText = S.permissions[0] ? `Claude wants to use ${S.permissions[0].tool}` : ask ? ask.questions[ask.at]?.question : S.box.waiting[0]?.question
   const title = S.turns.find(t => t.text.trim())?.text.trim().split('\n')[0]!.slice(0, 80)
-  return { ...(updater.startHead ? { commit: updater.startHead } : {}), ...(rss ? { rss } : {}), state, stateSince: state === was.state ? was.stateSince ?? Date.now() : Date.now(), unread: S.box.unread.length, costUsd: S.costUsd, ...(busy ? { busy } : { busy: undefined }), ...(waitText ? { waitText: waitText.split('\n')[0]!.slice(0, 200) } : { waitText: undefined }), ...(title ? { title } : {}) }
+  return { ...(account.dir ? { account: account.name } : { account: undefined }), ...(updater.startHead ? { commit: updater.startHead } : {}), ...(rss ? { rss } : {}), state, stateSince: state === was.state ? was.stateSince ?? Date.now() : Date.now(), unread: S.box.unread.length, costUsd: S.costUsd, ...(busy ? { busy } : { busy: undefined }), ...(waitText ? { waitText: waitText.split('\n')[0]!.slice(0, 200) } : { waitText: undefined }), ...(title ? { title } : {}) }
 }
 
 /** The entry with what changed, written whole (at most once a second); this holder claims its session. */

@@ -127,6 +127,9 @@ test('clued in a folder: its one session, a choice of several, clued new; -c att
     assert.match(s, /n\s+a new session here/)
     app.type('1')
     await app.waitIdle('Postgres, I would say.')
+    // Its keys reach it (the question paused the window's input).
+    await app.send('after the choice')
+    await app.waitIdle('Echo: after the choice')
     const attached = await entryWhere(app, e => e.attached)
     assert.equal(attached.hid, first!.hid)
     assert.equal(attached.sessionId, sid)

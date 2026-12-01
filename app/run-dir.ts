@@ -96,6 +96,8 @@ export type Entry = {
   rss?: number
   /** An ended one that stopped on an error: the error. */
   error?: string
+  /** The Claude account it runs as (app/accounts.ts); none: the default one. */
+  account?: string
 }
 
 const entryPath = (dir: string, hid: string) => join(dir, `${hid}.json`)

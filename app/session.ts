@@ -4,6 +4,7 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { writeAtomic } from './atomic.ts'
+import { claudeHome } from './accounts.ts'
 import { eachLine, eachLineBack, MAX_LINE, readText, wholeLine } from './jsonl.ts'
 import type { LineInfo } from './jsonl.ts'
 import { toolImages } from './tool-images.ts'
@@ -201,6 +202,8 @@ export type Kept = {
   artifacts?: ArtKept
   /** The PRs Claude opened (claude-prs.ts), by link: their status as gh last gave it, and whether you marked one done. */
   prs?: Record<string, PrKept>
+  /** The Claude account it runs as (app/accounts.ts): where to look first when it opens again. */
+  account?: string
 }
 
 /**
@@ -263,9 +266,9 @@ export function loadKept(sessionId: string, cwd: string): Kept {
   } catch {
     // First time in the app: take the threads the mod kept for this project, if any.
     try {
-      const store = readdirSync(`${HOME}/.claude/plugins/store`).find(f => (f.startsWith('clued_') || f.startsWith('threadline_')))
+      const store = readdirSync(`${claudeHome()}/plugins/store`).find(f => (f.startsWith('clued_') || f.startsWith('threadline_')))
       if (store) {
-        const all = JSON.parse(readFileSync(`${HOME}/.claude/plugins/store/${store}`, 'utf8')) as Record<string, any>
+        const all = JSON.parse(readFileSync(`${claudeHome()}/plugins/store/${store}`, 'utf8')) as Record<string, any>
         const v = all[`board:${cwd}`]
         const b = (v && 'value' in v ? v.value : v) as Board | undefined
         if (b?.threads) return { ...empty, board: { ...emptyBoard(), ...b } }
@@ -289,13 +292,14 @@ export function saveKept(sessionId: string, kept: Kept, now = false) {
 
 // ---- Claude Code's session files ------------------------------------------------
 
-export const projectDir = (cwd: string) => `${HOME}/.claude/projects/${cwd.replace(/[^a-zA-Z0-9]/g, '-')}`
+/** Claude Code's folder for `cwd`'s sessions, in the config folder of the account this runs as (`base`). */
+export const projectDir = (cwd: string, base = claudeHome()) => `${base}/projects/${cwd.replace(/[^a-zA-Z0-9]/g, '-')}`
 
 export type SessionInfo = { id: string; mtime: number; title: string }
 
 /** This folder's sessions, newest first. */
-export function listSessions(cwd: string): SessionInfo[] {
-  const dir = projectDir(cwd)
+export function listSessions(cwd: string, base = claudeHome()): SessionInfo[] {
+  const dir = projectDir(cwd, base)
   if (!existsSync(dir)) return []
   const out: SessionInfo[] = []
   for (const f of readdirSync(dir)) {
