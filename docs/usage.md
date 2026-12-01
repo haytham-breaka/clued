@@ -199,6 +199,10 @@ GitHub takes images only by a drop or a paste on its page, so they aren't in the
 
 From the shell, `clued feedback [text]` asks for the same in turn (the description and the images end with an empty line), prints the diagnostics and asks whether they go, prints the preview under the same warning (and asks again for what it flags), and opens the page after a `y`.
 
+## Keeping it running in the background (to try)
+
+Set `CLUED_BACKGROUND=1` before you start clued to try it: the app then runs in a process of its own, and the window shows it. Closing the window (or an SSH connection dropping) leaves the session running, Claude's turn included, and `clued attach <id>` in any window brings it back, drawn for that terminal. The id is in the line clued prints as it leaves a window, and in `~/.clued/run/`. A second window attaching takes the session from the first, which gets its terminal back with a word on where clued went. `/exit` stops the session, as before. It isn't on by default yet; the commands to list and stop sessions running in the background come with it.
+
 ## Updates
 
 clued runs straight from its git clone, so a running clued keeps the code it started with until you `/reload`. It never reloads by itself: a reload stops the agents and background commands that are running (they show ■ stopped, with ▶ continue).

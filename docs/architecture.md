@@ -34,6 +34,7 @@ The chat comes from Claude Code's own session file (under `~/.claude/projects/`)
 - `bug/<time>/`: the images of a `/feedback` report, copied there to drag into the issue on GitHub. Deleted after 7 days.
 - `reviews.json`: the files you marked viewed in `/review`, per pull request and its head commit (the latest 200 pull requests).
 - `reload`: the session id, for a moment during `/reload`.
+- `run/`: the sessions kept running in the background (`CLUED_BACKGROUND=1`): each one's socket, its `.json` and its log (errors only, never what you or Claude wrote), gone when it stops (the log kept after an error).
 - `update.json`: when clued last checked GitHub for a newer version, and whether it could; and `"follow": "main"` after `/update main` (see [updates](usage.md#updates)).
 
 Apart from that trimming (and `reload`, gone once the app is back), clued never deletes any of these itself. To change the limits, set these before you start clued (0 turns a limit off):
@@ -47,6 +48,7 @@ To remove everything clued keeps, delete `~/.clued`; your sessions stay in Claud
 ## Processes
 
 - `bin/clued` is a bash loop around `node app/main.ts`. `/reload` exits with code 75, and the loop starts the app again on the same session. `clued update` runs `app/update-cli.ts` instead.
+- Kept running in the background (`CLUED_BACKGROUND=1`, to try): `bin/clued` runs `app/attach.ts`, the window's client, instead. It starts the app as a holder, `node app/main.ts --serve <id>`, in a session of its own (no terminal, so closing the window never hangs it up), its output in `~/.clued/run/<id>.log`; and connects to it through a Unix socket, `~/.clued/run/<id>.sock`. The client passes the keys in and the frames out (`app/wire.ts`: a type, a length, a payload); the app sees either its own terminal or the window's (`app/term.ts`), and sets up each window that attaches from that window's own environment (images, keys, right-to-left text, Windows Terminal's tab, the clipboard). `~/.clued/run/` is 0700 and checked (yours, not a symlink); each holder's `<id>.json` (0600) has its pid, folder, session and the token a window must show to attach. One window at a time: a second takes over. If no holder can start, the app runs in the window as before.
 - Updates (`app/update.ts`): the commit clued started on, compared with the clone's HEAD when its ref files' stamp changes (a stat a minute); the daily `git fetch`, and `/update`'s `git merge --ff-only`, run in a session of their own with `GIT_TERMINAL_PROMPT=0` and no askpass, so git can never ask anything on clued's terminal.
 - `/btw` runs a second Claude Code, forked from the session with `--fork-session` and `--no-session-persistence`, so the side question never enters the session itself.
 - `/plugin` runs Claude Code's own `claude plugin` CLI, then the session reloads its plugins.

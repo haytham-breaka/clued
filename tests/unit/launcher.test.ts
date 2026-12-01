@@ -31,6 +31,8 @@ function sandbox() {
   }
   fake('node', [
     `echo "\${NODE_COMPILE_CACHE:-}|\${CLUED_COMPILE_CACHE:-}" >> '${dir}/env.log'`,
+    // The background client (CLUED_BACKGROUND=1): FAKE_ATTACH_EXIT, 76 for "run it in this window".
+    `case "$*" in *attach.ts*) exit "\${FAKE_ATTACH_EXIT:-0}" ;; esac`,
     `n=$(grep -c '^node' '${log}')`,
     'if [ "$n" -le "${FAKE_RELOADS:-0}" ]; then mkdir -p "$HOME/.clued"; printf "%s" "${FAKE_RELOAD_ID:-s$n}" > "$HOME/.clued/reload"; exit 75; fi',
     'exit "${FAKE_EXIT:-0}"',
@@ -83,6 +85,26 @@ describe(`launchers (${execFileSync(BASH, ['-c', 'echo "bash $BASH_VERSION"'], {
       s.run('clued', [], { XDG_CACHE_HOME: '/tmp/xdg' })
       s.run('clued', [], { NODE_COMPILE_CACHE: '/tmp/mine' })
       assert.deepEqual(s.envs(), ['/tmp/xdg/clued/node|1', '/tmp/mine|'])
+    } finally {
+      s.done()
+    }
+  })
+
+  test('CLUED_BACKGROUND=1: clued runs the background client with its flags; 76 from it runs the app in the window', () => {
+    const s = sandbox()
+    try {
+      const ATTACH = `node [--no-warnings] [${REPO}/app/attach.ts]`
+      let r = s.run('clued', ['--model', 'opus'], { CLUED_BACKGROUND: '1', FAKE_ATTACH_EXIT: '4' })
+      assert.equal(r.status, 4)
+      assert.deepEqual(r.calls, [`${ATTACH} [--model] [opus]`])
+      r = s.run('clued', ['attach', 'abcdefgh'], { CLUED_BACKGROUND: '1' })
+      assert.equal(r.status, 0)
+      assert.deepEqual(r.calls, [`${ATTACH} [attach] [abcdefgh]`])
+      r = s.run('clued', ['-c'], { CLUED_BACKGROUND: '1', FAKE_ATTACH_EXIT: '76', FAKE_EXIT: '5' })
+      assert.equal(r.status, 5)
+      assert.deepEqual(r.calls, [`${ATTACH} [-c]`, `${MAIN} [-c]`])
+      // With the compile cache, as the app.
+      assert.equal(s.envs()[0], `${s.home}/.cache/clued/node|1`)
     } finally {
       s.done()
     }

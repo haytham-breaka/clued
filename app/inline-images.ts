@@ -154,7 +154,7 @@ export type Opts = {
 }
 
 export class InlineImages {
-  protocol: Protocol
+  protocol: Protocol = 'off'
   /** A cell's size in pixels: asked of the terminal; 10 × 20 (Windows Terminal's for Sixel) until it answers. */
   cell = { w: 10, h: 20 }
   private fixedCell = false
@@ -175,16 +175,31 @@ export class InlineImages {
 
   constructor(opts: Opts = {}) {
     this.opts = opts
-    const env = opts.env ?? process.env
+    this.detect(opts.env ?? process.env)
+    this.renders = opts.renders ?? new Renders(opts.cache ?? join(homedir(), '.clued', 'cache'), () => this.changed())
+  }
+
+  /** The protocol and cell size from a terminal's environment (what isn't there is asked: queries). */
+  private detect(env: Record<string, string | undefined>) {
     const found = detectProtocol(env)
     this.asking = found === 'query'
     this.protocol = found === 'query' ? 'off' : found
     const fixed = env.CLUED_IMAGE_CELL?.match(/^(\d+)x(\d+)$/)
-    if (fixed && Number(fixed[1]) > 0 && Number(fixed[2]) > 0) {
-      this.cell = { w: Number(fixed[1]), h: Number(fixed[2]) }
-      this.fixedCell = true
-    }
-    this.renders = opts.renders ?? new Renders(opts.cache ?? join(homedir(), '.clued', 'cache'), () => this.changed())
+    this.fixedCell = !!fixed && Number(fixed[1]) > 0 && Number(fixed[2]) > 0
+    this.cell = this.fixedCell ? { w: Number(fixed![1]), h: Number(fixed![2]) } : { w: 10, h: 20 }
+    this.gotCell = false
+  }
+
+  /**
+   * Another terminal (a window attached to clued running in the background): its protocol and cell
+   * size learned again, and nothing taken as on its screen or sent to it (kitty's images go again).
+   */
+  retarget(env: Record<string, string | undefined>) {
+    this.detect(env)
+    this.placed.clear()
+    this.sent.clear()
+    this.reset()
+    this.changed()
   }
 
   private changed() {

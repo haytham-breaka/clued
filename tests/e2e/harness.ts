@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cells } from '../../app/text.ts'
+import { entries, pidAlive, runDir } from '../../app/run-dir.ts'
+import type { Entry } from '../../app/run-dir.ts'
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const FAKE = join(REPO, 'tests', 'e2e', 'fake-claude.ts')
@@ -35,6 +37,12 @@ export type LaunchOpts = {
    * status stays the app's.
    */
   leftover?: boolean
+  /**
+   * Kept running in the background: the pane runs the window's client (app/attach.ts), which starts the
+   * app as a holder of its own (main.ts --serve). holders() lists them, hangup() closes the window,
+   * reattach() attaches another; stop() stops every holder too.
+   */
+  served?: boolean
 }
 
 export type App = Awaited<ReturnType<typeof launch>>
@@ -126,17 +134,25 @@ export async function launch(opts: LaunchOpts = {}) {
   const reader = join(dir, 'leftover.mjs')
   if (opts.leftover) writeFileSync(reader, `import { writeFileSync } from 'node:fs'\nlet got = ''\nprocess.stdin.setRawMode(true)\nprocess.stdin.on('data', d => { got += d })\nsetTimeout(() => { writeFileSync(${JSON.stringify(join(dir, 'leftover.log'))}, got); process.exit(0) }, 800)\n`)
   const then = opts.leftover ? `; s=$?; ${q(process.execPath)} ${q(reader)}; exit $s` : ''
-  const cmd = `cd ${q(work)} && ${then ? '' : 'exec '}env -u TERM_PROGRAM -u KITTY_WINDOW_ID -u WT_SESSION ${envArgs} node --no-warnings ${q(join(REPO, 'app', 'main.ts'))} ${args}${then}`
+  // E2E_SERVED=1: every test runs the app kept in the background, as the window's client (parity),
+  // except those that say served: false.
+  const served = opts.served ?? process.env.E2E_SERVED === '1'
+  const entry = join(REPO, 'app', served ? 'attach.ts' : 'main.ts')
+  const command = (envArgs: string, args: string, then = '') => `cd ${q(work)} && ${then ? '' : 'exec '}env -u TERM_PROGRAM -u KITTY_WINDOW_ID -u WT_SESSION ${envArgs} node --no-warnings ${q(entry)} ${args}${then}`
+  const cmd = command(envArgs, args, then)
   const tmuxEnv = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', TERM: 'xterm-256color', SHELL: '/bin/sh', ...(process.env.TZ ? { TZ: process.env.TZ } : {}) }
   const tmux = (...a: string[]) => execFileSync('tmux', ['-u', '-S', join(dir, 'tmux.sock'), '-f', '/dev/null', ...a], { encoding: 'utf8', env: tmuxEnv })
   // remain-on-exit keeps the pane (and its exit status) once the app quits; set-clipboard on puts
   // what the app copies (OSC 52) in a tmux buffer, for clipboard().
   tmux('start-server', ';', 'set-option', '-g', 'remain-on-exit', 'on', ';', 'set-option', '-g', 'set-clipboard', 'on', ';', 'new-session', '-d', '-x', String(W), '-y', String(H), cmd)
-  const pid = Number(tmux('display-message', '-p', '#{pane_pid}').trim())
+  // The pane the test looks at and types in: the first window's, or the last one reattach() opened.
+  let pane = tmux('display-message', '-p', '#{pane_id}').trim()
+  let pid = Number(tmux('display-message', '-t', pane, '-p', '#{pane_pid}').trim())
   // Everything the app writes, raw: what it prints as it quits doesn't stay on tmux's screen.
-  tmux('pipe-pane', '-O', `cat > ${q(join(dir, 'output.log'))}`)
+  let outLog = join(dir, 'output.log')
+  tmux('pipe-pane', '-t', pane, '-O', `cat > ${q(outLog)}`)
 
-  const screen = () => tmux('capture-pane', '-p').replace(/\s+$/gm, '')
+  const screen = () => tmux('capture-pane', '-t', pane, '-p').replace(/\s+$/gm, '')
   /**
    * The screen, and whether it is a whole frame. The app writes each frame at once, top row to bottom
    * row with the cursor hidden, then shows the cursor in the input box (none while a permission prompt
@@ -145,39 +161,59 @@ export async function launch(opts: LaunchOpts = {}) {
    * hidden on a row above the last. Both come from one tmux command: tmux takes in nothing between.
    */
   const capture = () => {
-    const o = tmux('display-message', '-p', '#{cursor_flag} #{cursor_y} #{pane_height}', ';', 'capture-pane', '-p')
+    const o = tmux('display-message', '-t', pane, '-p', '#{cursor_flag} #{cursor_y} #{pane_height}', ';', 'capture-pane', '-t', pane, '-p')
     const nl = o.indexOf('\n')
     const [shown, y, h] = o.slice(0, nl).split(' ').map(Number)
     return { isWhole: shown === 1 || y === h! - 1, screen: o.slice(nl + 1).replace(/\s+$/gm, '') }
   }
   const lines = () => screen().split('\n')
   /** The screen with its colours: each row's SGR escapes as tmux keeps them. */
-  const styled = () => tmux('capture-pane', '-e', '-p').split('\n')
+  const styled = () => tmux('capture-pane', '-t', pane, '-e', '-p').split('\n')
 
   let lastClick = { row: 0, col: 0 }
+  let windows = 0
+  /** Every holder this test started, stopped (SIGTERM, then SIGKILL after 10 s), and waited for. */
+  const stopHolders = async () => {
+    const hs = entries(runDir(home)).filter(h => pidAlive(h.pid))
+    for (const h of hs) {
+      try {
+        process.kill(h.pid, 'SIGTERM')
+      } catch {}
+    }
+    const until = Date.now() + 10_000
+    while (hs.some(h => pidAlive(h.pid)) && Date.now() < until) await sleep(50)
+    for (const h of hs.filter(h => pidAlive(h.pid))) {
+      try {
+        process.kill(h.pid, 'SIGKILL')
+      } catch {}
+    }
+  }
   const app = {
     dir,
     home,
     work,
-    pid,
+    /** The pid of the pane's process: the app, or (served) its window's client. */
+    get pid() {
+      return pid
+    },
     screen,
     lines,
     styled,
     /** Types text as keys, literally. */
     type(text: string) {
-      tmux('send-keys', '-l', text)
+      tmux('send-keys', '-t', pane, '-l', text)
     },
     /** tmux key names: Enter, Escape, C-o, M-Up… */
     keys(...k: string[]) {
-      tmux('send-keys', ...k)
+      tmux('send-keys', '-t', pane, ...k)
     },
     /** Makes the window `w` × `h` cells, as dragging its corner does. */
     resize(w: number, h: number) {
-      tmux('resize-window', '-x', String(w), '-y', String(h))
+      tmux('resize-window', '-t', pane, '-x', String(w), '-y', String(h))
     },
     /** Raw bytes to the app (escape sequences: mouse, focus, paste). */
     raw(s: string) {
-      tmux('send-keys', '-l', s)
+      tmux('send-keys', '-t', pane, '-l', s)
     },
     async send(text: string) {
       app.type(text)
@@ -233,15 +269,24 @@ export async function launch(opts: LaunchOpts = {}) {
         return { text: texts[0] ?? '', note: texts[1] ?? '', images: blocks.filter(b => b.type === 'image').length }
       })
     },
-    /** What the app wrote to the terminal so far, escape sequences and all. */
-    output: () => readIf(join(dir, 'output.log')),
+    /** What the app wrote to the terminal so far, escape sequences and all (the pane looked at). */
+    output: () => readIf(outLog),
+    /** Waits until what was written to the pane looked at matches `re` (what is printed after the app leaves the alternate screen doesn't stay on tmux's screen). */
+    async waitOutput(re: RegExp, ms = WAIT_MS) {
+      const until = Date.now() + ms
+      while (Date.now() < until) {
+        if (re.test(app.output())) return app.output()
+        await sleep(50)
+      }
+      throw new Error(`Timed out waiting for ${re} in the output:\n${JSON.stringify(app.output().slice(-2000))}`)
+    },
     /** Where the terminal's cursor is: 1-based row and column, in cells. */
     cursor(): { row: number; col: number } {
-      const [x, y] = tmux('display-message', '-p', '#{cursor_x} #{cursor_y}').trim().split(' ').map(Number)
+      const [x, y] = tmux('display-message', '-t', pane, '-p', '#{cursor_x} #{cursor_y}').trim().split(' ').map(Number)
       return { row: y! + 1, col: x! + 1 }
     },
     /** The window title the app set (OSC 2). */
-    title: () => tmux('display-message', '-p', '#{pane_title}').trim(),
+    title: () => tmux('display-message', '-t', pane, '-p', '#{pane_title}').trim(),
     /** The text the app last copied (through OSC 52), '' when none. */
     clipboard(): string {
       try {
@@ -362,7 +407,7 @@ export async function launch(opts: LaunchOpts = {}) {
     },
     /** Whether the app has exited, and its exit status. */
     exitStatus(): number | undefined {
-      const [dead, status] = tmux('display-message', '-p', '#{pane_dead} #{pane_dead_status}').trim().split(' ')
+      const [dead, status] = tmux('display-message', '-t', pane, '-p', '#{pane_dead} #{pane_dead_status}').trim().split(' ')
       // The pane can read as dead a moment before its status is filled in.
       if (dead === '1' && status) return Number(status)
       // tmux 3.2 sometimes leaves the exited app unreaped for a long while. A zombie's exit status is
@@ -382,9 +427,48 @@ export async function launch(opts: LaunchOpts = {}) {
       }
       throw new Error('The app did not exit.')
     },
+    /** The holders running in the background (served), oldest first: their entries in the run folder. */
+    holders(): Entry[] {
+      return entries(runDir(home))
+    },
+    /** Waits until `n` holders are running. */
+    async waitHolders(n: number, ms = WAIT_MS): Promise<Entry[]> {
+      const until = Date.now() + ms
+      while (Date.now() < until) {
+        const hs = app.holders().filter(h => pidAlive(h.pid))
+        if (hs.length === n) return hs
+        await sleep(50)
+      }
+      throw new Error(`Not ${n} holders: ${JSON.stringify(app.holders())}`)
+    },
+    /** The window closed (served): its client gets a hangup, as when a terminal window is closed. */
+    hangup() {
+      process.kill(pid, 'SIGHUP')
+    },
+    /**
+     * Another window, in the same tmux server, HOME and folder: `args` for the client (attach <hid>…),
+     * `env` over the first window's (another TERM_PROGRAM, WT_SESSION…). The test looks at it from now on.
+     */
+    reattach(more: { args?: string[]; env?: Record<string, string>; width?: number; height?: number } = {}) {
+      const e = Object.entries({ ...env, ...more.env }).map(([k, v]) => `${k}=${q(v)}`).join(' ')
+      const n = ++windows
+      pane = tmux('new-window', '-P', '-F', '#{pane_id}', command(e, (more.args ?? []).map(q).join(' '))).trim()
+      if (more.width || more.height) tmux('resize-window', '-t', pane, '-x', String(more.width ?? W), '-y', String(more.height ?? H))
+      pid = Number(tmux('display-message', '-t', pane, '-p', '#{pane_pid}').trim())
+      outLog = join(dir, `output-${n}.log`)
+      tmux('pipe-pane', '-t', pane, '-O', `cat > ${q(outLog)}`)
+    },
+    /** Looks at (and types in) the first window again, or the nth reattach() opened. */
+    look(n = 0) {
+      outLog = join(dir, n ? `output-${n}.log` : 'output.log')
+      pane = tmux('display-message', '-t', `:${n}`, '-p', '#{pane_id}').trim()
+      pid = Number(tmux('display-message', '-t', pane, '-p', '#{pane_pid}').trim())
+    },
     /** Quits the app (so it writes its coverage), stops tmux and removes the temp dir. */
     async stop() {
       try {
+        // Holders first: each quits as on SIGTERM, writes its coverage, and its window's client exits.
+        await stopHolders()
         if (app.exitStatus() == null) {
           try {
             process.kill(pid, 'SIGTERM')

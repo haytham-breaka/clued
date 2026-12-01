@@ -1,0 +1,161 @@
+// Where the sessions that keep running in the background are found: ~/.clued/run/. Each holder (the
+// clued that keeps a session running, app/main.ts --serve) has three files there, named by its id:
+//
+//   <hid>.sock   the Unix socket a window attaches through (0600)
+//   <hid>.json   what `clued` and `clued ls` read without asking it: its pid, folder, session, state,
+//                and the token a window must show to attach (0600, written whole: atomic.ts)
+//   <hid>.log    what it prints (errors), never message text; started again each time it starts
+//
+// The folder is the barrier: 0700, owned by you, not a symlink, else clued refuses to use it. A socket
+// path longer than a Unix socket takes (104 bytes on macOS) goes to $XDG_RUNTIME_DIR/clued or
+// /tmp/clued-<uid> instead, checked the same way; its .json says where.
+
+import { randomBytes } from 'node:crypto'
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { connect } from 'node:net'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { writeAtomic } from './atomic.ts'
+
+/** A holder's id: 8 characters of base32, lower case (what a clued-focus: link may carry, too). */
+export const HID = /^[a-z2-7]{8}$/
+const B32 = 'abcdefghijklmnopqrstuvwxyz234567'
+
+/** A new holder id: 40 random bits. */
+export function newHid(): string {
+  const b = randomBytes(5)
+  let bits = 0n
+  for (const x of b) bits = (bits << 8n) | BigInt(x)
+  let s = ''
+  for (let i = 7; i >= 0; i--) s += B32[Number((bits >> BigInt(i * 5)) & 31n)]
+  return s
+}
+
+/** The token a window shows in its hello: 32 random bytes, as hex. */
+export const newToken = () => randomBytes(32).toString('hex')
+
+export const runDir = (home = homedir()) => join(home, '.clued', 'run')
+
+const uid = () => process.getuid?.() ?? -1
+
+/**
+ * Makes `dir` (0700) if it isn't there, and checks it is safe to keep sockets in: a real folder (not a
+ * symlink), yours, that no one else can read or write. A folder of yours with looser permissions is
+ * tightened; anything else throws.
+ */
+export function ensureDir(dir: string) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const st = lstatSync(dir)
+  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`${dir} is not a folder`)
+  if (uid() >= 0 && st.uid !== uid()) throw new Error(`${dir} belongs to someone else`)
+  if (st.mode & 0o077) chmodSync(dir, 0o700)
+}
+
+/** The longest socket path used: macOS takes 104 bytes, Linux 108. */
+export const MAX_SOCK = 100
+
+/** Where holder `hid`'s socket goes: in the run folder, or a shorter folder when that path is too long. */
+export function sockPath(dir: string, hid: string, env: Record<string, string | undefined> = process.env): string {
+  const p = join(dir, `${hid}.sock`)
+  if (Buffer.byteLength(p) <= MAX_SOCK) return p
+  const alt = env.XDG_RUNTIME_DIR ? join(env.XDG_RUNTIME_DIR, 'clued') : `/tmp/clued-${uid()}`
+  ensureDir(alt)
+  return join(alt, `${hid}.sock`)
+}
+
+/** What a holder says about itself in <hid>.json. */
+export type Entry = {
+  hid: string
+  pid: number
+  /** The folder it runs in (its real path). */
+  cwd: string
+  sock: string
+  token: string
+  /** The wire's version it speaks (wire.ts). */
+  v: number
+  startedAt: number
+  attached: boolean
+  sessionId?: string
+  title?: string
+  state?: 'working' | 'waiting' | 'done' | 'idle'
+  costUsd?: number
+  lastChangeAt?: number
+  /** The clued commit it runs. */
+  commit?: string
+}
+
+const entryPath = (dir: string, hid: string) => join(dir, `${hid}.json`)
+export const logPath = (dir: string, hid: string) => join(dir, `${hid}.log`)
+
+export function writeEntry(dir: string, e: Entry) {
+  writeAtomic(entryPath(dir, e.hid), JSON.stringify(e), 0o600)
+}
+
+/** Holder `hid`'s entry; undefined when there is none, or it isn't one. */
+export function readEntry(dir: string, hid: string): Entry | undefined {
+  if (!HID.test(hid)) return undefined
+  try {
+    const e = JSON.parse(readFileSync(entryPath(dir, hid), 'utf8'))
+    return e && e.hid === hid && Number.isInteger(e.pid) && typeof e.sock === 'string' && typeof e.token === 'string' ? e : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Every holder's entry in the run folder, oldest first. */
+export function entries(dir: string): Entry[] {
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return []
+  }
+  return names
+    .filter(n => n.endsWith('.json'))
+    .map(n => readEntry(dir, n.slice(0, -5)))
+    .filter((e): e is Entry => !!e)
+    .sort((a, b) => a.startedAt - b.startedAt)
+}
+
+/** A holder's files gone: its entry, its socket and (unless `keepLog`) its log. */
+export function removeEntry(dir: string, e: Pick<Entry, 'hid' | 'sock'>, keepLog = false) {
+  for (const p of [entryPath(dir, e.hid), e.sock, ...(keepLog ? [] : [logPath(dir, e.hid)])]) rmSync(p, { force: true })
+}
+
+/** Whether a process with this pid is there (one of someone else's counts). */
+export function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/** Whether something listens on this socket (a connection made, then closed at once). */
+export function canConnect(sock: string, ms = 1000): Promise<boolean> {
+  return new Promise(resolve => {
+    const c = connect(sock)
+    const done = (ok: boolean) => {
+      clearTimeout(timer)
+      c.destroy()
+      resolve(ok)
+    }
+    const timer = setTimeout(() => done(false), ms)
+    c.on('connect', () => done(true))
+    c.on('error', () => done(false))
+  })
+}
+
+/** Whether a holder still runs: its pid is alive and its socket answers (a pid can be reused). */
+export async function isLive(e: Entry): Promise<boolean> {
+  return pidAlive(e.pid) && (await canConnect(e.sock))
+}
+
+/** The holders that still run; the files of those that don't are removed. */
+export async function sweep(dir: string): Promise<Entry[]> {
+  const all = entries(dir)
+  const live = await Promise.all(all.map(isLive))
+  all.forEach((e, i) => live[i] || removeEntry(dir, e))
+  return all.filter((_, i) => live[i])
+}

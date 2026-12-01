@@ -12,7 +12,7 @@
 import './migrate.ts'
 import { randomUUID } from 'node:crypto'
 import { execFile, spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { homedir, release, userInfo } from 'node:os'
 import { dirname } from 'node:path'
 import {
@@ -90,9 +90,15 @@ import type { Agent, AgentEntry } from './panel.ts'
 import type { Kept, SessionInfo, Turn } from './session.ts'
 import { C, cellText, cells, charCells, clip, clipLine, fitHint, lineCells, markCells, pad, sgr, wrap } from './text.ts'
 import { ALIASES, commandEnd, menuNames, menuRows, styleHead, styleLaidHead } from './command.ts'
-import { bidiMode, bidiSpan, cursorCell, hasRtl, holdColumns, indexAt, inputRow, LTR_BLANK, modeSequences, paragraphDir } from './bidi.ts'
+import { bidiMode, bidiSpan, cursorCell, detectArabic, detectMode, hasRtl, holdColumns, indexAt, inputRow, LTR_BLANK, modeSequences, paragraphDir, setArabicMode, setBidiMode } from './bidi.ts'
 import type { Hint, Line, Span } from './text.ts'
 import { KeyProtocol, SHIFT_ENTER, keysMode, normalizeKey } from './keys.ts'
+import { serve, TtyTerm } from './term.ts'
+import type { SocketTerm, Term } from './term.ts'
+import { ensureDir, HID, logPath, newToken, removeEntry, runDir, sockPath, writeEntry } from './run-dir.ts'
+import type { Entry } from './run-dir.ts'
+import { VERSION as WIRE_VERSION } from './wire.ts'
+import type { Bye } from './wire.ts'
 
 // ---- Options ---------------------------------------------------------------------
 
@@ -103,6 +109,15 @@ if (process.env.CLUED_COMPILE_CACHE) {
 }
 const cwd = process.cwd()
 const argv = process.argv.slice(2)
+/**
+ * Kept running in the background (app/attach.ts started it as `main.ts --serve <hid> …`): this is a
+ * holder, whose terminal is whichever window is attached (app/term.ts), if any.
+ */
+const SERVE = argv[0] === '--serve' ? argv.splice(0, 2)[1] : undefined
+if (SERVE !== undefined && !HID.test(SERVE)) {
+  console.error(`clued: --serve takes a holder id, not ${JSON.stringify(SERVE)}`)
+  process.exit(2)
+}
 let resumeId: string | undefined
 let wantPicker = false
 const passArgs: string[] = []
@@ -263,7 +278,8 @@ const S = {
   held: [] as Held[],
   /** Searching your messages (Ctrl+F): what was in the box before, put back when you are done. */
   search: null as { text: string; cursor: number } | null,
-  isFocused: true,
+  // Kept running in the background, no window is attached yet: nobody is looking.
+  isFocused: !SERVE,
   box: { unread: [], waiting: [], messages: [] } as Inbox,
   /** Subagents Claude started, by the id of their Agent call. */
   agents: new Map<string, Agent>(),
@@ -324,9 +340,14 @@ let lastInputAt = 0
 /** How recent that must be for /notify on to count you as looking at this tab (CLUED_ACTIVE_MS in the tests). */
 const activeMs = Number(process.env.CLUED_ACTIVE_MS) || ACTIVE_MS
 
-const IS_WT = !!process.env.WT_SESSION
+/**
+ * The environment the terminal is read from: the process's own, or, kept running in the background,
+ * that of the window attached (or last attached) to it (wire.ts withTerm).
+ */
+let termEnv: Record<string, string | undefined> = process.env
+let IS_WT = !!process.env.WT_SESSION
 /** Windows Terminal: this tab's id, ending its title as an invisible tag, so a click on a toast finds the tab. */
-const TAB_ID = IS_WT ? tabId(process.env.WT_SESSION!) : ''
+let TAB_ID = IS_WT ? tabId(process.env.WT_SESSION!) : ''
 const folder = () => cwd.split('/').pop() || cwd
 
 /**
@@ -335,6 +356,7 @@ const folder = () => cwd.split('/').pop() || cwd
  */
 let tabMark = ''
 function markTab() {
+  saveEntry()
   const n = S.box.waiting.length + S.permissions.length + S.asks.length
   const title = `${n ? `✋ ${n} · ` : ''}clued · ${folder()}${TAB_ID ? tabTag(TAB_ID) : ''}`
   if (title === tabMark) return
@@ -414,7 +436,7 @@ const handlerIo = (): HandlerIo => ({
 let handler: Promise<Setup> | undefined
 let handlerDone: Setup | undefined
 function clickHandler(): Promise<Setup> | undefined {
-  if (!TAB_ID || targetOf(process.env, process.platform, IS_WSL) !== 'windows') return undefined
+  if (!TAB_ID || targetOf(termEnv, process.platform, IS_WSL) !== 'windows') return undefined
   return (handler ??= setupClickHandler(handlerIo()).then(r => {
     handlerDone = r
     if (!r.ok) logSend('notify-handler-failed', { error: r.error })
@@ -446,7 +468,7 @@ function sendToast(title: string, body: string, launch?: string) {
  * sound on Linux.
  */
 function notify(title: string, body: string) {
-  const target = targetOf(process.env, process.platform, IS_WSL)
+  const target = targetOf(termEnv, process.platform, IS_WSL)
   if (target === 'kitty' || target === 'osc9') out.write(oscNotification(target, title, body))
   else if (target === 'windows') {
     const h = clickHandler()
@@ -466,7 +488,7 @@ const clock = (t: number) => new Date(t).toTimeString().slice(0, 5)
 
 /** /notify status: where notifications go, and, on Windows, whether the last toast and the click handler worked. */
 function notifyStatus(): string[] {
-  const target = targetOf(process.env, process.platform, IS_WSL)
+  const target = targetOf(termEnv, process.platform, IS_WSL)
   const where = { kitty: "kitty's own notifications", osc9: "the terminal's own notifications (OSC 9)", windows: `Windows toasts, through ${IS_WSL ? 'powershell.exe from WSL' : 'powershell'}`, mac: 'macOS Notification Center', linux: 'notify-send, with a sound' }[target]
   const rows = [`Mode: ${notifyMode}. Notifications go to ${where}.`]
   if (target !== 'windows') return rows
@@ -1514,7 +1536,7 @@ function bugKeyMain(k: string): boolean {
  */
 let arabicChecked = false
 function arabicHint(text: string) {
-  if (arabicChecked || !inWt({ env: process.env, isWsl: IS_WSL }) || hintsBefore.has('arabic') || !hasRtl(text)) return
+  if (arabicChecked || !inWt({ env: termEnv, isWsl: IS_WSL }) || hintsBefore.has('arabic') || !hasRtl(text)) return
   arabicChecked = true
   void wtFace(systemIo(process.env, IS_WSL)).then(face => {
     if (face === undefined || faceHasCascadia(face) || !hintOnce('arabic')) return
@@ -3389,7 +3411,24 @@ function refreshStatus() {
 
 // ---- Layout ------------------------------------------------------------------------
 
-const out = process.stdout
+/**
+ * The terminal the app draws in (app/term.ts): the process's own, or a window attached to it while it
+ * keeps running in the background. None while no window is: nothing is drawn, and the layout keeps the
+ * last window's size.
+ */
+let term: Term | null = null
+let lastSize = { cols: 100, rows: 30 }
+const out = {
+  write(s: string) {
+    if (s) term?.write(s)
+  },
+  get columns() {
+    return term?.cols ?? lastSize.cols
+  },
+  get rows() {
+    return term?.rows ?? lastSize.rows
+  },
+}
 const width = () => out.columns || 100
 const height = () => out.rows || 30
 const panelShown = () => width() >= 60
@@ -3531,7 +3570,8 @@ function copyText(text: string, note = 'Copied.') {
   out.write(`\x1b]52;c;${b64}\x07`)
   const pipe = (cmd: string, args: string[]) => {
     try {
-      const p = spawn(cmd, args, { stdio: ['pipe', 'ignore', 'ignore'] })
+      // With the window's DISPLAY or WAYLAND_DISPLAY (kept running in the background, the window's own).
+      const p = spawn(cmd, args, { stdio: ['pipe', 'ignore', 'ignore'], env: termEnv })
       p.on('error', () => {})
       p.stdin.on('error', () => {})
       p.stdin.end(text)
@@ -3541,12 +3581,12 @@ function copyText(text: string, note = 'Copied.') {
     }
   }
   // CLUED_CLIPBOARD=osc52 leaves it to the terminal alone.
-  if (process.env.CLUED_CLIPBOARD === 'osc52') {
+  if (termEnv.CLUED_CLIPBOARD === 'osc52') {
   } else if (IS_WSL) {
     if (b64.length < 24000) execFile('powershell.exe', ['-NoProfile', '-Command', `Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')))`], () => {})
   } else if (process.platform === 'darwin') pipe('pbcopy', [])
-  else if (process.env.WAYLAND_DISPLAY) pipe('wl-copy', [])
-  else if (process.env.DISPLAY) pipe('xclip', ['-selection', 'clipboard'])
+  else if (termEnv.WAYLAND_DISPLAY) pipe('wl-copy', [])
+  else if (termEnv.DISPLAY) pipe('xclip', ['-selection', 'clipboard'])
   toast(note)
 }
 let regions: Region[] = []
@@ -3751,7 +3791,7 @@ function openImage(path: string, name: string) {
 /** Images and diagrams in Claude's replies, drawn in the chat (inline-images.ts); a click opens one. */
 const inlineImages = new InlineImages({ hint: () => hintOnce('diagrams'), onChange: () => draw(), open: path => openImage(path, 'the image'), size: () => ({ cols: width(), rows: height() }) })
 /** The kitty keyboard protocol, where the terminal has it: ⌥⌫ apart from ⌫ (keys.ts). */
-const keyProto = new KeyProtocol({ write: s => out.write(s), mode: keysMode(process.env), proc: process })
+let keyProto = new KeyProtocol({ write: s => out.write(s), mode: keysMode(process.env), proc: process })
 
 /** The click on `[image N]` in a message sent with these images (paths), when it has an Nth. */
 const imageClick = (paths: readonly string[] | undefined) => (n: number) => {
@@ -4073,7 +4113,7 @@ function lineText(line: Line, w: number, row: number, x: number): string {
 
 function paint() {
   drawQueued = false
-  if (quitting) return
+  if (quitting || !term) return
   paintedAt = performance.now()
   // A full frame shows the streamed words too (a spinner-only one keeps the last chat layout).
   if (streamTimer && !spinOnly) {
@@ -5581,22 +5621,26 @@ function quit(code = 0) {
   S.claude?.close()
   btw.close()
   if (IS_WT && tabMark.startsWith('✋')) out.write('\x1b]9;4;0;0\x07')
+  // Kept running in the background, a /reload is a stop for now: bin/clued's loop isn't there to start it again.
+  const reload = code === 75 && !SERVE
   if (S.sessionId) {
     // Agents still running go with this Claude Code: on resume they say they were stopped, and how.
     const running = [...S.agents.values()].filter(a => a.state === 'running')
     if (running.length) S.kept.stopped = Object.fromEntries([...Object.entries(S.kept.stopped ?? {}), ...running.map(a => [a.id, code === 75 ? 'reload' : 'exit'] as const)].slice(-200))
     saveKept(S.sessionId, S.kept, true)
-    if (code === 75) writeAtomic(`${homedir()}/.clued/reload`, S.sessionId)
-  } else if (code === 75) {
+    if (reload) writeAtomic(`${homedir()}/.clued/reload`, S.sessionId)
+  } else if (reload) {
     // No session yet (nothing sent): bin/clued starts a new one, rather than leaving you in the shell.
     mkdirSync(`${homedir()}/.clued`, { recursive: true })
     writeAtomic(`${homedir()}/.clued/reload`, 'new')
   }
-  leave(() => {
-    if (S.sessionId && code !== 75) out.write(`Resume this conversation with: clued --resume ${S.sessionId}\n`)
-    setTimeout(() => process.exit(code), 300)
-  })
+  leave(() => finish({ reason: 'stopped', print: S.sessionId && !reload ? `Resume this conversation with: clued --resume ${S.sessionId}\n` : '', code: SERVE ? 0 : code }, 300))
 }
+
+/** The terminal modes the app turns on as it takes a terminal: the alternate screen, the mouse, paste, focus. */
+const MODES_ON = '\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[?1004h\x1b[2J'
+/** And off again, the cursor shown (the alternate screen goes last: see giveBack). */
+const MODES_OFF = '\x1b[?1004l\x1b[?2004l\x1b[?1003l\x1b[?1002l\x1b[?1006l\x1b[?1000l\x1b[?25h'
 
 /** The terminal modes the app turned on, in force: raw input, the alternate screen, the mouse. */
 let isTerminalOurs = false
@@ -5604,8 +5648,17 @@ let isTerminalOurs = false
 let swallow: ((d: string) => void) | undefined
 /** What to do once the terminal is given back (a quit, then an error while it waits: both). */
 let afterLeave: (() => void)[] = []
+/** A leave waiting for the terminal's last answer: done at once (its window went, another took over). */
+let pendingRestore: (() => void) | undefined
 /** How long to wait for the terminal's last answer when leaving. */
 const LEAVE_MS = 500
+
+/** What gives the terminal back as it was: images off, the modes off, the keyboard protocol off, the main screen. */
+function giveBack(): string {
+  // The keyboard protocol off while still on the alternate screen: it has its own stack of them.
+  const keysOff = keyProto.leave()
+  return inlineImages.hide(true) + BIDI_SEQ.end + MODES_OFF + keysOff + '\x1b[?1049l'
+}
 
 /**
  * Gives the terminal back as it was. First, what it still has to answer (the questions about its cell
@@ -5618,73 +5671,250 @@ function leave(then: () => void) {
   afterLeave.push(then)
   if (swallow) return
   const restore = () => {
-    // The keyboard protocol off while still on the alternate screen: it has its own stack of them.
-    const keysOff = keyProto.leave()
+    pendingRestore = undefined
     if (isTerminalOurs) {
-      out.write(inlineImages.hide(true) + BIDI_SEQ.end + '\x1b[?1004l\x1b[?2004l\x1b[?1003l\x1b[?1002l\x1b[?1006l\x1b[?1000l\x1b[?25h' + keysOff + '\x1b[?1049l')
-      if (process.stdin.isTTY) process.stdin.setRawMode(false)
+      out.write(giveBack())
       isTerminalOurs = false
-    }
-    process.stdin.pause()
+    } else keyProto.leave()
+    term?.close()
     const all = afterLeave
     afterLeave = []
     for (const f of all) f()
   }
   swallow = () => {}
-  if (!isTerminalOurs || !process.stdin.isTTY) return restore()
+  if (!isTerminalOurs || !term) return restore()
   // The Sixel and keyboard questions asked at the start may not be answered yet: their answers come first.
   let left = 1 + (inlineImages.isAsking ? 1 : 0) + (keyProto.isAsking ? 1 : 0)
   let got = ''
   const timer = setTimeout(restore, LEAVE_MS)
+  pendingRestore = () => {
+    clearTimeout(timer)
+    restore()
+  }
   swallow = d => {
     got += d
     for (let m = got.match(/\x1b\[\?[\d;]*c/); m; m = got.match(/\x1b\[\?[\d;]*c/)) {
       got = got.slice(m.index! + m[0].length)
-      if (--left === 0) {
-        clearTimeout(timer)
-        return restore()
-      }
+      if (--left === 0) return pendingRestore?.()
     }
   }
   out.write('\x1b[c')
 }
 
 /**
+ * The app is done, its terminal given back (leave): the terminal's last words, then it exits, `ms`
+ * later. Kept running in the background with no window attached, an error is kept a few seconds for
+ * the window about to attach (`clued --resume` of a session that can't open), else only logged.
+ */
+function finish(bye: Bye, ms = 0) {
+  const t = term
+  term = null
+  if (t) t.end(bye)
+  else if (SERVE && bye.reason === 'crashed' && !everAttached) {
+    lastWords = bye
+    ms = Math.max(ms, 3000)
+  }
+  setTimeout(() => process.exit(bye.code ?? 0), ms)
+}
+
+/**
  * The app can't go on: the terminal as it was (leave), then one clear line. The stack only with
- * CLUED_DEBUG set, unless `withStack` (an error in the app itself: what a bug report needs).
+ * CLUED_DEBUG set, unless `withStack` (an error in the app itself: what a bug report needs). Kept
+ * running in the background, the stack goes to its log, and the line says where that is.
  */
 function fail(what: string, err: unknown, withStack = false) {
   quitting = true
   S.claude?.close()
   const e = err as { message?: unknown; stack?: unknown } | undefined
   const reason = (e && typeof e.message === 'string' && e.message) || String(err)
+  const stack = withStack || process.env.CLUED_DEBUG ? `${typeof e?.stack === 'string' ? e.stack : String(err)}\n` : ''
   leave(() => {
-    process.stderr.write(`${what}: ${reason}\n`)
-    if (withStack || process.env.CLUED_DEBUG) process.stderr.write(`${typeof e?.stack === 'string' ? e.stack : String(err)}\n`)
-    process.exit(1)
+    if (SERVE) {
+      process.stderr.write(`${what}: ${reason}\n${stack}`)
+      finish({ reason: 'crashed', print: `${what}: ${reason}\n${stack ? `The details are in ${logPath(runDir(), SERVE).replace(homedir(), '~')}\n` : ''}`, code: 1 }, 300)
+    } else finish({ reason: 'crashed', print: `${what}: ${reason}\n${stack}`, code: 1 })
   })
 }
 
 /** The app reorders right-to-left text itself: VTE is told not to (bidi.ts). */
-const BIDI_SEQ = modeSequences()
-if (!process.stdin.isTTY) {
-  console.error('clued needs a terminal.')
-  process.exit(1)
+let BIDI_SEQ = modeSequences()
+let giveUpTimer: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * Takes a terminal: what the app learns of it from its environment (how it draws right-to-left text,
+ * images, the keyboard protocol, Windows Terminal's tab, the clipboard), its modes on, its keys read.
+ * The same for the app's own terminal as it starts and for each window that attaches to it in the
+ * background. `ask`: the terminal is asked about itself at once (askTerminal).
+ */
+function takeTerminal(t: Term, ask = true) {
+  term = t
+  lastSize = { cols: t.cols || lastSize.cols, rows: t.rows || lastSize.rows }
+  swallow = undefined
+  afterLeave = []
+  termEnv = t.env
+  setBidiMode(detectMode(t.env))
+  setArabicMode(detectArabic(t.env))
+  BIDI_SEQ = modeSequences(t.env)
+  IS_WT = !!t.env.WT_SESSION
+  TAB_ID = IS_WT ? tabId(t.env.WT_SESSION!) : ''
+  keyProto.leave()
+  keyProto = new KeyProtocol({ write: s => out.write(s), mode: keysMode(t.env), ...(t.isLocal ? { proc: process } : {}) })
+  inlineImages.retarget(t.env)
+  t.open({ data: d => (swallow ? swallow(d) : input(d)), resize: resized })
+  out.write(MODES_ON + BIDI_SEQ.start)
+  isTerminalOurs = true
+  S.isFocused = true
+  tabMark = ''
+  written = undefined
+  if (ask) askTerminal()
 }
-process.stdin.setRawMode(true)
-process.stdin.setEncoding('utf8')
-process.stdin.on('data', (d: string) => (swallow ? swallow(d) : input(d)))
-out.write('\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[?1004h\x1b[2J' + BIDI_SEQ.start)
-isTerminalOurs = true
-out.on('resize', () => {
+
+/** Asks the terminal about itself: the keyboard protocol, its cell size, Sixel. Its answers are read as the app runs, or taken in as it leaves. */
+function askTerminal() {
+  // Whether it has the kitty keyboard protocol: asked first, so its device attributes answer first.
+  keyProto.start()
+  out.write(inlineImages.queries())
+  // A terminal that doesn't answer whether it draws Sixel in 2 s: no images.
+  clearTimeout(giveUpTimer)
+  giveUpTimer = setTimeout(() => inlineImages.giveUp(), 2000)
+  giveUpTimer.unref()
+}
+
+function resized() {
+  if (term) lastSize = { cols: term.cols || lastSize.cols, rows: term.rows || lastSize.rows }
   written = undefined
   out.write(inlineImages.resized())
   refreshStatus()
   draw()
-})
+}
+
+// ---- Kept running in the background ---------------------------------------------------
+// A holder (main.ts --serve <hid>, started by app/attach.ts) has no terminal of its own: windows
+// attach through its socket, one at a time, and leave it running when they go.
+
+/** This holder's entry in the run folder (run-dir.ts). */
+let entry: Entry | undefined
+/** A window has attached since the holder started. */
+let everAttached = false
+/** An error that stopped the holder before any window attached: told to the first one. */
+let lastWords: Bye | undefined
+/** What a window prints as it is left with the session still running. */
+const detachedNote = () => `clued keeps running in the background: clued attach ${SERVE} brings it back here.\n`
+
+/** The entry with what changed, written whole (at most once a second). */
+let entryTimer: ReturnType<typeof setTimeout> | undefined
+function saveEntry(now = false) {
+  if (!entry) return
+  const write = () => {
+    entryTimer = undefined
+    if (!entry || quitting) return
+    const next: Entry = { ...entry, attached: !!term, ...(S.sessionId ? { sessionId: S.sessionId } : {}) }
+    if (JSON.stringify(next) === JSON.stringify(entry)) return
+    entry = { ...next, lastChangeAt: Date.now() }
+    try {
+      writeEntry(runDir(), entry)
+    } catch {}
+  }
+  if (now) {
+    clearTimeout(entryTimer)
+    return write()
+  }
+  entryTimer ??= setTimeout(write, 1000)
+}
+
+/** The terminal as it was, for a window whose connection drops without a bye (wire.ts Welcome). */
+const panicFor = (env: Record<string, string | undefined>) => MODES_OFF + (keysMode(env) === 'legacy' ? '' : '\x1b[<u') + '\x1b[?1049l'
+
+/** The app is no longer looked at: unread replies stop counting as read, a game being played waits. */
+function lookedAway() {
+  S.isFocused = false
+  S.isOnPanel = false
+  if (S.isGameOpen && game?.state === 'playing') pauseFor(game, '')
+}
+
+/** A window attached. The one before it, if any, is given back, with a word on where clued went. */
+function attachWindow(t: SocketTerm) {
+  if (lastWords) return t.end(lastWords)
+  if (quitting) return t.end({ reason: 'stopped', print: 'This clued session is stopping.\n', code: 0 })
+  // A window being left (a detach waiting for its terminal's answer): left now.
+  pendingRestore?.()
+  const was = term
+  if (was && isTerminalOurs) {
+    out.write(giveBack())
+    isTerminalOurs = false
+    was.close()
+    was.end({ reason: 'taken', print: 'clued moved to another window: clued attach ' + SERVE + ' here takes it back.\n' })
+  }
+  everAttached = true
+  t.onDetach = detach
+  t.onStop = () => quit()
+  t.onGone = () => term === t && dropWindow()
+  takeTerminal(t)
+  saveEntry(true)
+  markTab()
+  draw()
+}
+
+/** Leaves the window attached, the session running: the terminal given back, with a word on how to come back. */
+function detach() {
+  const t = term
+  if (!t || t.isLocal || quitting || swallow) return
+  lookedAway()
+  leave(() => {
+    t.end({ reason: 'detached', print: detachedNote() })
+    if (term === t) term = null
+    saveEntry(true)
+  })
+}
+
+/** The window went without a word (closed, its client killed): nothing to give back, nobody looking. */
+function dropWindow() {
+  lookedAway()
+  if (pendingRestore) pendingRestore()
+  else {
+    keyProto.leave()
+    isTerminalOurs = false
+    term?.close()
+  }
+  term = null
+  saveEntry(true)
+}
+
+/** Starts listening for windows; says "ready" on fd 3 (to app/attach.ts) once it does. */
+async function startServing(hid: string) {
+  const dir = runDir()
+  ensureDir(dir)
+  const sock = sockPath(dir, hid)
+  rmSync(sock, { force: true })
+  const token = newToken()
+  await serve({ sock, token, panic: panicFor, attach: attachWindow })
+  entry = { hid, pid: process.pid, cwd, sock, token, v: WIRE_VERSION, startedAt: Date.now(), attached: false }
+  writeEntry(dir, entry)
+  // Its files go with it; its log stays after an error, for the bug report.
+  process.on('exit', code => removeEntry(dir, entry!, code !== 0))
+  try {
+    writeSync(3, 'ready\n')
+    closeSync(3)
+  } catch {}
+}
+
+if (SERVE) {
+  // The session starts at once (below); windows can attach once this listens.
+  startServing(SERVE).catch(err => {
+    console.error(`clued couldn't listen for windows: ${(err as Error).message}`)
+    process.exit(1)
+  })
+} else {
+  if (!process.stdin.isTTY) {
+    console.error('clued needs a terminal.')
+    process.exit(1)
+  }
+  takeTerminal(new TtyTerm(process.stdin, process.stdout, process.env), false)
+}
 // Not quit itself: a listener gets the signal's name, which is no exit code.
 process.on('SIGTERM', () => quit())
-process.on('SIGHUP', () => quit())
+// A window closing: in it, the app goes with it; kept running in the background, it never had one (setsid).
+process.on('SIGHUP', () => SERVE || quit())
 process.on('uncaughtException', err => fail('clued stopped on an error', err, true))
 
 // The spinner, the turn timer and a slow status refresh.
@@ -5800,10 +6030,5 @@ try {
 }
 // Only now, past what can fail as the app starts, is the terminal asked about itself (its cell
 // size, and whether it draws Sixel): its answers are read as the app runs, or taken in as it leaves.
-if (!quitting) {
-  // Whether it has the kitty keyboard protocol: asked first, so its device attributes answer first.
-  keyProto.start()
-  out.write(inlineImages.queries())
-  // A terminal that doesn't answer whether it draws Sixel in 2 s: no images.
-  setTimeout(() => inlineImages.giveUp(), 2000).unref()
-}
+// A window attaching to it in the background is asked as it attaches (takeTerminal).
+if (!quitting && term) askTerminal()
