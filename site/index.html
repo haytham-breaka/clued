@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>clued: a terminal chat app for Claude Code</title>
+<meta name="description" content="A terminal chat app on top of Claude Code: send requests while Claude works, and see which are answered, in progress or waiting on you. Free, open source.">
+<link rel="canonical" href="https://cluedcli.com/">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="/assets/mark-64.png" type="image/png" sizes="64x64">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="clued">
+<meta property="og:url" content="https://cluedcli.com/">
+<meta property="og:title" content="clued: never lose track of what you asked Claude">
+<meta property="og:description" content="A terminal chat app on top of Claude Code. Every reply says what it answers, every request is tracked, and you can keep typing while Claude works.">
+<meta property="og:image" content="https://cluedcli.com/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The clued logo, a thread with a marker for each state a request goes through, and the line: Never lose track of what you asked Claude.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="clued: never lose track of what you asked Claude">
+<meta name="twitter:description" content="A terminal chat app on top of Claude Code. Every reply says what it answers, every request is tracked, and you can keep typing while Claude works.">
+<meta name="twitter:image" content="https://cluedcli.com/assets/og.png">
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "clued",
+  "url": "https://cluedcli.com/",
+  "description": "A terminal chat app for heavy Claude Code users. Send new requests while Claude works, and see for each one whether it's answered, in progress or waiting on you, and which reply answers it.",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Linux, macOS, Windows (WSL)",
+  "softwareRequirements": "Claude Code, Node.js 22.18 or later, git, bash",
+  "license": "https://opensource.org/licenses/MIT",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "image": "https://cluedcli.com/assets/og.png",
+  "screenshot": "https://cluedcli.com/assets/shot-answers.webp",
+  "sameAs": ["https://github.com/haytham-breaka/clued"]
+}
+</script>
+
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --line: #30363d;
+  --text: #e6edf3;
+  --muted: #9ba3ad;
+  --you: #5ccfe6;
+  --claude: #c49cf7;
+  --s-queued: #9ca3af;
+  --s-working: #5b9bf8;
+  --s-waiting: #f5b33b;
+  --s-done: #3fd27a;
+  --code-bg: #010409;
+  --btn-bg: #e6edf3;
+  --btn-text: #0d1117;
+  --shot-line: #30363d;
+
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+
+  --gutter: 16px;
+  --r: 6px;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #ffffff;
+    --surface: #f6f8fa;
+    --line: #d0d7de;
+    --text: #1f2328;
+    --muted: #57606a;
+    --you: #0b6f80;
+    --claude: #7c3aed;
+    --s-queued: #6b7280;
+    --s-working: #1d4ed8;
+    --s-waiting: #a15c07;
+    --s-done: #1a7f37;
+    --code-bg: #f6f8fa;
+    --btn-bg: #312e81;
+    --btn-text: #ffffff;
+    --shot-line: #8c959f;
+  }
+}
+@media (min-width: 720px) { :root { --gutter: 32px; } }
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 16px; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 17px/1.6 var(--sans);
+  overflow-wrap: break-word;
+}
+img, video { max-width: 100%; height: auto; display: block; }
+a { color: var(--you); text-underline-offset: 3px; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 2px solid var(--you); outline-offset: 3px; border-radius: 2px; }
+code, kbd, pre { font-family: var(--mono); font-size: 0.88em; }
+:not(pre) > code { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 0.05em 0.35em; white-space: nowrap; }
+p { margin: 0 0 1em; }
+h1, h2, h3 { line-height: 1.2; margin: 0; }
+
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.skip { position: absolute; left: -9999px; top: 8px; background: var(--btn-bg); color: var(--btn-text); padding: 8px 12px; border-radius: var(--r); z-index: 10; }
+.skip:focus { left: 8px; }
+
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 var(--gutter); }
+
+/* top bar */
+.top { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 18px; padding-bottom: 18px; }
+.brand { display: inline-flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font: 700 1.05rem/1 var(--mono); }
+.brand img { width: 28px; height: 28px; border-radius: 6px; }
+.top nav ul { display: flex; gap: 20px; list-style: none; margin: 0; padding: 0; font: 0.92rem var(--mono); }
+.top nav a { color: var(--muted); text-decoration: none; }
+.top nav a:hover { color: var(--text); text-decoration: underline; }
+
+/* hero */
+.hero > *, .convo > *, .feat > *, .steps > * { min-width: 0; }
+.hero { display: grid; grid-template-columns: minmax(0, 1fr); gap: 40px; padding-top: 32px; padding-bottom: 72px; align-items: start; }
+@media (min-width: 1000px) { .hero { grid-template-columns: minmax(0, 11fr) minmax(0, 13fr); gap: 56px; padding-top: 56px; } }
+.logo { width: 220px; height: auto; margin: 0 0 28px -6px; }
+.hero h1 { font: 800 clamp(2.1rem, 1.3rem + 3vw, 3.15rem)/1.08 var(--sans); letter-spacing: -0.02em; margin-bottom: 20px; max-width: 16ch; }
+.lede { font-size: 1.12rem; color: var(--text); max-width: 34rem; }
+.under { color: var(--muted); max-width: 34rem; }
+
+.states { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; padding: 0; margin: 4px 0 28px; font: 0.86rem/1.5 var(--mono); color: var(--muted); }
+.states li { display: inline-flex; align-items: center; gap: 7px; }
+.dot { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.dot.queued { border: 2.5px solid var(--s-queued); }
+.dot.working { border: 2.5px solid var(--s-working); }
+.dot.waiting { background: var(--s-waiting); }
+.dot.done { background: var(--s-done); position: relative; }
+.dot.done::after { content: ""; position: absolute; left: 3.5px; top: 1.5px; width: 3px; height: 6px; border: solid var(--bg); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+
+.install { margin: 0 0 22px; max-width: 34rem; }
+.term { position: relative; background: var(--code-bg); border: 1px solid var(--line); border-radius: var(--r); }
+.term pre { margin: 0; padding: 12px 16px; font-size: 0.82rem; line-height: 1.7; }
+.term pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.term .p { display: block; padding-left: 2ch; text-indent: -2ch; }
+.term .p::before { content: "$ "; color: var(--muted); user-select: none; -webkit-user-select: none; }
+.term .c { color: var(--muted); }
+@media (max-width: 600px) { .term .c { display: block; } }
+.term .bar { display: flex; justify-content: space-between; align-items: center; min-height: 34px; padding: 4px 8px 4px 16px; border-bottom: 1px solid var(--line); font: 0.78rem var(--mono); color: var(--muted); }
+.copy { font: 0.78rem var(--mono); color: var(--you); background: none; border: 0; border-radius: 4px; padding: 4px 8px; cursor: pointer; }
+.copy:hover { color: var(--text); }
+.install .then { font-size: 0.92rem; color: var(--muted); margin: 10px 0 0; }
+
+.actions { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; }
+.btn { display: inline-flex; align-items: center; gap: 10px; background: var(--btn-bg); color: var(--btn-text); font: 700 0.95rem/1 var(--mono); padding: 13px 18px; border-radius: var(--r); text-decoration: none; }
+.btn:hover { text-decoration: underline; }
+.btn svg { width: 18px; height: 18px; fill: currentColor; }
+.actions .more { font: 0.95rem var(--mono); }
+
+.demo { margin: 0; }
+.demo .screen { border: 1px solid var(--shot-line); border-radius: var(--r); overflow: hidden; background: #262833; }
+.demo video { width: 100%; aspect-ratio: 1720 / 1332; }
+.demo figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 12px; }
+
+/* the conversation */
+.convo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 48px; padding-bottom: 40px; }
+@media (min-width: 1180px) { .convo { grid-template-columns: 230px minmax(0, 1fr); } }
+.panel { display: none; }
+@media (min-width: 1180px) {
+  .panel { display: block; position: sticky; top: 24px; align-self: start; font: 0.85rem/1.45 var(--mono); border-right: 1px solid var(--line); padding-right: 20px; }
+  .panel h2 { font: 700 0.85rem/1.4 var(--mono); margin: 0 0 10px; }
+  .panel ol { list-style: none; margin: 0; padding: 0; }
+  .panel li { margin: 0 0 8px; }
+  .panel a { display: flex; gap: 8px; color: var(--muted); text-decoration: none; }
+  .panel a:hover { color: var(--text); }
+  .panel a span:first-child { color: var(--s-done); }
+}
+
+.turn { padding: 24px 0 64px; }
+.ask { display: flex; flex-direction: column; align-items: flex-end; margin-bottom: 26px; }
+.ask h2 { font: 600 clamp(1.05rem, 0.95rem + 0.5vw, 1.3rem)/1.4 var(--mono); border: 1.5px solid var(--you); border-radius: 3px; padding: 12px 18px; max-width: min(34rem, 92%); text-align: left; }
+.ask .mark { font: 0.82rem var(--mono); color: var(--claude); margin-top: 8px; }
+.reply { position: relative; border: 1.5px solid var(--claude); border-radius: 3px; padding: 34px clamp(16px, 3vw, 36px) 28px; }
+.reply > .quote { position: absolute; top: -0.8em; left: 14px; right: 14px; font: 600 0.86rem/1.6 var(--mono); color: var(--claude); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.reply > .quote span { background: var(--bg); padding: 0 8px; }
+.reply .who { font: 700 0.9rem var(--mono); margin: 0 0 18px; display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.reply .intro { max-width: 44rem; }
+
+/* features */
+.feat { display: grid; gap: 18px 40px; padding: 30px 0; border-top: 1px dashed var(--line); }
+.reply > .feat:first-of-type { border-top: 0; padding-top: 6px; }
+.feat:not(.has-shot) { display: block; }
+@media (min-width: 900px) { .feat.has-shot { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; } }
+.feat h3 { font: 700 1.08rem/1.35 var(--mono); margin-bottom: 10px; display: flex; gap: 10px; }
+.feat h3 .g { flex: none; width: 1.4em; text-align: center; }
+.feat p { max-width: 40rem; }
+.feat p:last-child { margin-bottom: 0; }
+.shot { margin: 0; }
+.shot a { display: block; border: 1px solid var(--shot-line); border-radius: var(--r); overflow: hidden; }
+.shot figcaption { font-size: 0.86rem; color: var(--muted); margin-top: 8px; }
+.trio { display: grid; gap: 0 32px; border-top: 1px dashed var(--line); }
+@media (min-width: 900px) { .trio { grid-template-columns: repeat(3, minmax(0, 1fr)); } .trio .feat { border-top: 0; } }
+.trio .feat h3 { font-size: 1rem; }
+.feat h3 + p { margin-top: 0; }
+.feat p + h3 { margin-top: 26px; }
+.g.done { color: var(--s-done); } .g.wait { color: var(--s-waiting); } .g.work { color: var(--s-working); } .g.you { color: var(--you); } .g.cl { color: var(--claude); }
+
+/* review */
+.shots2 { display: grid; gap: 28px; margin-top: 26px; }
+@media (min-width: 1000px) { .shots2 { grid-template-columns: 1fr 1fr; } }
+.points { padding-left: 1.2em; max-width: 44rem; }
+.points li { margin-bottom: 0.5em; }
+
+/* eval */
+.results { width: 100%; border-collapse: collapse; margin: 8px 0 28px; font-size: 0.95rem; }
+.results caption { text-align: left; color: var(--muted); font-size: 0.9rem; padding-bottom: 10px; }
+.results th, .results td { text-align: left; padding: 11px 14px 11px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.results thead th { font: 700 0.85rem var(--mono); color: var(--muted); }
+.results thead th.us { color: var(--claude); }
+.results td.us { font-weight: 700; }
+.results td { font-family: var(--mono); font-size: 0.9rem; white-space: nowrap; }
+.results tbody th { font-weight: 400; width: 52%; }
+@media (max-width: 640px) {
+  .results thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .results tr { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .results th, .results td { border: 0; padding: 0; white-space: normal; }
+  .results tbody th { grid-column: 1 / -1; width: auto; margin-bottom: 4px; }
+  .results td::before { content: attr(data-l); display: block; font: 0.75rem var(--mono); color: var(--muted); }
+}
+.verdict { display: grid; gap: 4px 40px; margin: 0; }
+@media (min-width: 900px) { .verdict { grid-template-columns: 1fr 1fr; } }
+.verdict div { padding: 12px 0; }
+.verdict dt { font: 700 0.95rem var(--mono); margin-bottom: 4px; }
+.verdict dd { margin: 0; color: var(--text); }
+
+/* start */
+.steps { display: grid; gap: 28px 40px; }
+@media (min-width: 900px) { .steps { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); } }
+.steps h3 { font: 700 1rem var(--mono); margin-bottom: 10px; }
+.try { padding-left: 1.3em; margin: 0; }
+.try li { margin-bottom: 0.5em; }
+
+/* faq */
+.faq { display: grid; gap: 0 40px; margin: 0; }
+@media (min-width: 900px) { .faq { grid-template-columns: 1fr 1fr; } }
+.faq div { padding: 16px 0; border-top: 1px dashed var(--line); }
+.faq div:first-child { border-top: 0; padding-top: 0; }
+@media (min-width: 900px) { .faq div:nth-child(2) { border-top: 0; padding-top: 0; } }
+.faq dt { font: 700 0.98rem/1.45 var(--mono); margin-bottom: 6px; }
+.faq dd { margin: 0; }
+
+/* footer */
+.foot { background: linear-gradient(var(--line), var(--line)) content-box top / 100% 1px no-repeat; padding-top: 0; padding-bottom: 48px; display: grid; gap: 20px; align-items: start; font-size: 0.92rem; color: var(--muted); }
+@media (min-width: 900px) { .foot { grid-template-columns: auto 1fr; gap: 20px 64px; } }
+.foot > * { margin-top: 32px; }
+.foot ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 22px; font-family: var(--mono); }
+.foot p { margin: 0 0 6px; max-width: 46rem; }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="wrap top">
+  <a class="brand" href="/" aria-label="clued home"><img src="/assets/mark-64.png" width="28" height="28" alt="">clued</a>
+  <nav aria-label="Site">
+    <ul>
+      <li><a href="https://github.com/haytham-breaka/clued/blob/main/docs/usage.md">Docs</a></li>
+      <li><a href="https://github.com/haytham-breaka/clued">GitHub</a></li>
+    </ul>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="wrap hero" aria-labelledby="title">
+    <div>
+      <picture>
+        <source media="(prefers-color-scheme: light)" srcset="/assets/logo-light.webp">
+        <img class="logo" src="/assets/logo-dark.webp" width="520" height="198" alt="clued">
+      </picture>
+      <h1 id="title">Never lose track of what you asked Claude.</h1>
+      <p class="lede">clued is a terminal chat app for heavy Claude Code users: the ones juggling several requests, long tasks and background agents in one session. Send new requests while Claude works, and see for each one whether it's answered, in progress or waiting on you, and which reply answers it.</p>
+      <ul class="states" aria-label="The four states a request goes through">
+        <li><span class="dot queued" aria-hidden="true"></span>in queue</li>
+        <li><span class="dot working" aria-hidden="true"></span>Claude is on it</li>
+        <li><span class="dot waiting" aria-hidden="true"></span>waiting on you</li>
+        <li><span class="dot done" aria-hidden="true"></span>answered</li>
+      </ul>
+      <p class="under">Underneath it's the same Claude Code, run headless (<code>claude -p</code>): the same account, tools, permissions, plugins and sessions. clued draws the screen and keeps track of the conversation.</p>
+
+      <div class="install">
+        <div class="term">
+          <div class="bar"><span>bash</span><button class="copy" type="button" data-copy="install-cmd" hidden>⧉ copy</button></div>
+<pre><code id="install-cmd"><span class="p">git clone https://github.com/haytham-breaka/clued.git ~/src/clued</span><span class="p">mkdir -p ~/.local/bin</span><span class="p">ln -s ~/src/clued/bin/clued ~/.local/bin/clued</span></code></pre>
+        </div>
+        <p class="then">Then run <code>clued</code> in a project folder. Nothing to <code>npm install</code>, no build step. <a href="#start">Requirements</a></p>
+      </div>
+
+      <div class="actions">
+        <a class="btn" href="https://github.com/haytham-breaka/clued"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>View on GitHub</a>
+        <a class="more" href="#why">What it adds</a>
+      </div>
+    </div>
+
+    <figure class="demo">
+      <div class="screen">
+        <video controls preload="none" playsinline width="1720" height="1332" poster="/assets/demo-poster.webp" aria-describedby="demo-desc">
+          <source src="/demo.mp4" type="video/mp4">
+          <a href="https://github.com/haytham-breaka/clued/blob/main/docs/demo.mp4">Watch the walkthrough on GitHub</a>
+        </video>
+      </div>
+      <figcaption id="demo-desc">The 82-second narrated walkthrough, with sound. A message sent while Claude works waits in queue, then gets its own answer; Claude asks with a card you click; the Overview lists unread replies and jumps to them; a request's chain; a saved reply; a background agent's live steps.</figcaption>
+    </figure>
+  </section>
+
+  <div class="wrap convo">
+    <nav class="panel" aria-labelledby="panel-title">
+      <h2 id="panel-title">Your recent messages</h2>
+      <ol>
+        <li><a href="#why"><span aria-hidden="true">✓</span><span>What does it add to Claude Code?</span></a></li>
+        <li><a href="#review"><span aria-hidden="true">✓</span><span>Can I review a PR in it?</span></a></li>
+        <li><a href="#eval"><span aria-hidden="true">✓</span><span>Does it help?</span></a></li>
+        <li><a href="#start"><span aria-hidden="true">✓</span><span>How do I start?</span></a></li>
+        <li><a href="#faq"><span aria-hidden="true">✓</span><span>What should I know first?</span></a></li>
+      </ol>
+    </nav>
+
+    <div>
+      <!-- Why clued -->
+      <section class="turn" id="why" aria-labelledby="why-q">
+        <div class="ask">
+          <h2 id="why-q">What does it add to plain Claude Code?</h2>
+          <span class="mark" aria-hidden="true">● answered</span>
+        </div>
+        <div class="reply">
+          <p class="quote" aria-hidden="true"><span>↩ “What does it add to plain Claude Code?”</span></p>
+
+          <div class="feat has-shot">
+            <div>
+              <h3><span class="g cl" aria-hidden="true">↩</span>Every reply says what it answers.</h3>
+              <p>A reply quotes the message it answers, and one that answers three messages splits into three bubbles. From any message, <code>⛓ chain</code> opens its follow-ups, corrections and replies.</p>
+              <h3><span class="g done" aria-hidden="true">✓</span>Every request is tracked.</h3>
+            <p>Each message has a mark in the panel: ⏳ Claude is on it, ✋ waiting on you, ✓ done. Replies sometimes go missing: when Claude marks a message done but never wrote its reply, clued asks Claude again at once, and a reply still missing after that is marked <code>⚠ reply lost</code>, with <code>↻ ask again</code>, instead of looking answered.</p>
+            </div>
+            <figure class="shot">
+              <a href="/assets/shot-answers.webp"><img src="/assets/shot-answers.webp" width="1200" height="876" loading="lazy" decoding="async" alt="clued with the panel on the left and the chat on the right. The message “Quick one first: where is the list saved?” is marked answered, and Claude's reply under it is headed by a quote of that message. In the panel, both of the user's recent messages are ticked, each with the gist of its answer."></a>
+            </figure>
+          </div>
+
+
+          <div class="feat has-shot">
+            <div>
+              <h3><span class="g wait" aria-hidden="true">⏳</span>Keep typing while Claude works.</h3>
+              <p>A message sent while Claude is busy waits <code>⏳ in queue</code> and goes as its own turn when Claude's turn ends, so it gets its own answer. To steer the work in progress, reply to it, and your message goes in at once.</p>
+            </div>
+            <figure class="shot">
+              <a href="/assets/shot-queue.webp"><img src="/assets/shot-queue.webp" width="1200" height="876" loading="lazy" decoding="async" alt="Claude is working on a request to add a count command. A second message, “Quick one first: where is the list saved?”, sits under it marked “in queue: goes when Claude finishes”, with send now and edit. The panel lists it as in queue."></a>
+            </figure>
+          </div>
+
+          <div class="feat has-shot">
+            <div>
+              <h3><span class="g work" aria-hidden="true">◐</span>See the work, not just the chat.</h3>
+              <p>The panel lists each agent Claude started, with a live view of its steps (background agents too), the shell commands running in the background with their output, and the jobs Claude scheduled, with when each runs next.</p>
+            </div>
+            <figure class="shot">
+              <a href="/assets/shot-agents.webp"><img src="/assets/shot-agents.webp" width="900" height="1009" loading="lazy" decoding="async" alt="The live view of a background agent, James (explorer), finding TODOs in src: its task, the shell command it is running with the output so far, and “working for 5s, 1 step so far, last step 2s ago”, with a box to ask Claude about this agent."></a>
+            </figure>
+          </div>
+
+          <div class="trio">
+            <div class="feat">
+              <h3><span class="g you" aria-hidden="true">▣</span>Images and diagrams in the reply.</h3>
+              <p>Claude can show you a chart, an image or a Mermaid diagram right in its reply: drawn inline in iTerm2, WezTerm, kitty, Ghostty and Windows Terminal (Sixel), and a link that opens it everywhere else. Diagrams need <code>mmdc</code>, which <code>/setup</code> installs.</p>
+            </div>
+            <div class="feat">
+              <h3><span class="g wait" aria-hidden="true">★</span>Stay in control.</h3>
+              <p>Unread replies, saved messages, Claude's open questions in one list, 3 seconds to edit or take back a message after Enter, and a notification when Claude asks you something while you're in another window.</p>
+            </div>
+            <div class="feat">
+              <h3><span class="g cl" aria-hidden="true">ع</span>Arabic, Hebrew and other right-to-left text.</h3>
+              <p>clued puts right-to-left text in reading order, since most terminals don't, and puts such paragraphs on the right. Arabic letters are joined by clued, or in Windows Terminal by its font, which <code>/setup</code> can install.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- /review -->
+      <section class="turn" id="review" aria-labelledby="review-q">
+        <div class="ask">
+          <h2 id="review-q">Can I review a pull request in it?</h2>
+          <span class="mark" aria-hidden="true">● answered</span>
+        </div>
+        <div class="reply">
+          <p class="quote" aria-hidden="true"><span>↩ “Can I review a pull request in it?”</span></p>
+          <p class="intro">Yes, with <code>/review</code>. It opens the PR of your branch (or <code>/review 152</code>, or its link): the description, the CI checks with the lines where a failing one broke, the conversation, and every file's diff in one scroll with its review threads under their lines, each folding to one row.</p>
+          <ul class="points">
+            <li><strong>Claude sees none of it until you ask</strong> about one part: a thread, a comment, a failing check, lines you pick, or the whole PR. Then it sees only that part. Your message lists what went, and “Claude has seen” keeps the tally.</li>
+            <li><strong>Nothing is posted without you.</strong> Claude can draft a reply or fix the code on your checked-out branch; nothing is posted or resolved on GitHub until you say <code>y</code>.</li>
+          </ul>
+          <div class="shots2">
+            <figure class="shot">
+              <a href="/assets/shot-review-thread.webp"><img src="/assets/shot-review-thread.webp" width="1179" height="924" loading="lazy" decoding="async" alt="A pull request open in clued: the panel lists the PR's files, review threads and checks. On the right, a file's diff with a review thread between its lines, and the actions explain, fix it, draft a reply and resolve."></a>
+              <figcaption>A file's diff with its review threads under their lines.</figcaption>
+            </figure>
+            <figure class="shot">
+              <a href="/assets/shot-review-ask.webp"><img src="/assets/shot-review-ask.webp" width="1178" height="924" loading="lazy" decoding="async" alt="A question asked from the review: “Why does test (macos) fail?”, with the two parts sent along, the failing check's log and lines 12 to 30 of the test file, and the note “nothing else from the PR”. The panel's “Claude has seen” section lists the same two parts."></a>
+              <figcaption>Asking about one failing check: only its log and the lines you picked go to Claude.</figcaption>
+            </figure>
+          </div>
+          <p style="margin-top:24px;margin-bottom:0"><a href="https://github.com/haytham-breaka/clued/blob/main/docs/usage.md#reviewing-a-pull-request">How reviewing works, in detail</a></p>
+        </div>
+      </section>
+
+      <!-- Eval -->
+      <section class="turn" id="eval" aria-labelledby="eval-q">
+        <div class="ask">
+          <h2 id="eval-q">Does it actually help?</h2>
+          <span class="mark" aria-hidden="true">● answered</span>
+        </div>
+        <div class="reply">
+          <p class="quote" aria-hidden="true"><span>↩ “Does it actually help?”</span></p>
+          <p class="intro">clued and plain Claude Code were given the same scripted conversations: messages sent mid-task, corrections, numbered questions, and references like “the second thing I asked”. Sonnet, 8 scenarios, 10 runs each per arm, 160 runs in all, with a blind judge. The recordings were then replayed through clued's screen and plain Claude Code's, and a small model (Haiku), told not to scroll, read one screen at a time.</p>
+
+          <table class="results">
+            <caption>Results on today's code (2026-11-30)</caption>
+            <thead>
+              <tr><th scope="col"><span class="sr">Measure</span></th><th scope="col" class="us">clued</th><th scope="col">plain Claude Code</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">From one screen: whether each message was answered</th><td class="us" data-l="clued">99.2% (1,815 of 1,830)</td><td data-l="plain Claude Code">85% (1,556 of 1,830)</td></tr>
+              <tr><th scope="row">From one screen: the answer found</th><td class="us" data-l="clued">87.5%</td><td data-l="plain Claude Code">81%</td></tr>
+              <tr><th scope="row">A burst of 8 messages before the first reply (10 runs): answered or not / answer found</th><td class="us" data-l="clued">99.8% / 96%</td><td data-l="plain Claude Code">84% / 99%</td></tr>
+              <tr><th scope="row">Messages sent mid-task that were answered</th><td class="us" data-l="clued">119 of 119</td><td data-l="plain Claude Code">113 of 113</td></tr>
+              <tr><th scope="row">Judge: answers correct / answers given to the wrong message</th><td class="us" data-l="clued">99.8% / 1 of 460</td><td data-l="plain Claude Code">100% / none</td></tr>
+              <tr><th scope="row">Cost per session</th><td class="us" data-l="clued">$0.084</td><td data-l="plain Claude Code">$0.073</td></tr>
+            </tbody>
+          </table>
+
+          <dl class="verdict">
+            <div><dt><span class="g done" aria-hidden="true">+ </span>What clued adds</dt><dd>You can see, for each message, whether it was answered, and what still waits on you. The panel links 99.8% of answered messages to their answer, one click away. The one-screen “answer found” lead is small and not beyond noise (+2 points, p = 0.09).</dd></div>
+            <div><dt><span class="g" aria-hidden="true">= </span>What it doesn't add</dt><dd>Claude's answers aren't better. The judge found 459 of 460 answers correct with clued and all 460 without.</dd></div>
+            <div><dt><span class="g wait" aria-hidden="true">− </span>Where it's worse</dt><dd>clued still shows more finished messages as waiting on you (31 of 1,273 against 16 of 1,278). In a burst, the answer is found less often from one screen (96% against 99%).</dd></div>
+            <div><dt><span class="g wait" aria-hidden="true">$ </span>What it costs</dt><dd>16% more per session, for about 1,500 tokens of guide and note on the first call, a short tag on each reply, and answers written as soon as they are ready.</dd></div>
+          </dl>
+          <p style="margin-top:18px">Limits: the readers are a model, not people; plain Claude Code's screen was drawn by the eval script; the sessions are short (up to 12 messages), on Sonnet only.</p>
+          <p style="margin-bottom:0"><a href="https://github.com/haytham-breaka/clued/blob/main/eval/RESULTS.md">The method, every table and the earlier results</a></p>
+        </div>
+      </section>
+
+      <!-- Start -->
+      <section class="turn" id="start" aria-labelledby="start-q">
+        <div class="ask">
+          <h2 id="start-q">How do I start?</h2>
+          <span class="mark" aria-hidden="true">● answered</span>
+        </div>
+        <div class="reply">
+          <p class="quote" aria-hidden="true"><span>↩ “How do I start?”</span></p>
+          <p class="intro">You need <a href="https://claude.com/claude-code">Claude Code</a>, installed and logged in (<code>claude</code> on your PATH), Node 22.18 or later, git and bash. It runs on Linux and macOS, both tested in CI, and on Windows through WSL. Install with the three lines at the top of this page, then:</p>
+          <div class="steps">
+            <div>
+              <h3>Open it in a project</h3>
+              <div class="term">
+                <div class="bar"><span>bash</span></div>
+<pre><code><span class="p">cd ~/code/my-project</span><span class="p">clued                  <span class="c"># new session in this folder</span></span><span class="p">clued -c               <span class="c"># continue this folder's last session</span></span><span class="p">clued --resume         <span class="c"># pick a session</span></span><span class="p">clued --model opus     <span class="c"># any other flag goes to claude</span></span></code></pre>
+              </div>
+              <p style="margin-top:12px;font-size:0.95rem;color:var(--muted)">If <code>command -v clued</code> prints nothing, add <code>~/.local/bin</code> to your PATH. <code>/update</code> moves the clone to the newest release; <code>clued setup</code> installs the optional extras, each after a <code>y</code>.</p>
+            </div>
+            <div>
+              <h3>Try it in 30 seconds</h3>
+              <ol class="try">
+                <li>Ask for something that keeps Claude busy for a while: “Read this project and tell me how it's laid out.”</li>
+                <li>While it works, send two more: “Which parts have no tests?” and “Is anything here obviously slow?”. Under <strong>Your recent messages</strong> in the panel, both show <code>in queue</code>.</li>
+                <li>Watch each one go when the turn before it ends, get its own reply quoting it, and turn to ✓. Press <kbd>Ctrl+N</kbd> for the next unread reply.</li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- FAQ -->
+      <section class="turn" id="faq" aria-labelledby="faq-q">
+        <div class="ask">
+          <h2 id="faq-q">What should I know before I try it?</h2>
+          <span class="mark" aria-hidden="true">● answered</span>
+        </div>
+        <div class="reply">
+          <p class="quote" aria-hidden="true"><span>↩ “What should I know before I try it?”</span></p>
+          <dl class="faq">
+            <div><dt>Do I need a separate account or an API key?</dt><dd>No. clued starts the <code>claude</code> you already have, logged in as you, and its use counts against your Claude Code plan or billing as usual. clued makes no API calls of its own.</dd></div>
+            <div><dt>Where is my data?</dt><dd>The conversation stays in Claude Code's session files. clued keeps its own files in <code>~/.clued/</code>. There's no telemetry.</dd></div>
+            <div><dt>Can I go back to plain Claude Code?</dt><dd>Yes. Sessions are Claude Code's own: <code>claude --resume</code> or <code>claude -c</code> in the same folder opens them.</dd></div>
+            <div><dt>Does clued change the prompts?</dt><dd>Yes. It appends a guide to Claude Code's system prompt, adds a hidden note to each message you send, and asks Claude for a tag line at the end of each reply. Your <code>CLAUDE.md</code>, settings, permissions, plugins and hooks apply as usual.</dd></div>
+            <div><dt>Can it guarantee every request gets answered?</dt><dd>No. The tracking depends on Claude following the guide, and Claude sometimes doesn't. clued makes a missing reply visible instead, so a message never just looks answered.</dd></div>
+            <div><dt>Is clued an official Anthropic product?</dt><dd>No. It's an independent open-source project that runs on Claude Code.</dd></div>
+          </dl>
+          <p style="margin:12px 0 0"><a href="https://github.com/haytham-breaka/clued#faq">The full FAQ and the limitations</a></p>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
+
+<footer class="wrap foot">
+  <a class="brand" href="/"><img src="/assets/mark-64.png" width="28" height="28" alt="">clued</a>
+  <div>
+    <ul>
+      <li><a href="https://github.com/haytham-breaka/clued">GitHub</a></li>
+      <li><a href="https://github.com/haytham-breaka/clued/blob/main/docs/usage.md">Docs</a></li>
+      <li><a href="https://github.com/haytham-breaka/clued/issues">Issues</a></li>
+      <li><a href="https://github.com/haytham-breaka/clued/blob/main/LICENSE">MIT licence</a></li>
+    </ul>
+    <p style="margin-top:18px">Found a bug, or have an idea? Type <code>/feedback</code> in clued: it opens a GitHub issue filled in, for you to check and submit.</p>
+    <p>clued is an independent open-source project that runs on Claude Code. It is not an Anthropic product.</p>
+  </div>
+</footer>
+
+<script>
+document.querySelectorAll('[data-copy]').forEach(function (b) {
+  if (!navigator.clipboard) return;
+  b.hidden = false;
+  b.addEventListener('click', function () {
+    var lines = Array.prototype.map.call(document.getElementById(b.dataset.copy).querySelectorAll('.p'), function (l) { return l.textContent; });
+    navigator.clipboard.writeText(lines.join('\n') + '\n').then(function () {
+      b.textContent = '✓ copied';
+      setTimeout(function () { b.textContent = '⧉ copy'; }, 1800);
+    });
+  });
+});
+</script>
+</body>
+</html>

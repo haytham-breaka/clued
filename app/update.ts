@@ -193,8 +193,8 @@ export function blockerOf(r: Repo): string {
   return ''
 }
 
-/** Files clued runs (not its docs, tests or tooling): a change to one is worth a /reload. */
-export const isRuntime = (path: string) => !/^(docs|tests|eval|scripts|\.github|\.githooks)\/|\.md$|^LICENSE$|^\.gitignore$/.test(path)
+/** Files clued runs (not its docs, tests, tooling or the website in site/): a change to one is worth a /reload. */
+export const isRuntime = (path: string) => !/^(docs|tests|eval|scripts|site|\.github|\.githooks)\/|\.md$|^LICENSE$|^\.gitignore$/.test(path)
 /** The launcher (bin/): a /reload keeps the one that started clued, so a new one takes a quit and a start. */
 export const isLauncher = (path: string) => path.startsWith('bin/')
 

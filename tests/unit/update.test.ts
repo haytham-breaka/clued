@@ -89,7 +89,7 @@ describe('update rules', () => {
 
   test('only code clued runs is worth a reload', () => {
     for (const f of ['app/main.ts', 'app/vendor/bidi-js.mjs', 'bin/clued', 'hooks/model.ts', 'panel/main.ts', 'package.json']) assert.equal(isRuntime(f), true, f)
-    for (const f of ['docs/usage.md', 'README.md', 'tests/unit/x.test.ts', 'eval/a.ts', 'scripts/check-private.sh', '.github/workflows/test.yml', '.githooks/pre-commit', 'LICENSE', '.gitignore']) assert.equal(isRuntime(f), false, f)
+    for (const f of ['docs/usage.md', 'site/index.html', 'README.md', 'tests/unit/x.test.ts', 'eval/a.ts', 'scripts/check-private.sh', '.github/workflows/test.yml', '.githooks/pre-commit', 'LICENSE', '.gitignore']) assert.equal(isRuntime(f), false, f)
   })
 
   test('the notice: a pending reload first, then new code on disk, then an update on GitHub', () => {
