@@ -27,6 +27,7 @@ Underneath it's the same Claude Code, run headless: the same account, tools, per
 - **Keep typing while Claude works.** A message sent while Claude is busy waits `⏳ in queue` and goes as its own turn when Claude's turn ends, so it gets its own answer. To steer the work in progress, reply to it, and your message goes in at once.
 - **See the work, not just the chat.** The panel lists each agent Claude started, with a live view of its steps (background agents too), the shell commands running in the background with their output, and the jobs Claude scheduled, with when each runs next.
 - **Images and diagrams in the reply.** Claude can show you a chart, an image or a Mermaid diagram right in its reply: drawn inline in iTerm2, WezTerm, kitty, Ghostty and Windows Terminal (Sixel), and a link that opens it everywhere else. Diagrams need `mmdc`, which `/setup` installs; it can also give Claude the [diagram-design](https://github.com/cathrynlavery/diagram-design) skill, for explanatory and architecture diagrams with a real layout ([details](docs/usage.md#images-and-diagrams-in-replies)).
+- **Review a pull request in clued.** `/review` opens the PR of your branch (or `/review 152`, or its link): the description, the CI checks with the lines where a failing one broke, the conversation, and every file's diff in one scroll with its review threads under their lines, each folding to one row. Claude sees none of it until you ask about one part (a thread, a comment, a failing check, lines you pick, or the whole PR), and then only that part: your message lists what went, and "Claude has seen" keeps the tally. Claude can draft a reply or fix the code on your checked-out branch; nothing is posted or resolved on GitHub until you say `y` ([details](docs/usage.md#reviewing-a-pull-request)).
 - **Stay in control.** Unread replies, ★ saved messages, Claude's open questions in one list, 3 seconds to edit or take back a message after Enter, and a notification when Claude asks you something while you're in another window.
 
 ## Quick start
@@ -125,8 +126,8 @@ The method, every table and the earlier results are in [eval/RESULTS.md](eval/RE
 
 - **Some Claude Code commands don't work.** Headless Claude Code refuses the commands that need its own interactive screen. clued rebuilds /help, /status, /plan, /diff, /copy, /export, /branch, /add-dir and /plugin; for any other, run `claude` in the same folder ([commands](docs/commands.md#commands-headless-claude-code-refuses)).
 - **The tracking is only as good as Claude's tags.** A finished message can show ✋, a question can show ✓, and a reply can go missing (then it's asked for again and flagged).
-- **It costs more:** about 9% per session in the evaluation, plus a turn when it asks again for a missing reply. The guide has grown since that run.
-- **Measured on short sessions with Sonnet only.** Long sessions and Opus haven't been evaluated.
+- **It costs more:** about 16% per session in the evaluation, plus a turn when it asks again for a missing reply.
+- **Tracking measured on short sessions with Sonnet only.** Long sessions haven't been evaluated, and on Opus only pictures, reactions and the pre-release checks have.
 - **No native Windows:** the launcher is a bash script, so on Windows it runs in WSL. There's no package yet: you install it from a clone.
 
 ## Contributing
