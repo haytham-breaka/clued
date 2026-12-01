@@ -724,6 +724,20 @@ The same as on 2026-11-25: the same scenarios, runner, readers, truth judge and 
 - Outside the repo, in the eval machine's `~/clued-eval-data/2026-11-30/visibility/`: `hard/` (the sessions' `results.json`, `summary.md` and streams), `vis-all/`, `vis-8/` and `vis-burst/` (the visibility results, summaries, prompts, answers and ledger), `vis-pre116/` (the replay with the board rules before #116) and the logs.
 - `eval/visibility-core.ts` draws today's screen; `tests/unit/visibility.test.ts` covers the take-in rule, the box and the panel's clock.
 
+## Four new evals: pilot only (2026-12-01)
+
+Pilots of the four evals in README.md ("Long sessions" and "Live"), to prove the runners and price the full pass. One or two runs per cell, Sonnet: **no claims**; differences this small are noise (every permutation p ≥ 0.24). Spent about $4.80 of a $15 cap. Raw data in `~/clued-eval-data/2026-12-01/`.
+
+- **Live screens (#2) and the scrolling reader (#1).** `midturn-flood` and `interleaved`, one run per arm, on the real Claude Code 2.1.333 TUI and on clued. All 36 messages were sent at their moments, and the chats were paged through and stitched. On the real screens, Haiku's glance read answered-or-not right on 100% of 99 pairs in clued and 60% in plain, and its full read (the stitched chat) 100% in both. The scrolling reader finished every time: Haiku in 3 steps in clued against 8.5 in plain, Sonnet in 4 against 12.5. Its open lists were exact in 2/2 clued runs and 1/2 plain, for both models. No reader sent Claude anything. The plain TUI started at about 38k tokens of context against clued's 28k.
+- **Long sessions (#3).** `long-40`, one run per arm: 39/40 answered in both, 9/9 checks, $0.78 (clued) and $0.65 (plain) a run, peak context about 48k. With `--autocompact-pct 5`, clued compacted on its own before the `/compact` and plain didn't, so the full pass runs natural compaction as a pass of its own. One wrong recall after two compactions in clued: one observation, to watch.
+- **Feature tasks (#4).** One run per task and arm (two for `agent`); every one succeeded on evidence. clued's AI user read the PR's change in `/review` without sending Claude anything, while plain's asked Claude, which was sent about 385k tokens ($0.18). For the background command, clued's user read it from the panel in 2 steps; plain's found nothing in `/tasks` and asked Claude (8 steps). For the agent, 2 to 3 steps in clued against 6 to 12 in plain (`/tasks`).
+- **Found and fixed while piloting.**
+  - Claude's multiple-choice card stopped a clued run until its 15-minute timeout. Both arms now dismiss a pending question.
+  - The agent task first started before the agent had finished. Setup now waits for Claude Code's task notification.
+  - Paging back in clued was judged on the whole screen, which changes as replies are read. It now compares the chat's rows.
+  - A synthetic "No response requested." counted as a reply.
+- **Full pass**, as README.md sets it out: about $219 and 14.5 hours at concurrency 2.
+
 ## Coverage of the remaining features (2026-11-30)
 
 **Question.** No eval covered eight of clued's features:

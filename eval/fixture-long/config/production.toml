@@ -1,0 +1,11 @@
+# Production. Changes here go through the release checklist.
+[server]
+host = "0.0.0.0"
+port = 8080
+workers = 8
+request_timeout_s = 30
+
+[database]
+host = "db-prod-1.internal"
+name = "shop"
+pool_size = 20

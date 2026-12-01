@@ -237,6 +237,83 @@ node --no-warnings eval/usability/summary.ts                     # the tables, f
 - **Budget.** Every call is logged with its `total_cost_usd` in `<data>/ledger.jsonl`, shared by all invocations on the same `--data`. A call is made only if the spend so far plus 1.5 × the dearest call yet stays under `--budget`.
 - **Raw data** goes to `--data` (default `~/clued-eval-data/usability-2026-11-29/`), never into the repo: each run's screens, steps (notes and actions), what reached Claude, the kept state, and `results.jsonl`.
 
+## Long sessions: drift after a compaction
+
+`run.ts --set long` runs `scenarios-long.json` on `fixture-long/` (a small Python shop: products, customers, two configs, seven modules with three planted bugs, and 72 KB of docs). `eval/long-core.ts` generates the scenarios from the fixture's own files (`node --no-warnings eval/long-core.ts --write`; `--check` fails when they are out of date); `tests/unit/long-eval.test.ts` covers it.
+
+```sh
+node --no-warnings eval/run.ts --set long --arms A,B --reps 10 --concurrency 2 --seed 7 --judge --judge-model sonnet --model sonnet --budget 50 --out ~/clued-eval-data/<date>/long-sonnet
+node --no-warnings eval/run.ts --set long --scenarios long-55 --arms A,B --reps 5 --autocompact-pct 4 --judge --judge-model sonnet --model opus --budget 30 --out ~/clued-eval-data/<date>/long-auto-opus
+```
+
+- **The sessions.** `long-40` and `long-55`: 40 and 55 messages, seeded. Long chains (fix the failing tests, add type hints and docstrings everywhere, rename a function, add a report with a test, write tests for a module; `long-55` adds a script), each with a quick question sent while it runs (`afterTool`); a burst; whole documents to read; quick questions on prices, stock, customers and config. `/compact` goes before the first message of the second half (both arms). After it: a correction of an earlier edit ("5.29, not 5.49"), a reference back ("the same port you gave staging"), and recalls of earlier answers (a price, the failing tests, the staging port, the architecture doc).
+- **Defaults for the set** (unless given): `--max-turns 40`, `--timeout-min 90`, `--run-cap 5`.
+- **Before and after.** Each message belongs to the phase it was sent in, split at the `/compact` (`compactions[]` in each run records every compact_boundary: time, `manual` or `auto`, tokens before). The summary's "Before and after the compaction" table gives, per arm and phase: answered, answered counting reply parts, attributed, never answered, checks, in a tag, named by a mark, asked again, made-up tag ids, the judge's rows, mean and peak context; each arm's after − before (95% bootstrap over runs) and A − B after it (stratified bootstrap, permutation p).
+- **A natural compaction.** `--autocompact-pct N` sets `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` for both arms: Claude Code compacts on its own once the context passes N% of the window (1M for Sonnet, Opus and Haiku here). Keep N at 4 or above: the context after a compaction is about 25k, and at 2% (about 21k) Claude Code compacts on every call. It fires on size, so the arms reach it at different times (A starts about 1.5k tokens larger): run it as a pass of its own, not in the main one.
+- **One judge for every model:** `--judge-model sonnet` (the judge otherwise uses `--model`).
+- **Caveats.** The peak context is about 50k of a 1M window: long for a session, short of the window; a session near the window would cost about 3-4× as much per run. The quick questions are regex-checked facts; the recalls test whether a fact survives the compaction, not how a person would phrase it. Like the other `run.ts` sets, plain is headless Claude Code, not the TUI (the live evals above use the TUI).
+
+## Live: the real Claude Code next to clued
+
+`live/` plays the same things in the real interactive Claude Code TUI (`plain`) and in clued on the real Claude Code (`clued`), each in its own tmux server, and reads what is on the screens. It answers the critique that the visibility eval's plain screen is the eval's own drawing, and that a reader who can scroll and search might do as well in Claude Code. Results are under "Live (pilot)" in RESULTS.md.
+
+```sh
+# real screens and the reader that scrolls and searches (#2 and #1)
+node --no-warnings eval/live/run.ts --scenarios midturn-flood,interleaved --reps 1 --model sonnet --readers haiku,sonnet --budget 5 --concurrency 1 --data ~/clued-eval-data/<date>/live
+node --no-warnings eval/live/run.ts --score --truth-judge --glance --full --budget 5 --data ~/clued-eval-data/<date>/live
+node --no-warnings eval/live/run.ts --png --data ~/clued-eval-data/<date>/live [--run interleaved-plain-r1]   # PNGs to spot-check
+# feature tasks (#4)
+node --no-warnings eval/live/features.ts --tasks review,agent,background --reps 1 --model sonnet --user-model sonnet --budget 4 --concurrency 1 --data ~/clued-eval-data/<date>/features
+node --no-warnings eval/live/features.ts --summary --data ~/clued-eval-data/<date>/features
+```
+
+- **The apps** (`term.ts`). Each run gets a folder in `/tmp` (mode 0700) with its own `HOME`, a copy of the fixture with `.claude/settings.json` (acceptEdits; file tools, Bash and Agent allowed; WebFetch, WebSearch, curl, wget, ssh, scp, git push and installs denied), and a `bin/` that stubs every notifier, opener and clipboard tool. The app runs under `env -i` with that `HOME` and `PATH`, 120 × 40 (features: 160 × 45), `DISABLE_AUTOUPDATER=1`, and for clued `CLUED_UPDATE_CHECK=off`, `CLUED_BACKGROUND=off`. Both arms run the same `claude` binary with `--model`; clued keeps its defaults (a 3-second hold, a queue while Claude works), as a user has them (`--clued-queue off` turns both off).
+- **The sign-in** (`auth.ts`). The temp `HOME` gets a credentials file with only the owner's current access token and what describes it (expiry, scopes, plan): no refresh token, so Claude Code there can't rotate the owner's sign-in, and no MCP tokens. The real `~/.claude/.credentials.json` is read once per run, never written, moved or printed; the copy is mode 0400 and is overwritten and deleted when the run ends. The config (`.claude.json`) is a minimal one written from scratch (onboarding done, the project trusted). If the token has less than the run's timeout plus 15 minutes left, the runner stops instead of starting a run that could outlive it; sign in again (run `claude` once) and resume with `--rep-start`.
+- **Ground truth, timing and cost come from Claude Code's session file** in the temp `HOME`, the same for both arms (`core.ts` `readSession`): replies, tool calls and results, queued messages taken in mid-turn, turn ends, compactions, and each API call's usage. Cost is priced from usage (`PRICES`), so both arms are priced the same way; agents' calls count too.
+- **Playing a scenario** (`run.ts`). The playable scenarios are `scenarios-hard.json`'s without quotes or reactions (`numbered`, `continuation`, `open-question`, `late-correction`, `midturn-edits`, `midturn-flood`, `interleaved`, `burst`): a quote or a reaction is a click on a reply, which the two apps place differently. Each message is typed (a paste for several lines) and sent with Enter at the scenario's moment: at the start, once the app has been idle 1.5 s, after Claude's next tool call (from the session file), or after a delay. "Busy" is Claude Code's "esc to interrupt" or a queued line, or clued's panel not `○ idle` or a message held or in queue. Both screens are captured (text and ANSI) just before each message after the first and at the end. At the end the runner pages up to the top with PageUp and stitches the pages into the whole chat (clued: its panel first), then pages back down and checks it is back where it was.
+- **Readers on the real screens.** `--score` builds the visibility eval's ground truth from the session file (`blocksOf`, `ruleTruth`, and with `--truth-judge` the Sonnet judge) and asks the visibility questions of the real screens: `--glance` (Haiku, each captured screen) and `--full` (Haiku, the stitched chat). The scores and the clued − plain comparisons are visibility-core's (`rates`, `compare`). The legends tell the reader how each app shows things.
+- **#1, the reader that scrolls and searches.** After the end screen, on the live app, each `--readers` model (by default Haiku and Sonnet, in an order that alternates by repeat) is asked: was message k answered and by what, and which messages are still open. k is drawn with a seed among the messages before the last two, the same in both arms. It acts as the usability AI user does (keys, typing, clicks, wheel turns) plus `find`, the terminal's find over the screen and tmux's scrollback (Claude Code draws on the alternate screen, so there is no scrollback; clued's own search is in the app). Up to `--reader-steps` (15). The harness refuses what could send Claude something, quit or interrupt (Enter on typed text outside a search, slash commands, Ctrl+C/D/Z, Claude Code's Ctrl+X chords, Esc while Claude Code works, clued's labels that send), and checks the session file after: a reader that sent Claude anything is flagged. Scored (`scoreReader`): the target's state right (yes / no / waiting), its answer's facts in the reader's words, the open list per message and exactly, steps, time, tokens.
+- **#4, feature tasks** (`features.ts`, deterministic half in `features-core.ts`). The same project, PR, model and messages in both apps; an AI user (as `usability/`, with a system prompt for each app and one line from each app's docs on the feature, `--no-hints` to drop it) does the task, and it is scored on evidence:
+  - `review`: PR #214 from a fake `gh` (`tests/e2e/fake-gh.ts`) is 16 files and about 1,800 changed lines (61 kB of diff); the question is about one function in the fourth file (it now rounds down to the cent and caps at what is left to refund). The check is the answer's facts. Also measured: the tokens Claude was sent during the task, and whether a constant from another file of the PR reached Claude's context (`wholeDiffSent`).
+  - `agent`: a setup message has Claude start a background agent on a bug (an email without @); the task is what it changed and whether it finished. The check is against `git diff` after the setup: each changed file named, the exception it raises, what it rejects, and "finished".
+  - `background`: a setup message has Claude run `./scripts/integration.sh` in the background (25 s, then one failing test, exit 1); the task is its result. The check: failed, the test's name, and expected/got.
+  - Setup cost is logged apart from the task; the task's Claude cost and tokens are the calls made after the task starts.
+- **Budget, ledger and cache** (`calls.ts`), as in the other evals: every model call and every live session is logged in `<data>/ledger.jsonl`; a call or run starts only if spent + in flight + 1.5 × the dearest of its kind (a live run: 1.5 × the dearest session, at least $0.03 a message, plus its readers) stays under `--budget`. Judge and glance answers are cached by prompt, so re-scoring is free. Concurrency is at most 2.
+- **Raw data** (screens, session files, the AI's steps and answers, the ledger) goes to `--data`, never into the repo; `results.json` and `summary.md` there hold ids, states, counts and scores.
+- **Tests.** `tests/unit/live-eval.test.ts` covers the deterministic parts: the session reader, usage and cost, busy and ready, stitching, ANSI to HTML, the reader's task, parsing, refusals, find and scoring, the PR and its checks, the sign-in copy (with a made-up credentials file in `/tmp`) and the ledger.
+
+### Live: caveats
+
+- **Claude Code's TUI changes often.** The busy and ready patterns, the legend and the scrolling rows were written against 2.1.333; each run records the version. A new version can break a pattern silently: spot-check the PNGs.
+- **The two arms' Claude Code is not the same process.** Plain is the interactive TUI; clued runs Claude Code headless. The TUI sends a bigger first context (about 41k tokens against clued's 26k in the smoke run, before clued's guide), so cost and context differ for reasons that are not clued's doing.
+- **Typing is a user's typing, not the same keystrokes.** Both get the same text at the same moments; the TUI queues a message sent while it works, clued holds it 3 s and queues it. Which turn takes in a mid-turn message can differ between arms, and the truth follows what each Claude actually got.
+- **The readers are Claude.** As in the visibility eval, a model reading a screen stands in for a person; Haiku and Sonnet bracket a hurried and a careful one. The feature tasks' AI user is told one line about the feature in each app; without it (`--no-hints`) the eval measures whether a user finds the feature instead.
+- **The agent and background tasks depend on Claude doing as told** ("don't summarize it"). When Claude summarizes anyway, both arms can just read the chat; the runs keep the setup's text in the session file to check.
+- **Shared account.** Runs share the owner's account and rate limits with whatever else runs; keep concurrency low.
+- **Claude's multiple-choice card holds the turn.** clued's guide asks Claude to offer choices with AskUserQuestion, and both apps wait for an answer. When the session file shows a question Claude is waiting on, the runner presses Esc (dismiss) in either app and goes on, as a user who ignores the card would; `dismissedAsks` counts it. The two apps take a dismissal a little differently (clued tells Claude it was dismissed; the TUI can stop the turn).
+
+### Full pass: what it should run, and what it should cost
+
+Measured in the pilots (Sonnet, 2026-12-01) and scaled; the caps are about 1.3× the estimate. Run at concurrency 2 at most, and not while another pass shares the account.
+
+| eval | runs | why that many | estimate | cap | time at concurrency 2 |
+|---|---|---|---|---|---|
+| #2 + #1, live screens and the scrolling reader | the 8 playable scenarios × 8 repeats × 2 arms = 128 sessions (50 messages each repeat and arm), Haiku and Sonnet readers on each | 64 reader answers per arm and reader model: a proportion to about ±12 points (95%), and about 400 glance pairs per arm | sessions $13, readers $13 (Sonnet $12, Haiku $1), truth, glance and full read $3: **≈ $29** | $40 | ≈ 3.5 h |
+| #3, long sessions (`run.ts --set long`) | 10 repeats × 2 arms × Sonnet, Opus, Haiku, plus a natural-compaction pass of `long-55` (5 repeats × 2 arms × 3 models) | about 480 messages per arm and phase, for about ±2.5 points on miss rates of 2–5%, and 100 recall questions per arm and model | Sonnet $38, Opus $80, Haiku $15, natural compaction $40: **≈ $173** | $200 | ≈ 7.3 h |
+| #4, feature tasks | 3 tasks × 15 repeats × 2 arms with hints, plus 3 × 10 × 2 with `--no-hints` = 150 runs | 45 runs per arm for success (about ±15 points), 15 per task and arm for steps and Claude's tokens | ≈ $0.11 a run: **≈ $17** | $25 | ≈ 3.8 h |
+| **all four** | | | **≈ $219** | $265 | ≈ 14.5 h |
+
+```sh
+D=~/clued-eval-data/<date>
+node --no-warnings eval/live/run.ts --scenarios numbered,continuation,open-question,late-correction,midturn-edits,midturn-flood,interleaved,burst --reps 8 --model sonnet --readers haiku,sonnet --budget 40 --concurrency 2 --data $D/live
+node --no-warnings eval/live/run.ts --score --truth-judge --glance --full --budget 40 --data $D/live
+node --no-warnings eval/live/features.ts --reps 15 --model sonnet --user-model sonnet --budget 25 --concurrency 2 --data $D/features
+node --no-warnings eval/live/features.ts --reps 10 --no-hints --model sonnet --user-model sonnet --budget 25 --concurrency 2 --data $D/features-nohints
+# long sessions: the two commands in "Long sessions" above, once per model
+```
+
+The live runs need the owner's sign-in to stay valid for the whole pass: the runner stops when the access token is near its expiry (it can't refresh it), and `--rep-start` resumes.
+
 ## Caveats
 
 - **The interactive CLI isn't scripted.** B is the same headless `claude -p` stream-json process, standing in for normal Claude Code. The TUI may queue mid-turn messages a little differently.

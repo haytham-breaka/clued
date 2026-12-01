@@ -1,0 +1,11 @@
+# Staging: shared with the QA team.
+[server]
+host = "0.0.0.0"
+port = 8081
+workers = 2
+request_timeout_s = 45
+
+[database]
+host = "db-staging.internal"
+name = "shop_staging"
+pool_size = 5

@@ -1,0 +1,25 @@
+id,name,country,tier
+C001,Harper Lane Interiors,GB,gold
+C002,Mosel Werkstatt,DE,silver
+C003,Atelier Brun,FR,gold
+C004,Kanaal Bouw,NL,bronze
+C005,Pine Street Hardware,US,silver
+C006,Liffey Supplies,IE,bronze
+C007,Ferreteria Sol,ES,silver
+C008,Thames Joinery,GB,bronze
+C009,Rhein Garten,DE,gold
+C010,Maison Verte,FR,bronze
+C011,Grachten Gereedschap,NL,silver
+C012,Lakeshore Tools,US,gold
+C013,Brennan & Sons,IE,silver
+C014,Northgate Builders,GB,silver
+C015,Isar Haus,DE,bronze
+C016,Quincaillerie Roux,FR,silver
+C017,Desert Bloom Garden,US,bronze
+C018,Cotswold Kitchens,GB,gold
+C019,Elbe Farben,DE,silver
+C020,Delft Keukens,NL,gold
+C021,Harbor Paint Co,US,silver
+C022,Severn Decorators,GB,bronze
+C023,Taller Norte,ES,gold
+C024,Spree Werkzeug,DE,bronze

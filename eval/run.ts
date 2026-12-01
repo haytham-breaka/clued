@@ -29,6 +29,8 @@ import { hasMarks, splitAnswer, stripMarks } from './frozen/inbox.ts'
 import * as inboxMod from './frozen/inbox.ts'
 import * as guideMod from './frozen/guide.ts'
 import type { Board } from '../types/index.d.ts'
+import { compactionContext, cutOf, pairedDiff, phaseStats } from './long-core.ts'
+import type { Phase, PhaseStats } from './long-core.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
@@ -134,7 +136,7 @@ type Arm = string
 export const kindOf = (arm: Arm): 'app' | 'plain' | 'chain' => (arm.startsWith('B') ? 'plain' : arm.startsWith('C') ? 'chain' : 'app')
 /** The arms that run as the app does (APP_GUIDE, notes, tags, reply parts). */
 const isApp = (arm: Arm) => kindOf(arm) !== 'plain'
-type SetName = 'baseline' | 'hard' | 'chain' | 'reactions'
+type SetName = 'baseline' | 'hard' | 'chain' | 'reactions' | 'long'
 export type Opts = {
   rescore?: string; merge?: string[]; set: SetName | 'all'; reps: number; repStart: number; concurrency: number; seed: number
   model: string; budget: number; runCap: number; maxTurns: number; scenarios?: string[]; arms: Arm[]
@@ -143,12 +145,18 @@ export type Opts = {
   /** Arms with their own repeats (label → [first, last]); the rest run repStart … repStart + reps − 1. */
   armReps: Record<Arm, [number, number]>
   judge: boolean; out: string; keepTmp: boolean; quietMs: number; timeoutMs: number
+  /** CLAUDE_AUTOCOMPACT_PCT_OVERRIDE for every arm: Claude Code compacts on its own once the context passes this share of the window. */
+  autocompactPct?: number
+  /** The judge's model, when it isn't --model's (one judge for every model's runs). */
+  judgeModel?: string
   /** The options given on the command line (a rescore keeps the saved ones for the rest). */
   given?: string[]
 }
 
 const DEFAULTS: Opts = { set: 'hard', reps: 1, repStart: 1, concurrency: 1, seed: 1, model: 'sonnet', budget: 3, runCap: 1, maxTurns: 12, arms: ['A', 'B'], armFrozen: {}, armReps: {}, judge: false, out: '', keepTmp: false, quietMs: 6000, timeoutMs: 12 * 60 * 1000 }
 const LABEL = /^[A-Z][A-Za-z0-9]*$/
+/** The long set's own defaults (when not given): 40 turns, 90 minutes and $5 per run. */
+export const LONG_DEFAULTS = { maxTurns: 40, timeoutMs: 90 * 60 * 1000, runCap: 5 }
 
 export function parseArgs(argv: string[]): Opts {
   const o: Opts = structuredClone(DEFAULTS)
@@ -190,8 +198,17 @@ export function parseArgs(argv: string[]): Opts {
     else if (a === '--timeout-min') set('timeoutMs', Number(v()) * 60 * 1000)
     else if (a === '--rescore') set('rescore', v())
     else if (a === '--merge') set('merge', [...(o.merge ?? []), v()])
+    else if (a === '--autocompact-pct') set('autocompactPct', Number(v()))
+    else if (a === '--judge-model') set('judgeModel', v())
     else throw new Error(`unknown option ${a}`)
   }
+  // Long sessions: long chains need more turns, a run more time and a higher cap, unless given.
+  if (o.set === 'long') {
+    if (!given.has('maxTurns')) o.maxTurns = LONG_DEFAULTS.maxTurns
+    if (!given.has('timeoutMs')) o.timeoutMs = LONG_DEFAULTS.timeoutMs
+    if (!given.has('runCap')) o.runCap = LONG_DEFAULTS.runCap
+  }
+  if (o.autocompactPct !== undefined && !(o.autocompactPct > 0 && o.autocompactPct <= 100)) throw new Error('--autocompact-pct: a percentage, above 0 and at most 100')
   if (!Number.isInteger(o.repStart) || o.repStart < 1) throw new Error('--rep-start: a whole number from 1')
   for (const k of [...Object.keys(o.armFrozen), ...Object.keys(o.armReps)]) if (!o.arms.includes(k) && !o.rescore && !o.merge) throw new Error(`${k} is not in --arms`)
   for (const k of Object.keys(o.armFrozen)) if (kindOf(k) === 'plain') throw new Error(`--arm-frozen ${k}: a plain arm sends no app code`)
@@ -261,7 +278,7 @@ function loadScenarios(): Scenario[] {
     (JSON.parse(readFileSync(join(HERE, file), 'utf8')).scenarios as Scenario[]).map(s => ({ ...s, set, fixture: s.fixture ?? fixture }))
   return [
     ...read('scenarios-hard.json', 'hard', 'fixture-hard'), ...read('scenarios.json', 'baseline', 'fixture'), ...read('scenarios-chain.json', 'chain', 'fixture-hard'),
-    ...read('scenarios-reactions.json', 'reactions', 'fixture-hard'),
+    ...read('scenarios-reactions.json', 'reactions', 'fixture-hard'), ...read('scenarios-long.json', 'long', 'fixture-long'),
   ]
 }
 
@@ -285,8 +302,10 @@ export type Run = {
   sent: Sent[]; texts: TextBlock[]; tools: { t: number; name: string; sub: boolean }[]; calls: Call[]; results: Result[]; perms: Perm[]
   checks: { name: string; msg?: string; ok: boolean; detail?: string }[]
   board?: Board; costUsd: number
-  /** When Claude Code's compact_boundary came (ms since the start), if it did. */
+  /** When Claude Code's compact_boundary came (ms since the start), if it did: the first one. */
   compactedAt?: number
+  /** Every compact_boundary: when, what started it (`manual` for /compact, `auto` when the context filled) and the context before it. */
+  compactions?: { t: number; trigger: string; preTokens?: number }[]
   /** Arm A: the app asking again for replies its tag settled but that never arrived (as app/main.ts askForLost()). */
   retries?: { t: number; ids: string[]; text: string }[]
 }
@@ -412,7 +431,9 @@ async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts
   const t0 = Date.now()
   const run: Run = { scenario: sc.id, set: sc.set, arm, rep, slot, ...(isApp(arm) ? { guide: { dir: snap.dir, sha256: snap.sha256['guide.ts']!, chars: snap.APP_GUIDE.length } } : {}), dir, startedAt: new Date(t0).toISOString(), wallMs: 0, timedOut: false, exitCode: null, stderr: '', sent: [], texts: [], tools: [], calls: [], results: [], perms: [], checks: [], costUsd: 0 }
   const raw: string[] = []
-  const proc = spawn('claude', args, { cwd: dir, env: cleanEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
+  const env = cleanEnv()
+  if (o.autocompactPct !== undefined) env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = String(o.autocompactPct)
+  const proc = spawn('claude', args, { cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'] })
   let lastEventAt = Date.now()
   let lastType = ''
   let exited = false
@@ -440,7 +461,11 @@ async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts
     switch (e.type) {
       case 'system':
         if (e.subtype === 'init') run.model = e.model
-        else if (e.subtype === 'compact_boundary') run.compactedAt = t
+        else if (e.subtype === 'compact_boundary') {
+          run.compactedAt ??= t
+          const meta = e.compact_metadata ?? {}
+          ;(run.compactions ??= []).push({ t, trigger: String(meta.trigger ?? 'unknown'), ...(typeof meta.pre_tokens === 'number' ? { preTokens: meta.pre_tokens } : {}) })
+        }
         return
       case 'stream_event': {
         const ev = e.event
@@ -608,10 +633,12 @@ async function runOne(sc: Scenario, arm: Arm, rep: number, slot: number, o: Opts
     if (m.id === sc.compactBefore) {
       // As the user typing /compact: Claude Code summarizes the conversation so far (every arm alike).
       await until(idle(1500))
+      // An automatic compaction may have come already: wait for this one.
+      const had = run.compactions?.length ?? 0
       write({ type: 'user', message: { role: 'user', content: '/compact' }, parent_tool_use_id: null, session_id: '' })
       lastType = 'sent'
       lastEventAt = Date.now()
-      await until(() => run.compactedAt !== undefined && lastType === 'result')
+      await until(() => (run.compactions?.length ?? 0) > had && lastType === 'result')
     }
     if (m.send === 'idle') await until(idle(1500))
     else if (m.send === 'afterTool') await until(() => toolSinceSend || lastType === 'result')
@@ -853,7 +880,7 @@ async function judge(sc: Scenario, run: Run, o: Opts): Promise<Judge> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'tl-eval-judge-')))
   try {
     const stdout = await new Promise<string>(res => {
-      const p = spawn('claude', ['-p', '--model', o.model, '--output-format', 'json', '--tools', '', '--system-prompt', JUDGE_SYSTEM, '--no-session-persistence', '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--max-turns', '1', '--max-budget-usd', '0.20'], { cwd: dir, env: cleanEnv(), stdio: ['pipe', 'pipe', 'ignore'] })
+      const p = spawn('claude', ['-p', '--model', o.judgeModel ?? o.model, '--output-format', 'json', '--tools', '', '--system-prompt', JUDGE_SYSTEM, '--no-session-persistence', '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--max-turns', '1', '--max-budget-usd', '0.20'], { cwd: dir, env: cleanEnv(), stdio: ['pipe', 'pipe', 'ignore'] })
       let out = ''
       p.stdout.setEncoding('utf8')
       p.stdout.on('data', (c: string) => (out += c))
@@ -908,7 +935,17 @@ export type Row = { sc: Scenario; run: Run; score: RunScore; judge?: Judge }
 
 const IN_PART: Attribution[] = ['own', 'grouped', 'shared']
 /** Answered in a final answer, or (app arms) in a reply part naming the message, written mid-turn or not, or by a reaction. */
-const answeredShown = (m: MessageScore) => m.addressedFinal || !!m.reacted || (m.facts.length > 0 && m.facts.every(f => f.final || (!!f.attribution && IN_PART.includes(f.attribution))))
+export const answeredShown = (m: MessageScore) => m.addressedFinal || !!m.reacted || (m.facts.length > 0 && m.facts.every(f => f.final || (!!f.attribution && IN_PART.includes(f.attribution))))
+
+/** Long sessions: the run's per-message measures before and after its compaction. */
+export function phasesOf(r: Row): Record<Phase, PhaseStats> {
+  return phaseStats(r.run, r.score.messages, {
+    isApp: isApp(r.run.arm),
+    shown: m => answeredShown(m as MessageScore),
+    tagIds: text => (parseTag(text)?.topics ?? []).map(t => t.id),
+    ...(r.judge?.verdict?.messages ? { judge: r.judge.verdict.messages } : {}),
+  })
+}
 
 /** Per-run values the summary compares. */
 export function metrics(r: Row) {
@@ -921,7 +958,8 @@ export function metrics(r: Row) {
   const nos = r.run.sent.filter(s => s.reaction && /👎|❌|🛑/.test(s.reaction.emoji))
   return {
     cost: t.costUsd, allInput: t.allInput, cacheRead: t.cacheRead, cacheCreate: t.cacheCreate, output: t.output, cacheRatio: t.cacheRatio,
-    turnS: t.turnMs / 1000, wallS: t.wallMs / 1000, calls: t.calls, firstContext: t.firstContext, lastContext: t.lastContext,
+    turnS: t.turnMs / 1000, wallS: t.wallMs / 1000, calls: t.calls, firstContext: t.firstContext, lastContext: t.lastContext, peakContext: t.maxContext,
+    compactions: r.run.compactions?.length ?? (r.run.compactedAt !== undefined ? 1 : 0), autoCompactions: r.run.compactions?.filter(c => c.trigger === 'auto').length ?? 0,
     addressed: rate(ms.map(m => m.addressedFinal)), attributed: rate(ms.map(m => m.attributed)),
     answeredOrReacted: rate(ms.map(m => m.addressedFinal || !!m.reacted)), answeredShown: rate(ms.map(answeredShown)), reactedOnly: ms.filter(m => m.reacted).length,
     midAddressed: mid.length ? rate(mid.map(m => m.addressedFinal)) : NaN, midShown: mid.length ? rate(mid.map(answeredShown)) : NaN,
@@ -1038,6 +1076,8 @@ const LINES: [string, Metric, 'money' | 'int' | 'pc' | 'one' | 'two'][] = [
   ['judge: misattributed messages per run', 'judgeMisattributed', 'two'], ['judge: corrections followed', 'judgeCorrections', 'pc'],
   ['judge: rubric met', 'judgeRubric', 'pc'], ['👎 on a reply that asked or proposed', 'noOnProposal', 'pc'], ['no file edited after a 👎', 'noEditAfterNo', 'pc'],
 ]
+/** The long set's extra rows: peak context and its compactions. */
+const linesFor = (set: SetName): typeof LINES => (set === 'long' ? [...LINES.slice(0, 9), ['peak context', 'peakContext', 'int'], ['compactions per run', 'compactions', 'two'], ['… automatic', 'autoCompactions', 'two'], ...LINES.slice(9)] : LINES)
 const FMT = { money: (x: number) => x.toFixed(4), int: (x: number) => Math.round(x).toLocaleString('en-US'), pc, one: (x: number) => x.toFixed(1), two: (x: number) => x.toFixed(2) }
 /** A difference: rates in points, the rest in the metric's unit. */
 const fmtDiff = (x: number, kind: keyof typeof FMT) => (!Number.isFinite(x) ? '-' : kind === 'pc' ? `${x >= 0 ? '+' : ''}${(100 * x).toFixed(1)} pt` : `${x >= 0 ? '+' : ''}${FMT[kind](x)}`)
@@ -1052,7 +1092,7 @@ export function summary(rows: Row[], o: Opts, spent: number, stopped: string, sn
   for (const [arm, g] of guides) L.push(`- ${arm}: ${[...g].join('; ')}`)
   for (const [arm, sn] of Object.entries(snaps)) if (!guides.has(arm)) L.push(`- ${arm}: ${sn.dir} (guide.ts ${sn.sha256['guide.ts']?.slice(0, 12)}, APP_GUIDE ${sn.APP_GUIDE.length} chars)`)
   if (guides.size) L.push('')
-  for (const set of ['hard', 'baseline', 'chain', 'reactions'] as SetName[]) {
+  for (const set of ['hard', 'baseline', 'chain', 'reactions', 'long'] as SetName[]) {
     const rs = rows.filter(r => r.sc.set === set)
     if (!rs.length) continue
     const arms = armOrder(rs.map(r => r.run.arm))
@@ -1060,11 +1100,11 @@ export function summary(rows: Row[], o: Opts, spent: number, stopped: string, sn
     L.push(`## Set: ${set} (${rs.length} runs: ${arms.map(a => `${a} ${rs.filter(r => r.run.arm === a).length}`).join(', ')})`, '')
     L.push('Mean ± sd per run, over every run of the set (scenarios pooled).', '')
     L.push(`| metric | ${arms.map(a => ARM_NAMES[a] ?? a).join(' | ')} |`, `|---|${arms.map(() => '---|').join('')}`)
-    for (const [label, key, kind] of LINES) L.push(`| ${label} | ${arms.map(a => ms(rs.filter(r => r.run.arm === a).map(r => metrics(r)[key]), FMT[kind])).join(' | ')} |`)
+    for (const [label, key, kind] of linesFor(set)) L.push(`| ${label} | ${arms.map(a => ms(rs.filter(r => r.run.arm === a).map(r => metrics(r)[key]), FMT[kind])).join(' | ')} |`)
     if (pairs.length) {
       L.push('', 'Differences: the mean over scenarios of the per-scenario difference [95% stratified bootstrap interval], and the two-sided permutation p (labels shuffled within each scenario, 5,000 shuffles).', '')
       L.push(`| metric | ${pairs.map(([x, y]) => `${x} − ${y}`).join(' | ')} |`, `|---|${pairs.map(() => '---|').join('')}`)
-      for (const [label, key, kind] of LINES) {
+      for (const [label, key, kind] of linesFor(set)) {
         const cells = pairs.map(([x, y]) => {
           const c = compare(rs, key, x, y)
           return Number.isFinite(c.diff) ? `${fmtDiff(c.diff, kind)} [${fmtDiff(c.lo, kind)}, ${fmtDiff(c.hi, kind)}] p ${c.p < 0.001 ? '<0.001' : f(c.p, 3)}` : '-'
@@ -1089,6 +1129,7 @@ export function summary(rows: Row[], o: Opts, spent: number, stopped: string, sn
         const col = (k: Metric, fmt: (x: number) => string) => ms(xs.map(x => x[k]), fmt)
         L.push(`| ${id} | ${arm} | ${xs.length} | ${col('cost', FMT.money)} | ${col('allInput', FMT.int)} | ${col('output', FMT.int)} | ${col('turnS', FMT.one)} | ${col('addressed', pc)} | ${col('answeredShown', pc)} | ${col('attributed', pc)} | ${col('checks', pc)} | ${col('judgeAnswered', pc)} | ${col('judgeClear', pc)} | ${col('judgeMisattributed', FMT.one)} |`)
       }
+    if (set === 'long') L.push(...phaseSummary(rs, arms))
     // Overhead: first call of each run against plain (same history except APP_GUIDE and the first note).
     L.push('', '### Overhead of the app arms', '')
     const firsts = (arm: Arm) => rs.filter(r => r.run.arm === arm).map(r => totals(r.run).firstContext)
@@ -1105,6 +1146,44 @@ export function summary(rows: Row[], o: Opts, spent: number, stopped: string, sn
     }
   }
   return L.join('\n') + '\n'
+}
+
+const PHASE_LINES: [string, keyof PhaseStats, 'pc' | 'two' | 'int'][] = [
+  ['messages per run', 'messages', 'two'], ['answered (final, regex)', 'answered', 'pc'], ['… or in a reply part', 'answeredShown', 'pc'], ['attributed (plain-text rubric)', 'attributed', 'pc'],
+  ['never answered (facts nowhere) per run', 'neverAnswered', 'two'], ['project checks of its messages', 'checks', 'pc'],
+  ['in a tag (app arms)', 'inTag', 'pc'], ['named by a reply mark (app arms)', 'named', 'pc'], ['asked again per run (app arms)', 'askedAgain', 'two'], ['made-up tag ids per run (app arms)', 'badTagIds', 'two'],
+  ['judge: answered fully', 'judgeAnswered', 'pc'], ['judge: correct', 'judgeCorrect', 'pc'], ['judge: clear which reply answers it', 'judgeClear', 'pc'], ['judge: misattributed per run', 'judgeMisattributed', 'two'],
+  ['context per call, mean', 'contextMean', 'int'], ['context per call, peak', 'contextPeak', 'int'],
+]
+
+/** Long sessions: each measure before and after the compaction, each arm's change, and the arms' difference after it. */
+function phaseSummary(rs: Row[], arms: Arm[]): string[] {
+  const L: string[] = ['', '### Before and after the compaction', '']
+  const per = new Map(rs.map(r => [r, phasesOf(r)]))
+  const comp = rs.map(r => ({ r, c: compactionContext(r.run) }))
+  for (const arm of arms) {
+    const xs = comp.filter(x => x.r.run.arm === arm)
+    const auto = xs.flatMap(x => (x.r.run.compactions ?? []).filter(c => c.trigger === 'auto'))
+    L.push(`- ${arm}: compacted in ${xs.filter(x => cutOf(x.r.run) !== undefined).length}/${xs.length} runs; context at the last call before it ${ms(xs.map(x => x.c.before ?? NaN), FMT.int)}, at the first after ${ms(xs.map(x => x.c.after ?? NaN), FMT.int)}; automatic compactions: ${auto.length}${auto.length ? ` (at ${auto.map(c => `${Math.round(c.t / 1000)} s${c.preTokens ? `, ${c.preTokens.toLocaleString('en-US')} tokens` : ''}`).join('; ')})` : ''}`)
+  }
+  const head = arms.flatMap(a => [`${a} before`, `${a} after`, `${a} after − before`])
+  const pairs = pairsOf(arms)
+  L.push('', 'Mean ± sd per run; after − before is the mean of each run\'s change [95% bootstrap interval over runs]; the last columns compare the arms after the compaction (as the tables above: mean over scenarios, stratified bootstrap, permutation p).', '')
+  L.push(`| metric | ${head.join(' | ')}${pairs.map(([x, y]) => ` | ${x} − ${y} after`).join('')} |`, `|---|${head.map(() => '---|').join('')}${pairs.map(() => '---|').join('')}`)
+  for (const [label, key, kind] of PHASE_LINES) {
+    const cells = arms.flatMap(a => {
+      const runs = rs.filter(r => r.run.arm === a).map(r => per.get(r)!)
+      const d = pairedDiff(runs.map(p => [p.before[key], p.after[key]]))
+      return [ms(runs.map(p => p.before[key]), FMT[kind]), ms(runs.map(p => p.after[key]), FMT[kind]), Number.isFinite(d.diff) ? `${fmtDiff(d.diff, kind)} [${fmtDiff(d.lo, kind)}, ${fmtDiff(d.hi, kind)}]` : '-']
+    })
+    const diffs = pairs.map(([x, y]) => {
+      const strata = [...new Set(rs.map(r => r.sc.id))].map(id => ({ x: rs.filter(r => r.sc.id === id && r.run.arm === x).map(r => per.get(r)!.after[key]).filter(Number.isFinite), y: rs.filter(r => r.sc.id === id && r.run.arm === y).map(r => per.get(r)!.after[key]).filter(Number.isFinite) })).filter(s => s.x.length && s.y.length)
+      const c = compareStrata(strata)
+      return Number.isFinite(c.diff) ? `${fmtDiff(c.diff, kind)} [${fmtDiff(c.lo, kind)}, ${fmtDiff(c.hi, kind)}] p ${c.p < 0.001 ? '<0.001' : f(c.p, 3)}` : '-'
+    })
+    L.push(`| ${label} | ${cells.join(' | ')}${diffs.map(d => ` | ${d}`).join('')} |`)
+  }
+  return L
 }
 
 /** Where each arm fell short, with the text, for the report. */
@@ -1138,7 +1217,7 @@ function save(o: Opts, rows: Row[], spent: number, stopped: string, extra: Recor
   writeFileSync(join(o.out, 'results.json'), JSON.stringify({
     options: opts, frozen: { sha256: FROZEN, sources: FROZEN_SNAP.sources, APP_GUIDE: FROZEN_SNAP.APP_GUIDE, FLAT_GUIDE: FROZEN_SNAP.FLAT_GUIDE, REPLY_GUIDE: FROZEN_SNAP.REPLY_GUIDE },
     ...(Object.keys(armFrozen).length ? { armFrozen } : {}), ...extra, spentUsd: spent, stopped,
-    runs: rows.map(r => ({ ...r.run, score: r.score, judge: r.judge, totals: totals(r.run), metrics: metrics(r) })),
+    runs: rows.map(r => ({ ...r.run, score: r.score, judge: r.judge, totals: totals(r.run), metrics: metrics(r), ...(r.sc.set === 'long' ? { phases: phasesOf(r), compaction: compactionContext(r.run) } : {}) })),
     failures: failures(rows),
   }, null, 2))
   writeFileSync(join(o.out, 'summary.md'), summary(rows, o, spent, stopped, snaps))
@@ -1234,7 +1313,8 @@ async function main() {
   const snaps: Record<Arm, Snapshot> = {}
   for (const arm of o.arms) if (isApp(arm)) snaps[arm] = o.armFrozen[arm] ? await loadSnapshot(o.armFrozen[arm]) : FROZEN_SNAP
   for (const [arm, sn] of Object.entries(snaps)) console.log(`${arm}: ${sn.dir}, APP_GUIDE ${sn.APP_GUIDE.length} chars, guide.ts ${sn.sha256['guide.ts']!.slice(0, 12)}`)
-  let scs = all.filter(s => o.set === 'all' || s.set === o.set)
+  // `all` is the short sets: the long one (an hour and dollars a run) runs only when asked for.
+  let scs = all.filter(s => (o.set === 'all' && s.set !== 'long') || s.set === o.set)
   if (o.scenarios) scs = scs.filter(s => o.scenarios!.includes(s.id))
   // Cheap first, so a partial result is still useful: fewer messages first, the hard set before the baseline.
   scs = [...scs].sort((a, b) => (a.set === b.set ? 0 : a.set === 'hard' ? -1 : 1) || a.messages.length - b.messages.length)
@@ -1248,9 +1328,10 @@ async function main() {
   // A run's likely cost: the costliest so far of its scenario, else the dearest per-message cost so far times its messages.
   const estimate = (sc: Scenario) => {
     const own = seen.get(sc.id)
-    if (own?.length) return Math.max(...own) * 1.15
+    // Never above the per-run cap: claude stops a run there (--max-budget-usd).
+    if (own?.length) return Math.min(o.runCap, Math.max(...own) * 1.15)
     const per = [...seen.entries()].flatMap(([id, cs]) => cs.map(c => c / (all.find(s => s.id === id)?.messages.length ?? 1)))
-    return (per.length ? Math.max(...per) * 1.5 : 0.08) * sc.messages.length + 0.03
+    return Math.min(o.runCap, (per.length ? Math.max(...per) * 1.5 : 0.08) * sc.messages.length + 0.03)
   }
   console.log(`${tasks.length} runs planned; budget $${o.budget}; concurrency ${o.concurrency}`)
   let next = 0

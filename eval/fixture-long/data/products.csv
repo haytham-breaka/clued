@@ -1,0 +1,37 @@
+sku,name,category,price,stock,reorder_at
+TO-105,Claw Hammer,tools,162.79,49,8
+TO-111,Torque Wrench,tools,37.19,29,5
+TO-117,Cordless Drill,tools,27.84,124,5
+TO-133,Hex Key Set,tools,33.97,47,20
+TO-140,Utility Knife,tools,141.43,25,25
+TO-152,Tape Measure,tools,101.53,107,20
+TO-164,Spirit Level,tools,100.86,92,25
+TO-173,Socket Set,tools,166.06,166,15
+TO-185,Hand Saw,tools,21.74,153,10
+GA-195,Pruning Shears,garden,7.87,91,20
+GA-202,Garden Hose,garden,172.10,119,8
+GA-205,Leaf Rake,garden,73.81,58,10
+GA-212,Watering Can,garden,89.52,140,8
+GA-221,Trowel,garden,114.91,8,10
+GA-237,Wheelbarrow,garden,34.97,62,15
+GA-254,Hedge Trimmer,garden,119.32,126,20
+GA-270,Seed Tray,garden,75.99,150,8
+GA-282,Compost Bin,garden,25.60,131,10
+KI-285,Chef Knife,kitchen,43.00,28,5
+KI-296,Cast Iron Pan,kitchen,136.61,172,25
+KI-304,Mixing Bowl,kitchen,96.92,39,10
+KI-312,Cutting Board,kitchen,128.03,47,15
+KI-322,Kitchen Scale,kitchen,46.31,15,15
+KI-332,Colander,kitchen,40.41,138,20
+KI-338,Rolling Pin,kitchen,47.82,63,8
+KI-342,Spice Rack,kitchen,89.23,58,5
+KI-351,Saucepan,kitchen,135.19,174,20
+PA-355,Paint Roller,paint,156.97,99,10
+PA-368,Masking Tape,paint,87.45,142,15
+PA-376,Primer Can,paint,133.55,163,8
+PA-393,Drop Cloth,paint,36.12,52,25
+PA-397,Paint Tray,paint,53.57,12,15
+PA-404,Angled Brush,paint,9.99,164,25
+PA-421,Wall Filler,paint,97.49,151,15
+PA-431,Sanding Block,paint,9.66,121,8
+PA-437,Stir Sticks,paint,45.11,110,12
