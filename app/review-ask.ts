@@ -20,14 +20,30 @@ export type Part = { label: string; detail?: string; text: string }
 /** Which PR an ask is about. */
 export type PrRef = { number: number; url: string; repo: string; head: string }
 /**
- * An ask from the review: its title (`? explain failure`), the words the box starts with, and the
- * parts that go with it. `fix`: Claude is to make the change in the checkout here.
+ * Where in the review an ask was about, to open it there again from the message sent: the overview
+ * (the whole PR), a thread or comment (by its unit's key), a failing check (by its link, and its name
+ * for a run again), or lines picked: their first and last, each by its numbers in the old and the new
+ * file (a removed line has only the old, an added one only the new), and the PR's head commit then.
  */
-export type Ask = { title: string; prompt: string; parts: Part[]; pr: PrRef; fix?: boolean }
+export type LineAt = { old?: number; new?: number }
+export type AskWhere = { kind: 'review' } | { kind: 'unit'; key: string } | { kind: 'failure'; url: string; name: string } | { kind: 'lines'; path: string; a: LineAt; b: LineAt }
+/**
+ * An ask from the review: its title (`? explain failure`), the words the box starts with, and the
+ * parts that go with it. `fix`: Claude is to make the change in the checkout here. `where`: what it
+ * is about, and `sha` the PR's head commit when it was asked.
+ */
+export type Ask = { title: string; prompt: string; parts: Part[]; pr: PrRef; fix?: boolean; where?: AskWhere; sha?: string }
 /** What a message sent from the review (or about it, after one) carries: an ask, or none (a follow-up). */
-export type Sent = { pr: PrRef; title: string; parts: Part[]; fix?: boolean }
+export type Sent = { pr: PrRef; title: string; parts: Part[]; fix?: boolean; where?: AskWhere; sha?: string }
 
 export const prRef = (pr: Pr): PrRef => ({ number: pr.number, url: pr.url, repo: pr.repo, head: pr.head })
+
+/** A diff line's place, by its numbers (see LineAt). */
+export const lineAt = (l: PatchLine): LineAt => (l.kind === '-' ? { old: l.old } : l.kind === '+' ? { new: l.new } : { old: l.old, new: l.new })
+/** Where a line (by its numbers) is in a file's diff now (an index into flat()); -1 when it isn't there. */
+export function findLine(p: PatchFile, at: LineAt): number {
+  return flat(p).findIndex(({ l }) => (l.kind === '-' ? l.old === at.old && at.new == null : l.kind === '+' ? l.new === at.new && at.old == null : l.old === at.old && l.new === at.new))
+}
 
 const basename = (p: string) => p.slice(p.lastIndexOf('/') + 1)
 const range = (a: number, b: number) => (a === b ? `${a}` : `${a}–${b}`)
@@ -90,6 +106,12 @@ export function threadParts(th: Thread, p: PatchFile | undefined, author: string
 /** A comment in the PR's conversation. */
 export function commentPart(n: Note, author: string): Part {
   return { label: `comment by ${n.login}`, text: `A comment in the PR's conversation, by ${noteText(n, author)}` }
+}
+
+/** The PR's conversation, every comment in it: what Claude reads to draft a comment on the PR. */
+export function conversationPart(notes: Note[], author: string): Part {
+  const n = notes.length
+  return { label: 'conversation', detail: `${n} comment${n === 1 ? '' : 's'}`, text: n ? `The PR's conversation, oldest first:\n\n${notes.map(x => noteText(x, author)).join('\n\n')}` : 'The PR\'s conversation has no comments yet.' }
 }
 
 /** The whole diff and the description: what `? review this PR` sends. */
@@ -215,9 +237,17 @@ export function attachSpans(parts: { label: string; detail?: string }[]): Span[]
 }
 
 /** A message sent from the review, kept with the session: its title, the PR, and what it attached. */
-export type AskMark = { at: number; pr: number; url: string; title: string; attached: { label: string; detail?: string }[] }
+export type AskMark = { at: number; pr: number; url: string; title: string; attached: { label: string; detail?: string }[]; /** What it was about, to open the review there again (older marks have none: the overview). */ where?: AskWhere; sha?: string }
 
-export const markOf = (s: Sent, at: number): AskMark => ({ at, pr: s.pr.number, url: s.pr.url, title: s.title, attached: s.parts.map(p => ({ label: p.label, ...(p.detail ? { detail: p.detail } : {}) })) })
+export const markOf = (s: Sent, at: number): AskMark => ({
+  at,
+  pr: s.pr.number,
+  url: s.pr.url,
+  title: s.title,
+  attached: s.parts.map(p => ({ label: p.label, ...(p.detail ? { detail: p.detail } : {}) })),
+  ...(s.where ? { where: s.where } : {}),
+  ...(s.sha ? { sha: s.sha } : {}),
+})
 
 /** The mark of a message (by its key and time: two messages can have the same words), if it was sent from the review. */
 export function markFor(marks: Record<string, AskMark[]> | undefined, key: string, at: number): AskMark | undefined {
@@ -306,7 +336,14 @@ export const DRAFT_NOTE = [
   'No <<reply>> lines and no <clued> tag. You have no tools.',
 ].join(' ')
 
-/** The draft request's words: the thread and the diff around it (the parts), and what to write. */
-export function draftQuestion(pr: PrRef, parts: Part[], login?: string): string {
-  return `Draft a reply to this review thread on PR #${pr.number}${pr.repo ? ` in ${pr.repo}` : ''}${login ? `, as ${login}` : ''}. Only these parts of the PR are shared with you:\n${parts.map(p => `<pr-part name="${p.label}">\n${p.text}\n</pr-part>`).join('\n')}`
+/** The same for a new comment on the PR itself (not on a line, not a reply). */
+export const DRAFT_COMMENT_NOTE = [
+  '[clued] The user asks you to draft a new comment on a pull request (in its conversation, not on a line), in their voice, to post on GitHub after they read it.',
+  'Write only the comment itself, as it would be posted: plain GitHub Markdown, short, no preamble, no sign-off.',
+  'No <<reply>> lines and no <clued> tag. You have no tools.',
+].join(' ')
+
+/** The draft request's words: the thread and the diff around it (the parts), and what to write; or, `comment`, a new comment on the PR. */
+export function draftQuestion(pr: PrRef, parts: Part[], login?: string, comment = false): string {
+  return `Draft ${comment ? 'a new comment on' : 'a reply to this review thread on'} PR #${pr.number}${pr.repo ? ` in ${pr.repo}` : ''}${login ? `, as ${login}` : ''}. Only these parts of the PR are shared with you:\n${parts.map(p => `<pr-part name="${p.label}">\n${p.text}\n</pr-part>`).join('\n')}`
 }

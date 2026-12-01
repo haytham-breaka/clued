@@ -929,6 +929,12 @@ async function run() {
  * Claude Code would), streamed, then said. "slowly" waits for release-btw; "fail" exits without one.
  */
 async function sideAnswer(m: Msg) {
+  // A new comment on the PR /review asks Claude to draft (what it is sent can say "fail": it isn't a failure).
+  if (m.text.startsWith('Draft a new comment on PR')) {
+    const text = m.text.includes('isExpired') && m.text.includes('Fixing the expiry check') ? 'Looks good once the expiry check lands; the macOS job needs a look too.' : 'Looks good to me.'
+    say(text)
+    return result({ result: text })
+  }
   if (m.text.includes('fail')) {
     process.stderr.write('Side question failed on purpose\n')
     process.exit(3)

@@ -4,9 +4,11 @@
 // can change them (a refresh) or make gh fail (gh-mode: auth, nopr, notgit, noremote, notfound, bad;
 // gh-talk-fails, gh-log-fails) or wait (gh-hold, gh-hold-diff, gh-hold-talk: until the file goes).
 // For what /review sends to GitHub: `gh api user` (alice; gh-user-fails), a reply posted to a thread
-// or the conversation and a thread resolved (gh-post-fails makes them fail), and a file at the head
+// or the conversation, a new comment on the PR (both `api -X POST …/issues/N/comments`), a thread
+// resolved (gh-post-fails makes them fail), and a file at the head
 // commit (`gh api -H … contents/<path>`, from files/<path>, else a 404). Every call is logged to gh.log,
-// one line each (a newline in it a space), so a test can tell nothing was posted. It never reaches GitHub.
+// one line each (a newline in it a space), so a test can tell nothing was posted. `gh pr view <url> --json
+// state,…` (the Reviews list's status) answers pr.json too. It never reaches GitHub.
 
 import { chmodSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'

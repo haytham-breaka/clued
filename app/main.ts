@@ -55,10 +55,12 @@ import { InlineImages } from './inline-images.ts'
 import { cleanBugDirs, cleanImages, cleanUnused, limits, trimLogFile } from './retention.ts'
 import { toolImageDir, toolImages } from './tool-images.ts'
 import { attachable, blocker, BUG_DIR, bugKey, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, focus as bugFocus, gitEmail, IMAGES_WARN, loadPatterns, newView as newBugView, openIssue, osName, placeholder as bugPlaceholder, reportOf, runCmd, setStep as setBugStep, setupSaid, stepField, toggleChat, urlOpener, viewLines as bugLines } from './feedback.ts'
-import { answerConfirm, bannerLine as reviewBanner, buildAsk, chatArea as reviewChat, currentFile as reviewFile, dimLines, discardDraft, draftText, files as reviewFiles, footerLine as reviewFooter, ghRunner, goFile as reviewGoFile, goOverview as reviewGoOverview, goUnit as reviewGoUnit, load as loadReview, newView as newReview, openConfirm, panelRows as reviewPanel, parseRef, pickAt, reviewKey as reviewKeyOf, seenSpans, toggleViewed as reviewToggle } from './review.ts'
+import { answerConfirm, bannerLine as reviewBanner, buildAsk, NEW as NEW_COMMENT, chatArea as reviewChat, currentFile as reviewFile, dimLines, discardDraft, draftText, files as reviewFiles, footerLine as reviewFooter, ghRunner, goFile as reviewGoFile, goOverview as reviewGoOverview, goUnit as reviewGoUnit, load as loadReview, newView as newReview, openConfirm, panelRows as reviewPanel, parseRef, pickAt, reviewKey as reviewKeyOf, seenSpans, showEnd, toggleViewed as reviewToggle } from './review.ts'
 import type { Acts as ReviewActs, AskWhat, Pr as ReviewPr, View as ReviewView } from './review.ts'
-import { addSeen, askNote, attachSpans, DRAFT_NOTE, draftQuestion, gitRunner, markOf, onPrBranch, prRef, threadParts } from './review-ask.ts'
-import type { Ask as ReviewAsk, PrRef, Sent } from './review-ask.ts'
+import { addSeen, askNote, attachSpans, conversationPart, DRAFT_COMMENT_NOTE, DRAFT_NOTE, draftQuestion, gitRunner, markOf, onPrBranch, prRef, threadParts, wholeParts } from './review-ask.ts'
+import type { Ask as ReviewAsk, AskMark, PrRef, Sent } from './review-ask.ts'
+import { checksOf, loadReviewing, markDone, noteReview, refreshStatus as refreshPrStatus, reposOf, rowName, STALE_MS } from './reviewing.ts'
+import type { Reviewing } from './reviewing.ts'
 import type { Patterns, View as BugView } from './feedback.ts'
 import { onPath } from './diagrams.ts'
 import { skillInstalled } from './diagram-skill.ts'
@@ -1077,6 +1079,60 @@ const reviewActs: ReviewActs = {
     toast('Draft discarded: nothing was posted.')
     draw()
   },
+  toast: text => toast(text),
+}
+
+// ---- The PRs you are reviewing: the chat panel's Reviews (reviewing.ts) ------------------------
+
+const REVIEWING = `${homedir()}/.clued/reviewing.json`
+let reviewing: Reviewing[] = loadReviewing(REVIEWING)
+/** This folder's git remotes (`git remote -v`), once known: which repositories are "here". */
+let remotes: string | undefined
+void gitRunner(['remote', '-v'], cwd).then(r => {
+  remotes = r ?? ''
+  if (reviewing.length) draw()
+})
+/** The review last noted in the list, as it was then (see noteShown), and the views just opened. */
+let reviewNoted = ''
+const justOpened = new WeakSet<ReviewView>()
+/** Where the review was opened by number or as the branch's PR: that folder is the PR's repository. */
+const openedFrom = new WeakMap<ReviewView, string>()
+
+/** The review open now, in the list: added when it opens, brought up to date as what it shows changes (its comments all seen). */
+function noteShown(v: ReviewView) {
+  const pr = v.pr
+  if (!pr?.url) return
+  const sig = `${pr.url}|${pr.title}|${pr.state}|${pr.isDraft}|${checksOf(pr.checks)}|${v.talk?.comments.length ?? '-'}`
+  const opened = justOpened.has(v)
+  if (!opened && sig === reviewNoted) return
+  justOpened.delete(v)
+  reviewNoted = sig
+  const folder = openedFrom.get(v)
+  const list = noteReview(REVIEWING, pr, v.talk?.comments.length, Date.now(), { opened, ...(folder ? { folder } : {}) })
+  if (list) reviewing = list
+}
+
+/** ✓ done on a PR in the panel: off the list, here only (nothing goes to GitHub). */
+function reviewDone(url: string) {
+  const x = reviewing.find(y => y.url === url)
+  reviewing = markDone(REVIEWING, url)
+  S.panelGrow = ''
+  if (x) toast(`Done with ${rowName(x)}: off your list (nothing changed on GitHub).`)
+  draw()
+}
+
+let isRefreshing = false
+let refreshTried = 0
+/** While the chat's panel lists them: the open PRs' status looked up again when it is old, a minute apart at most; the list read again (another window may have changed it). */
+function refreshReviewing() {
+  const now = Date.now()
+  if (isRefreshing || now - refreshTried < 60_000) return
+  refreshTried = now
+  reviewing = loadReviewing(REVIEWING)
+  if (!reviewing.some(x => x.state === 'OPEN' && now - x.checkedAt >= STALE_MS)) return
+  isRefreshing = true
+  const here = (S.sessionId && lastCwd(cwd, S.sessionId)) || cwd
+  void refreshPrStatus(gh, REVIEWING, here, now, { ...(reviewKept?.pr ? { skip: reviewKept.pr.url } : {}), changed: () => ((reviewing = loadReviewing(REVIEWING)), draw()) }).finally(() => (isRefreshing = false))
 }
 
 /** What Claude has seen of a PR in this session (kept with it): each part sent, once. */
@@ -1133,22 +1189,33 @@ function backToReview(overview = false) {
   draw()
 }
 
-/** Claude drafts a reply to a thread, aside (a side question: the main chat stays as it is). It waits in the thread, not posted. */
+/**
+ * Claude drafts a reply to a thread, aside (a side question: the main chat stays as it is), or a new
+ * comment on the PR (NEW_COMMENT: it is sent the whole diff, the description and the conversation).
+ * It waits there, not posted; what Claude was sent shows under it, and counts in "Claude has seen".
+ */
 function draftReply(key: string) {
   const v = S.review
-  const th = v?.talk?.threads.find(x => `t:${x.id}` === key)
-  if (!v?.pr || !th) return toast('That thread is gone: r loads the PR again.')
+  const isNew = key === NEW_COMMENT
+  const th = isNew ? undefined : v?.talk?.threads.find(x => `t:${x.id}` === key)
+  if (!v?.pr || (!th && !isNew)) return toast('That thread is gone: r loads the PR again.')
+  if (isNew && (!v.files || !v.talk)) return toast(v.files ? 'The comments are still loading.' : 'The changes are still loading.')
   if (v.drafts.get(key)?.state === 'drafting') return toast('Claude is drafting it already.')
+  if (v.drafts.get(key)?.state === 'posting') return toast('It is being posted.')
+  // Your own words are never written over.
+  const mine = v.drafts.get(key)
+  if (mine?.by === 'you' && mine.text.trim()) return toast('You have a draft here: x discards it first, then Claude can draft one.')
   if (v.writing) return toast('Finish your reply first: Enter keeps it, Esc drops it.')
-  const parts = threadParts(th, reviewFiles(v).find(f => f.path === th.path)?.patch, v.pr.author)
+  const parts = th ? threadParts(th, reviewFiles(v).find(f => f.path === th.path)?.patch, v.pr.author) : [...wholeParts(v.pr, reviewFiles(v)), conversationPart(v.talk!.comments, v.pr.author)]
   const ref = prRef(v.pr)
   seenAdd(ref.url, parts.map(p => p.label))
   keep()
   const m = passArgs.lastIndexOf('--model')
-  const aside = btw.ask(draftQuestion(ref, parts, v.login), { sessionId: S.sessionId, model: m >= 0 ? passArgs[m + 1] ?? '' : S.model, cwd, after: '' }, { note: DRAFT_NOTE, hidden: true })
-  v.drafts.set(key, { by: 'claude', text: '', state: 'drafting', aside })
+  const aside = btw.ask(draftQuestion(ref, parts, v.login, isNew), { sessionId: S.sessionId, model: m >= 0 ? passArgs[m + 1] ?? '' : S.model, cwd, after: '' }, { note: isNew ? DRAFT_COMMENT_NOTE : DRAFT_NOTE, hidden: true })
+  v.drafts.set(key, { by: 'claude', text: '', state: 'drafting', aside, sent: parts.map(p => ({ label: p.label, ...(p.detail ? { detail: p.detail } : {}) })) })
   if (v.confirm?.key === key) delete v.confirm
   v.sel = key
+  showEnd(v, key)
   v.version++
   draw()
 }
@@ -1165,6 +1232,7 @@ function writeReply(key: string) {
   if (!v.writing) S.reviewSaved = { text: S.text, cursor: S.cursor }
   v.writing = { key }
   v.sel = key
+  showEnd(v, key)
   delete v.confirm
   S.text = start
   S.cursor = start.length
@@ -1206,6 +1274,7 @@ function reviewBackBanner(b: { pr: PrRef; title: string }, w: number): Line {
 
 /** Whom a reply being written answers, for the box's label: the thread's first commenter, or the comment's author. */
 function replyTarget(v: ReviewView, key: string): string {
+  if (key === NEW_COMMENT) return 'PR'
   const n = key.startsWith('t:') ? v.talk?.threads.find(x => `t:${x.id}` === key)?.notes[0] : v.talk?.comments.find((x, i) => `c:${x.url || i}` === key)
   return n ? (key.startsWith('t:') ? `${n.login}'s thread` : n.login) : 'the thread'
 }
@@ -1214,7 +1283,7 @@ function replyTarget(v: ReviewView, key: string): string {
  * Opens /review in the chat's place, at once: the PR loads in the background (gh), the view says so
  * meanwhile. Alone, the PR of the branch the session works on; else the number or the link given.
  */
-function openReview(arg: string, opts: { back?: boolean } = {}) {
+function openReview(arg: string, opts: { back?: boolean; goal?: ReviewView['goal'] } = {}) {
   const ref = parseRef(arg)
   if ('error' in ref) return toast(ref.error)
   // In the review again: the chat's way back to it, and an ask not sent, go.
@@ -1236,9 +1305,21 @@ function openReview(arg: string, opts: { back?: boolean } = {}) {
   reviewKept = null
   const v = same ? k! : newReview(ref, here)
   S.review = v
+  justOpened.add(v)
+  if (!ref.url) openedFrom.set(v, here)
+  // From a message: to the part it asked about, once loaded (review.ts, reachGoal).
+  if (opts.goal) {
+    v.goal = opts.goal
+    delete v.picker
+  }
   // A kept one still loading goes on; else it loads (again). Back from an ask, it stays as it was.
   if (!same || (!v.isLoading && !v.isRefreshing && !opts.back)) void loadReview(v, reviewIo)
   draw()
+}
+
+/** A click on a message sent from the review (its 📎 line, its tag): the review again, at the part it asked about. */
+function openAsk(m: AskMark) {
+  openReview(m.url, { goal: { where: m.where ?? { kind: 'review' }, ...(m.sha ? { sha: m.sha } : {}) } })
 }
 
 /** The review closes: kept, to go back to with /review. */
@@ -1268,6 +1349,7 @@ function reviewKey(k: string): boolean {
       // Nothing written: a draft there stays as it was.
       if (!text) return toast(v.drafts.has(key) ? 'Nothing written: the draft stays as it was.' : 'Nothing written: no draft kept.')
       v.drafts.set(key, { by: 'you', text, state: 'ready' })
+      showEnd(v, key)
       toast('Kept as a draft: p posts it (after a y), e edits it.')
     },
     cancelWriting: () => endWriting(v),
@@ -2745,7 +2827,7 @@ function sendTyped(text: string) {
   if (S.reviewAsk) {
     const { ask, saved } = S.reviewAsk
     S.reviewAsk = null
-    from.review = { pr: ask.pr, title: ask.title, parts: ask.parts, ...(ask.fix ? { fix: true } : {}) }
+    from.review = { pr: ask.pr, title: ask.title, parts: ask.parts, ...(ask.fix ? { fix: true } : {}), ...(ask.where ? { where: ask.where } : {}), ...(ask.sha ? { sha: ask.sha } : {}) }
     setImmediate(() => {
       if (S.text) return
       S.text = saved.text
@@ -3832,7 +3914,7 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
   const writing = S.review?.writing ? replyTarget(S.review, S.review.writing.key) : ''
   const asking = S.reviewAsk && !S.review ? ` ${S.reviewAsk.ask.title} · PR #${S.reviewAsk.ask.pr.number} ` : ''
   const border = { fg: S.search || S.bugView ? C.yellow : writing || asking ? C.cyan : req ? C.blue : inside ? C.magenta : job || sysE ? C.yellow : shell ? C.cyan : S.isWorking ? C.faint : C.cyan }
-  const label = writing ? ` ↩ your reply to ${writing} · a draft until you post it ` : asking ? asking : S.bugView ? ` ⚑ feedback · ${S.bugView.step === 'preview' ? 'preview' : S.bugView.field === 'images' ? 'add an image' : S.bugView.field} ` : S.search ? ' ⌕ search your messages ' : req ? ` ▣ in request ${req.topicId ?? ''}: ${clip(preview(req.text, 60), Math.max(6, w - 30))} ` : inside ? ` ◇ to ${who(inside, S.agents.values())}: ${clip(inside.name, Math.max(6, w - 40))} ` : job ? ` ${jobMark(job)} about the scheduled job: ${clip(jobName(job), Math.max(6, w - 40))} ` : sysE ? ` ${entryMark(sysE).trim()} about the ${sysE.kind === 'cron' ? 'crontab entry' : 'launch agent'}: ${clip(sysE.name, Math.max(6, w - 44))} ` : shell ? ` $ about the background command: ${clip(shellName(shell), Math.max(6, w - 44))} ` : ''
+  const label = writing === 'PR' ? ` ＋ your comment on PR #${S.review?.pr?.number ?? ''} · a draft until you post it ` : writing ? ` ↩ your reply to ${writing} · a draft until you post it ` : asking ? asking : S.bugView ? ` ⚑ feedback · ${S.bugView.step === 'preview' ? 'preview' : S.bugView.field === 'images' ? 'add an image' : S.bugView.field} ` : S.search ? ' ⌕ search your messages ' : req ? ` ▣ in request ${req.topicId ?? ''}: ${clip(preview(req.text, 60), Math.max(6, w - 30))} ` : inside ? ` ◇ to ${who(inside, S.agents.values())}: ${clip(inside.name, Math.max(6, w - 40))} ` : job ? ` ${jobMark(job)} about the scheduled job: ${clip(jobName(job), Math.max(6, w - 40))} ` : sysE ? ` ${entryMark(sysE).trim()} about the ${sysE.kind === 'cron' ? 'crontab entry' : 'launch agent'}: ${clip(sysE.name, Math.max(6, w - 44))} ` : shell ? ` $ about the background command: ${clip(shellName(shell), Math.max(6, w - 44))} ` : ''
   L.push(label ? [{ text: '╭─', style: border }, { text: clip(label, Math.max(4, w - 4)), style: { fg: S.search || job || sysE || S.bugView ? C.yellow : req ? C.blue : shell || writing || asking ? C.cyan : C.magenta, bold: true } }, { text: '─'.repeat(Math.max(0, w - 4 - cells(clip(label, Math.max(4, w - 4))))) + '╮', style: border }] : [{ text: '╭' + '─'.repeat(w - 2) + '╮', style: border }])
   const top = L.length
   // In pieces: a narrow box drops the least needed ones whole (Esc's warnings and Ctrl+G stay longest).
@@ -4050,6 +4132,8 @@ function paint() {
     // The review's panel is drawn once its chat area is laid out (it shows where that is): see below.
     panelCache = undefined
   } else if (panelShown()) {
+    // The PRs listed: their status looked up again when old (in the background).
+    if (reviewing.length) refreshReviewing()
     const { lines, head, lists } = panelLines(
       {
         isResultsOnly: S.isResultsOnly,
@@ -4110,6 +4194,7 @@ function paint() {
         topicTitle: id => S.kept.board.topics.find(t => t.id === id)?.title,
         // Asks Claude, visibly, to start on it now: sent as part of that request.
         startRequest: m => submit(`Please start on ${m.topicId ?? `“${preview(m.turn.text, 60)}”`} now.`, { about: m.turn.key }),
+        ...(reviewing.length ? { reviews: { list: reviewing, here: reposOf(remotes, reviewing, (S.sessionId && lastCwd(cwd, S.sessionId)) || cwd), open: (url: string) => openReview(url), done: reviewDone } } : {}),
       },
       pw,
     )
@@ -4247,6 +4332,8 @@ function paint() {
       isLost: t => lostTurns.has(t),
       chainOf: chainSize,
       openChain: openRequest,
+      // A message sent from the review: a click on its 📎 line or its tag opens the review there.
+      openAsk,
       askAgain,
       work: S.kept.work ?? 'folded',
       poke: draw,
@@ -4325,6 +4412,8 @@ function paint() {
   const setupView = S.setupView
   const bugView = S.bugView
   const review = S.review
+  // The review open now, in the panel's Reviews list (added, its status and comments kept up to date).
+  if (review) noteShown(review)
   const base = review
     ? { lines: reviewChat(review, cw - 2, chatRows, Date.now(), reviewActs, ctx.spin), anchors: {}, owners: [] }
     : bugView

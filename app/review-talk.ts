@@ -222,15 +222,18 @@ export function colourOf(login: string): number {
   for (const ch of login) h = (h * 31 + ch.codePointAt(0)!) >>> 0
   return PALETTE[h % PALETTE.length]!
 }
-/** A person: a coloured block with their initial, their name in bold in that colour; the author and bot tags. */
+/**
+ * A person: a coloured block with their initial, their name in bold in that colour; the author and
+ * bot tags. A bot gets its colour from the palette like anyone (never grey): its tag says it is one.
+ */
 export function personSpans(login: string, opts: { author?: boolean; bot?: boolean } = {}): Span[] {
-  const fg = opts.bot ? 250 : colourOf(login)
+  const fg = colourOf(login)
   const initial = [...login.replace(/^app\//, '')][0]?.toUpperCase() ?? '?'
   return [
-    t(` ${initial} `, { bg: opts.bot ? 246 : fg, fg: 16, bold: true }),
+    t(` ${initial} `, { bg: fg, fg: 16, bold: true }),
     t(` ${login}`, { fg, bold: true }),
     ...(opts.author ? [t(' '), t(' author ', { bg: C.magenta, fg: 16, bold: true })] : []),
-    ...(opts.bot ? [t(' '), t(' bot ', { bg: 240, fg: 252 })] : []),
+    ...(opts.bot ? [t(' '), t(' bot ', { bg: fg, fg: 16 })] : []),
   ]
 }
 

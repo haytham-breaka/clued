@@ -24,11 +24,14 @@ import type { Part } from './inbox.ts'
 import { C, cells, clip, keepWithin, lineCells, pad, wrap } from './text.ts'
 import { isRtl } from './bidi.ts'
 import { attachSpans, markFor } from './review-ask.ts'
+import type { AskMark } from './review-ask.ts'
 import { sizeText } from './jsonl.ts'
 import type { Line, Span, Style } from './text.ts'
 
 export type ChatCtx = {
   turns: Turn[]
+  /** A message sent from /review: a click on its 📎 line or its tag opens the review at the part it asked about. */
+  openAsk?: (m: AskMark) => void
   /** The message Alt+↑/↓ is on: its bubble stands out. */
   picked?: string
   kept: Kept
@@ -608,7 +611,10 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
           const side = Math.max(2, Math.floor((width - 2 - cells(words)) / 2))
           out.push([{ text: '─'.repeat(side), style: { fg: C.faint } }, { text: words, style: { fg: C.gray } }, { text: '─'.repeat(Math.max(2, width - 2 - side - cells(words))), style: { fg: C.faint } }], [])
         }
-        body.push([], ...(ask.attached.length ? [...wrap([{ text: '📎 ' }, ...attachSpans(ask.attached)], meMax), [{ text: 'nothing else from the PR', style: { fg: C.gray, italic: true } }]] : [[{ text: 'no part of the PR attached', style: { fg: C.gray, italic: true } }]]))
+        // A click on what it attached opens the review there again: the lines picked, the thread, the check.
+        const go = ctx.openAsk ? () => ctx.openAsk!(ask) : undefined
+        const clickable = (l: Span[]): Span[] => (go ? l.map(sp => ({ ...sp, action: go })) : l)
+        body.push([], ...(ask.attached.length ? [...wrap(clickable([{ text: '📎 ' }, ...attachSpans(ask.attached)]), meMax), [{ text: 'nothing else from the PR', style: { fg: C.gray, italic: true } }]] : [[{ text: 'no part of the PR attached', style: { fg: C.gray, italic: true } }]]))
       }
       // Sent from inside an agent's view: its name on the bubble, a click opens that agent again.
       const agent = turn.aboutAgent ? ctx.agentName(turn.aboutAgent) : undefined
@@ -616,7 +622,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       const tag: Span | undefined = agent
         ? { text: `◇ ${clip(agent, Math.max(8, meMax - 6))}`, style: { fg: C.magenta, bold: true }, action: () => ctx.openAgent(turn.aboutAgent!) }
         : isPicked ? { text: meMax - 4 >= cells(PICKED_LONG) ? PICKED_LONG : '▸ Alt+→ its reply', style: { fg: C.yellow, bold: true } }
-        : ask ? { text: clip(`${ask.title ? `${ask.title} · ` : ''}PR #${ask.pr}`, Math.max(8, meMax - 4)), style: { fg: C.cyan, bold: true } } : undefined
+        : ask ? { text: clip(`${ask.title ? `${ask.title} · ` : ''}PR #${ask.pr}`, Math.max(8, meMax - 4)), style: { fg: C.cyan, bold: true }, ...(ctx.openAsk ? { action: () => ctx.openAsk!(ask) } : {}) } : undefined
       const inner = Math.max(snug(body, meMax), ...heads.map(h => Math.min(meMax, lineCells(h))), tag ? Math.min(meMax, cells(tag.text) + 1) : 0)
       const rows = heads.length > 1 ? [...heads.map(h => clipped(h, inner)), [{ text: '─'.repeat(inner), style: { fg: C.faint } }] as Line, ...body] : body
       const left = Math.max(0, width - inner - 4 - 1)
@@ -643,7 +649,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       // Actions show while the pointer is on this message, on the left of the row: what is on the
       // right (answered, replies) keeps its place, so a click never lands on something that moved.
       // ★ saved shows always, so it is easy to spot, in the place it has on hover.
-      const acts: Slot[] = [saveSpan(ctx, `me:${turn.key}`, 'me', turn.text), pad(2), { text: '⧉ copy', style: { fg: C.gray }, action: () => ctx.copy(turn.text) }, pad(2), { text: '↩ reply', style: { fg: C.gray }, action: () => ctx.reply('me', turn) }]
+      const acts: Slot[] = [saveSpan(ctx, `me:${turn.key}`, 'me', turn.text), pad(2), { text: '⧉ copy', style: { fg: C.gray }, action: () => ctx.copy(turn.text) }, pad(2), { text: '↩ reply', style: { fg: C.gray }, action: () => ctx.reply('me', turn) }, ...(ask && ctx.openAsk ? [pad(2), { text: '⇄ show in the review', style: { fg: C.gray }, action: () => ctx.openAsk!(ask) }] : [])]
       const rightAt = width - lineCells(foot) - 1
       const actsAt = Math.max(0, Math.min(left + 1, rightAt - lineCells(acts) - 3))
       const shown = steady(acts, ctx.hover === `me:${turn.key}`)

@@ -233,7 +233,7 @@ describe('threads in the files', () => {
     assert.match(cart[0]!, /· \+6 −1 · 💬1/)
     assert.ok(!ls.find(l => /src\/discounts\.ts · 4 of 5/.test(l))!.includes('💬'))
     // In the order they show, each a unit.
-    assert.deepEqual(v.layout!.units.map(u => u.key), ['earlier', 'c:https://github.com/acme/shop/pull/152#issuecomment-4', 'c:https://github.com/acme/shop/pull/152#pullrequestreview-2', 'c:https://github.com/acme/shop/pull/152#discussion_c6', 't:T1', 't:T2', 't:T3', 't:T4', 't:T5'])
+    assert.deepEqual(v.layout!.units.map(u => u.key), ['earlier', 'c:https://github.com/acme/shop/pull/152#issuecomment-4', 'c:https://github.com/acme/shop/pull/152#pullrequestreview-2', 'c:https://github.com/acme/shop/pull/152#discussion_c6', 'new', 't:T1', 't:T2', 't:T3', 't:T4', 't:T5'])
   })
   test('a thread\'s line not in the diff, one on the whole file, one on a file with no diff, one on a file gone', () => {
     const v = ready()
@@ -417,7 +417,7 @@ describe('keys: n N c C', () => {
     key('C')
     assert.ok(v.layout!.units.every(u => u.shut))
     key('C')
-    assert.ok(v.layout!.units.every(u => !u.shut || u.key === 'earlier'))
+    assert.ok(v.layout!.units.every(u => !u.shut || u.key === 'earlier' || u.key === 'new'))
     assert.equal(v.folds.get('t:T1'), false)
     // The earlier comments opened too.
     assert.ok(v.layout!.lines.some(l => plain(l).includes('Taking a look this afternoon.')))
@@ -499,11 +499,20 @@ describe('the panel, the header and the footer', () => {
   test('the footer: the comments\' keys once there are some, whole hints dropped when narrow', () => {
     const v = ready()
     assert.match(plain(footerLine(v, 140, true)), /^↑↓ lines · c fold\/unfold thread · C all threads · n next comment · \[ \] prev\/next file · v viewed/)
-    assert.match(plain(footerLine(v, 120, false)), /^↑↓ move · c fold\/unfold · C all · n next comment · \] first file · o overview/)
-    assert.match(plain(footerLine(v, 70, false)), /^↑↓ move · c fold · C all · n next comment · \] files +Esc back$/)
-    assert.match(plain(footerLine(v, 50, false)), /^↑↓ move · c fold · C all +Esc back$/)
+    // The overview with nothing selected: how to explain a comment, and to write one, first.
+    assert.match(plain(footerLine(v, 160, false)), /^n select a comment · \? explain · w comment on the PR · ↑↓ move · c fold\/unfold · C all · \] first file · o overview/)
+    assert.match(plain(footerLine(v, 70, false)), /^n select a comment · \? explain · w comment on the PR +Esc back$/)
+    assert.match(plain(footerLine(v, 50, false)), /^n select a comment · \? explain +Esc back$/)
+    // Something selected: its keys, and n goes on.
+    v.sel = 'c:https://github.com/acme/shop/pull/152#discussion_c6'
+    assert.match(plain(footerLine(v, 120, false)), /^\? explain · w reply · c fold\/unfold · C all · n next comment/)
+    v.sel = 'new'
+    assert.match(plain(footerLine(v, 120, false)), /^w write a comment · d Claude drafts one · c fold\/unfold/)
+    delete v.sel
     v.talk = { comments: [], threads: [] }
     assert.match(plain(footerLine(v, 140, true)), /^↑↓ lines · \[ \] prev\/next file/)
+    // No comments yet: only how to write one.
+    assert.match(plain(footerLine(v, 140, false)), /^w comment on the PR · ↑↓ move · \] first file/)
   })
   test('the file bar\'s 💬 on a folded file', () => {
     const v = ready()

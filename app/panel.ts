@@ -12,6 +12,8 @@ import { canRerun, shellName, shellState } from './shells.ts'
 import type { Shell } from './shells.ts'
 import type { Saved, Step, Turn, Work } from './session.ts'
 import { canContinue, currentTask, cutCause, cutLabel, pulseOf, workingFor } from './tasks.ts'
+import { reviewRow, shownReviews } from './reviewing.ts'
+import type { Reviewing } from './reviewing.ts'
 import type { AgentTask, Pulse } from './tasks.ts'
 import { C, cells, charCells, clip } from './text.ts'
 import type { Line, Span } from './text.ts'
@@ -246,6 +248,12 @@ export type PanelCtx = {
   /** A topic's title (Not started shows it), and asking Claude to start on a request now. */
   topicTitle?: (id: string) => string | undefined
   startRequest?: (m: MessageRef) => void
+  /**
+   * The PRs you are reviewing (every one opened with /review, till marked done): `here` the
+   * repositories this folder is (others are named with theirs); a click opens one, `✓ done` (on the
+   * row under the pointer) takes it off the list.
+   */
+  reviews?: { list: Reviewing[]; here: Set<string>; open: (url: string) => void; done: (url: string) => void }
   /** Where each section's box is scrolled to (by section id), and the rows the panel has. */
   scroll: Record<string, number>
   height: number
@@ -303,6 +311,8 @@ export const rowKeyOf = (line: Line): string | undefined => rowKeys.get(line)
 const growns = new WeakSet<Line>()
 /** Whether this line is part of a row shown grown (see grownRows). */
 export const isGrownRow = (line: Line) => growns.has(line)
+/** Rows that are known by their key (see rowKeyOf) even when not cut: those that change under the pointer. */
+const keyed = new WeakSet<Line>()
 /** The row of the message Alt+↑/↓ picked. */
 const picks = new WeakSet<Line>()
 export const isPickedRow = (line: Line) => picks.has(line)
@@ -462,7 +472,13 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     if (live) L.push(row(width, [{ text: '⏰', style: { fg: C.yellow }, action: () => p.openJob(p.jobs.find(x => x.job.state === 'scheduled')!.job.toolId) }], [{ text: String(live), style: { fg: C.yellow, bold: true } }]))
     const bg = (p.shells ?? []).filter(x => x.shell.state === 'running')
     if (bg.length) L.push(row(width, [{ text: '$', style: { fg: C.cyan, bold: true }, action: () => p.openShell?.(bg[0]!.shell.id) }], [{ text: String(bg.length), style: { fg: C.cyan, bold: true } }]))
-    if (p.box.unread.length || p.box.waiting.length || saved.length || running || live || bg.length) L.push(rule(width))
+    // The PRs you are reviewing: how many are open; a click opens the newest.
+    const prs = shownReviews(p.reviews?.list ?? [])
+    if (prs.length) {
+      const first = () => p.reviews!.open(prs[0]!.url)
+      L.push(row(width, [{ text: '⇄', style: { fg: C.cyan, bold: true }, action: first }], [{ text: String(prs.filter(x => x.state === 'OPEN').length || prs.length), style: { fg: C.cyan, bold: true }, action: first }]))
+    }
+    if (p.box.unread.length || p.box.waiting.length || saved.length || running || live || bg.length || prs.length) L.push(rule(width))
     return { lines: L, head: 2 }
   }
 
@@ -564,6 +580,27 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
         ], [{ text: stamp(x.at, now), style: { fg: C.faint }, action: open }])
       }),
     })
+
+  // ---- The PRs you are reviewing (/review): open ones first, the one opened last on top. The row
+  // under the pointer has ✓ done at its right; merged and closed ones stay, dimmed, till then.
+  const prs = shownReviews(p.reviews?.list ?? [])
+  if (prs.length && p.reviews) {
+    const r = p.reviews
+    const open = prs.filter(x => x.state === 'OPEN').length
+    const fresh = prs.reduce((n, x) => n + Math.max(0, x.comments - x.seen), 0)
+    const hover = new Set(p.grow ?? [])
+    sections.push({
+      id: 'reviews',
+      cap: 5,
+      header: [row(width, [{ text: 'Reviews', style: { bold: true, fg: C.cyan } }], fresh && !isNarrow ? [{ text: `💬${fresh} new · `, style: { fg: C.magenta } }, { text: String(open), style: { fg: C.faint } }] : [{ text: open === prs.length ? String(open) : `${open} open`, style: { fg: C.faint } }])],
+      rows: prs.map((x, i) => {
+        const { left, right } = reviewRow(x, iw, { here: r.here, isHover: hover.has(`reviews:${i}`), open: () => r.open(x.url), done: () => r.done(x.url) })
+        const l = row(iw, left, right)
+        keyed.add(l)
+        return l
+      }),
+    })
+  }
 
   // ---- Who is working on what: Claude itself, then (a section of their own) the agents it started,
   // each with the messages it is on.
@@ -933,7 +970,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       const bar: Span = { text: total > n ? (isBar ? '▐' : '│') : ' ', style: { fg: isBar ? C.gray : C.faint } }
       const { o, line: r } = all[at + i]!
       const line = [bar, ...r]
-      if (o >= 0 && (cuts.has(r) || growns.has(r))) rowKeys.set(line, `${sec.id}:${o}`)
+      if (o >= 0 && (cuts.has(r) || growns.has(r) || keyed.has(r))) rowKeys.set(line, `${sec.id}:${o}`)
       if (growns.has(r)) growns.add(line)
       if (picks.has(r) || (growns.has(r) && o === picked)) picks.add(line)
       L.push(line)

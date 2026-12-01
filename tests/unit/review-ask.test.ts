@@ -5,9 +5,9 @@
 
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { addSeen, askNote, attachSpans, commentPart, diffPart, diffText, draftQuestion, failureParts, fileAt, fileRef, flat, fromDiff, logWindow, markFor, markOf, onPrBranch, postReply, prRef, resolveThread, threadAt, threadParts, whoAmI, wholeParts } from '../../app/review-ask.ts'
+import { addSeen, askNote, attachSpans, commentPart, conversationPart, diffPart, diffText, DRAFT_COMMENT_NOTE, draftQuestion, failureParts, fileAt, fileRef, findLine, flat, fromDiff, lineAt, logWindow, markFor, markOf, onPrBranch, postReply, prRef, resolveThread, threadAt, threadParts, whoAmI, wholeParts } from '../../app/review-ask.ts'
 import type { Git, Sent } from '../../app/review-ask.ts'
-import { answerConfirm, buildAsk, confirmSpans, discardDraft, draftText, footerLine, layout, mergeFiles, newView, openConfirm, parsePr, pickAt, reviewKey, seenSpans } from '../../app/review.ts'
+import { answerConfirm, buildAsk, chatArea, confirmSpans, discardDraft, draftText, footerLine, layout, mergeFiles, NEW, newView, openConfirm, parsePr, personSpans, pickAt, reachGoal, reviewKey, seenSpans } from '../../app/review.ts'
 import type { Acts, Gh, GhResult, KeyIo, PostIo, View } from '../../app/review.ts'
 import { conversation, failureLines, logLines, parseTalkPage } from '../../app/review-talk.ts'
 import { parsePatch } from '../../app/patch.ts'
@@ -572,5 +572,243 @@ describe('to GitHub (gh api)', () => {
     assert.match(calls[0]!, /^api graphql -f query=mutation\(\$thread: ID!\) \{ resolveReviewThread.* -f thread=T2$/)
     assert.deepEqual(await resolveThread(fakeGh([[/./, { ok: false, stderr: 'boom' }]]), URL, 'T2', '/w'), { error: 'boom' })
     assert.deepEqual(await resolveThread(noGh, 'x', 'T2', '/w'), { error: 'The PR has no link to resolve on.' })
+  })
+})
+
+describe('back from a message: the part it asked about', () => {
+  /** The review as a message's click opens it: loaded, gone to `where`, laid out at 120 × 30. */
+  const go = (v: View, where: NonNullable<View['goal']>['where'], sha?: string) => {
+    const said: string[] = []
+    v.goal = { where, ...(sha ? { sha } : {}) }
+    const a = { ...acts(), toast: (s: string) => said.push(s) }
+    const shown = chatArea(v, 120, 30, NOW, a, '⠋').map(plain)
+    return { said, shown }
+  }
+  test('each ask says where it is about, and the head commit; the mark keeps them (an old one has none)', async () => {
+    const v = ready()
+    const th = await buildAsk(v, { kind: 'explain', key: 't:T2' }, noGh)
+    assert.ok(!('error' in th))
+    assert.deepEqual([th.where, th.sha], [{ kind: 'unit', key: 't:T2' }, 'abc123'])
+    const r = await buildAsk(v, { kind: 'review' }, noGh)
+    assert.ok(!('error' in r))
+    assert.deepEqual(r.where, { kind: 'review' })
+    const f = await buildAsk(v, { kind: 'failure', url: JOB }, noGh)
+    assert.ok(!('error' in f))
+    assert.deepEqual(f.where, { kind: 'failure', url: JOB, name: 'test (macos)' })
+    // Lines 42 to 45 of checkout.ts: by their numbers (a removed line by its old one, a line both have by both).
+    v.pick = { path: 'src/checkout.ts', a: 19, b: 16 }
+    const l = await buildAsk(v, { kind: 'lines' }, noGh)
+    assert.ok(!('error' in l))
+    assert.deepEqual(l.where, { kind: 'lines', path: 'src/checkout.ts', a: { new: 42 }, b: { new: 45 } })
+    const p = patch(v, 'src/checkout.ts')
+    assert.deepEqual([findLine(p, { old: 33 }), findLine(p, { new: 43 }), findLine(p, { old: 31, new: 40 }), findLine(p, { new: 999 }), findLine(p, { new: 40 })], [14, 17, 12, -1, -1])
+    assert.deepEqual([lineAt(flat(p)[13]!.l), lineAt(flat(p)[14]!.l)], [{ old: 32, new: 41 }, { old: 33 }])
+    const sent: Sent = { pr: l.pr, title: l.title, parts: l.parts, where: l.where!, sha: 'abc123' }
+    const m = markOf(sent, NOW)
+    assert.deepEqual([m.where, m.sha], [l.where, 'abc123'])
+    const old = markOf({ pr: l.pr, title: '', parts: [] }, NOW)
+    assert.ok(!('where' in old) && !('sha' in old))
+  })
+  test('it waits for the PR, its diff, comments and logs (a refresh too); a PR that failed to load drops it', () => {
+    const v = ready()
+    v.isTalkLoading = true
+    v.goal = { where: { kind: 'review' } }
+    reachGoal(v, () => assert.fail('said'))
+    assert.ok(v.goal)
+    v.isTalkLoading = false
+    v.isRefreshing = true
+    reachGoal(v, () => {})
+    assert.ok(v.goal)
+    v.isRefreshing = false
+    v.logs.set(JOB, { loading: true })
+    reachGoal(v, () => {})
+    assert.ok(v.goal)
+    const w = newView({ arg: '152', number: 152 }, '/tmp')
+    w.goal = { where: { kind: 'review' } }
+    reachGoal(w, () => {})
+    assert.ok(w.goal)
+    w.failed = { title: 'no', hint: '' }
+    reachGoal(w, () => {})
+    assert.equal(w.goal, undefined)
+  })
+  test('lines: picked again and in view; the head moved: said; the lines gone: the file, and why', () => {
+    const v = ready()
+    v.top = 0
+    v.sel = 't:T2'
+    let r = go(v, { kind: 'lines', path: 'src/checkout.ts', a: { old: 33 }, b: { new: 43 } }, 'abc123')
+    assert.deepEqual(v.pick, { path: 'src/checkout.ts', a: 14, b: 17 })
+    assert.equal(v.sel, undefined)
+    assert.deepEqual(r.said, [])
+    assert.ok(r.shown.some(l => /◂ 4 lines picked/.test(l)), r.shown.join('\n'))
+    assert.ok(r.shown.some(l => /^▌/.test(l)))
+    // A viewed (folded) file opens.
+    v.viewed.add('src/checkout.ts')
+    v.version++
+    r = go(v, { kind: 'lines', path: 'src/checkout.ts', a: { new: 11 }, b: { new: 11 } }, 'old999')
+    assert.ok(v.opened.has('src/checkout.ts'))
+    assert.deepEqual(v.pick, { path: 'src/checkout.ts', a: 2, b: 2 })
+    assert.deepEqual(r.said, ['The PR has new commits since: line 11 may read differently now.'])
+    // Not in the diff any more: the file, at its top, and why.
+    r = go(v, { kind: 'lines', path: 'src/checkout.ts', a: { new: 80 }, b: { new: 84 } }, 'old999')
+    assert.equal(v.pick, undefined)
+    assert.match(r.shown[0]!, /◂ src\/checkout\.ts · 1 of 5/)
+    assert.deepEqual(r.said, ['Lines 80–84 of checkout.ts aren\'t in the diff now: the PR changed since.'])
+    r = go(v, { kind: 'lines', path: 'src/gone.ts', a: { new: 1 }, b: { new: 1 } })
+    assert.deepEqual(r.said, ['src/gone.ts isn\'t in the PR now.'])
+    assert.match(r.shown[0]!, /◂ Overview/)
+  })
+  test('a comment among the earlier ones, a bot\'s, a resolved thread: opened and selected; one gone said', () => {
+    const v = ready()
+    const first = `c:${v.talk!.comments[0]!.url}`
+    let r = go(v, { kind: 'unit', key: first })
+    assert.equal(v.sel, first)
+    assert.equal(v.folds.get('earlier'), false)
+    assert.ok(r.shown.some(l => l.includes('Taking a look this afternoon.')), r.shown.join('\n'))
+    const bot = `c:${v.talk!.comments.find(n => n.isBot)!.url}`
+    r = go(v, { kind: 'unit', key: bot })
+    assert.equal(v.sel, bot)
+    assert.ok(r.shown.some(l => l.includes('Coverage 91.2%') && l.includes('▾')) || r.shown.some(l => /▾ .*codecov/.test(l)), r.shown.join('\n'))
+    r = go(v, { kind: 'unit', key: 't:T1' })
+    assert.equal(v.sel, 't:T1')
+    assert.equal(v.folds.get('t:T1'), false)
+    assert.ok(r.shown.some(l => /▾ {2}C {2}carol {2}✓ resolved/.test(l)), r.shown.join('\n'))
+    r = go(v, { kind: 'unit', key: 't:T99' })
+    assert.deepEqual(r.said, ['That thread isn\'t on the PR any more.'])
+    r = go(v, { kind: 'unit', key: 'c:https://example.com/gone' })
+    assert.deepEqual(r.said, ['That comment isn\'t on the PR any more.'])
+  })
+  test('a failing check: its row on a band till the next key; a run again found by its name; passing now said; the overview', () => {
+    const v = ready()
+    let r = go(v, { kind: 'failure', url: JOB, name: 'test (macos)' })
+    assert.equal(v.mark, `check:${JOB}`)
+    assert.deepEqual(r.said, [])
+    const row = layout(v, 120, NOW, acts()).lines.find(l => plain(l).includes('test (macos)') && plain(l).includes('failed'))!
+    assert.ok(row.every(s => s.style?.bg === 237))
+    reviewKey(v, '\x1b[B', keyIo(), W)
+    assert.equal(v.mark, undefined)
+    // Run again: a new link, passing now.
+    const again = 'https://github.com/acme/shop/actions/runs/9/job/9'
+    v.pr = { ...v.pr!, checks: v.pr!.checks.map(c => (c.name === 'test (macos)' ? { ...c, url: again, state: 'pass' as const } : c)) }
+    r = go(v, { kind: 'failure', url: JOB, name: 'test (macos)' })
+    assert.equal(v.mark, `check:${again}`)
+    assert.deepEqual(r.said, ['test (macos) passes now.'])
+    r = go(v, { kind: 'failure', url: JOB, name: 'gone' })
+    assert.deepEqual(r.said, ['gone isn\'t among the PR\'s checks any more.'])
+    v.top = 40
+    r = go(v, { kind: 'review' })
+    assert.equal(v.top, 0)
+    assert.match(r.shown[0]!, /◂ Overview/)
+  })
+})
+
+describe('a new comment on the PR itself', () => {
+  test('＋ comment on the PR ends the conversation; w with nothing selected on the overview writes one; n never stops on it', () => {
+    const v = ready()
+    const t = layout(v, 120, NOW, acts()).lines.map(plain)
+    const at = t.findIndex(l => l.includes('＋ comment on the PR'))
+    assert.ok(at > t.findIndex(l => l.includes('Fixing the expiry check now')))
+    assert.match(t[at]!, /＋ comment on the PR {3}✻ draft it with Claude {2}sends it the whole diff, the description and the comments/)
+    // Narrow: Claude's note goes first, then its button.
+    assert.ok(!layout(v, 60, NOW, acts()).lines.map(plain).find(l => l.includes('＋ comment'))!.includes('sends it'))
+    const log: string[] = []
+    reviewKey(v, 'w', keyIo(log), W)
+    assert.deepEqual(log.filter(l => l !== 'draw'), ['write new'])
+    // On a file, w with nothing selected doesn't.
+    chatArea(v, 120, 30, NOW, acts(), '⠋')
+    v.top = v.layout!.bars[0]! + 1
+    log.length = 0
+    reviewKey(v, 'w', keyIo(log), W)
+    assert.match(log[0]!, /^toast Select a thread or comment first/)
+    // Selected: w writes, d drafts with Claude; ? f R say what they are for.
+    v.sel = NEW
+    log.length = 0
+    for (const k of ['w', 'd', '?', 'f', 'R']) reviewKey(v, k, keyIo(log), W)
+    assert.deepEqual(log.filter(l => !l.startsWith('draw')), ['write new', 'draft new', 'toast ? explains a comment or thread: n selects one. Here, w writes a comment and d has Claude draft one.', 'toast Fix it is for a review thread.', 'toast Only a review thread can be resolved.'])
+    // n and N go through the comments and threads, not to it.
+    v.sel = 'c:https://github.com/acme/shop/pull/152#discussion_c6'
+    reviewKey(v, 'n', keyIo(), W)
+    assert.equal(v.sel, 't:T1')
+  })
+  test('? on the earlier comments\' row never asks about the whole PR', () => {
+    const v = ready()
+    v.sel = 'earlier'
+    const log: string[] = []
+    reviewKey(v, '?', keyIo(log), W)
+    reviewKey(v, 'w', keyIo(log), W)
+    assert.deepEqual(log.filter(l => !l.startsWith('draw')), ['toast c unfolds the earlier comments; then n selects one, and ? explains it.', 'toast c unfolds the earlier comments; then n selects one.'])
+  })
+  test('its draft: you · draft · not posted with ↑ post · ✎ edit · ✕ discard; the question names a comment; y posts it to the conversation, n nothing', async () => {
+    const v = ready()
+    v.drafts.set(NEW, { by: 'you', text: 'Looks good once the expiry check lands.', state: 'ready' })
+    v.sel = NEW
+    let t = layout(v, 120, NOW, acts()).lines.map(plain)
+    assert.ok(!t.some(l => l.includes('＋ comment on the PR')))
+    const head = t.findIndex(l => /Y {2}you · draft · not posted/.test(l))
+    assert.ok(head > 0)
+    assert.match(t[head + 1]!, /^│ {5}Looks good once the expiry check lands\./)
+    assert.ok(t.slice(head).some(l => /↑ post · ✎ edit · ✕ discard/.test(l)))
+    assert.match(plain(footerLine(v, 120, false)), /^p post · e edit · x discard/)
+    const log: string[] = []
+    for (const k of ['p', 'e', 'x']) reviewKey(v, k, keyIo(log), W)
+    assert.deepEqual(log.filter(l => !l.startsWith('draw')), ['post new', 'write new', 'discard new'])
+    const calls: string[] = []
+    const toasts: string[] = []
+    const io: PostIo = { gh: fakeGh([[/^api user$/, { stdout: '{"login":"alice"}' }], [/^api graphql/, { stdout: JSON.stringify(talkJson(NOW)) }]], calls), draw: () => {}, toast: s => toasts.push(s) }
+    await openConfirm(v, 'post', NEW, io)
+    assert.equal(confirmSpans(v.confirm!).map(s => s.text).join(''), 'Post this comment to GitHub as @alice? y / n')
+    t = layout(v, 120, NOW, acts()).lines.map(plain)
+    assert.ok(t.some(l => l.includes('Post this comment to GitHub as @alice? y / n')))
+    await answerConfirm(v, false, io)
+    assert.deepEqual(calls, ['api user'])
+    assert.ok(v.drafts.has(NEW))
+    await openConfirm(v, 'post', NEW, io)
+    await answerConfirm(v, true, io)
+    assert.equal(calls[1], 'api -X POST repos/acme/shop/issues/152/comments -f body=Looks good once the expiry check lands.')
+    assert.equal(v.drafts.has(NEW), false)
+    assert.equal(toasts.at(-1), 'Posted to GitHub as @alice.')
+  })
+  test('writing it, Claude drafting it: what Claude was sent shows under the draft', () => {
+    const v = ready()
+    v.writing = { key: NEW }
+    let t = layout(v, 120, NOW, acts()).lines.map(plain)
+    assert.ok(t.some(l => /Y {2}you · writing a comment in the box below/.test(l)))
+    delete v.writing
+    v.drafts.set(NEW, { by: 'claude', text: '', state: 'drafting', aside: { answer: 'Nice', state: 'asking' }, sent: [{ label: 'whole diff', detail: '5 files' }, { label: 'description' }, { label: 'conversation', detail: '6 comments' }] })
+    t = layout(v, 120, NOW, acts(), '⠙').lines.map(plain)
+    assert.ok(t.some(l => /✻ {2}Claude · ⠙ drafting a comment aside…/.test(l)), t.join('\n'))
+    assert.ok(t.some(l => /📎 sent to Claude: whole diff, 5 files · description · conversation, 6 comments/.test(l)))
+    v.drafts.get(NEW)!.aside!.state = 'answered'
+    t = layout(v, 120, NOW, acts()).lines.map(plain)
+    assert.ok(t.some(l => /Claude · draft comment · not posted/.test(l)))
+    // What Claude reads: the whole diff, the description, the conversation; the note says it is a new comment.
+    const parts = [...wholeParts(v.pr!, v.files!), conversationPart(v.talk!.comments, 'alice')]
+    const q = draftQuestion(prRef(v.pr!), parts, 'alice', true)
+    assert.match(q, /^Draft a new comment on PR #152 in acme\/shop, as alice\. Only these parts of the PR are shared with you:/)
+    assert.match(q, /<pr-part name="conversation">\nThe PR's conversation, oldest first:\n\ncarol, [^\n]*:\nTaking a look/)
+    assert.match(DRAFT_COMMENT_NOTE, /new comment on a pull request/)
+    assert.deepEqual(conversationPart([], 'alice'), { label: 'conversation', detail: '0 comments', text: 'The PR\'s conversation has no comments yet.' })
+  })
+})
+
+describe('authors in colour', () => {
+  test('a bot\'s badge and name are a palette colour, never grey; its tag says bot', () => {
+    const s = personSpans('codecov', { bot: true })
+    assert.notEqual(s[0]!.style!.bg, 246)
+    assert.notEqual(s[1]!.style!.fg, 250)
+    assert.equal(s[0]!.style!.bg, s[1]!.style!.fg)
+    // Its bot tag too: in its colour, not a grey block.
+    assert.equal(s.at(-1)!.style!.bg, s[1]!.style!.fg)
+    assert.equal(s.map(x => x.text).join(''), ' C  codecov  bot ')
+  })
+  test('the description\'s author, those asked to review, the panel\'s thread starters: in their colour', () => {
+    const v = ready()
+    v.pr = { ...v.pr!, requested: ['dave'] }
+    const t = layout(v, 120, NOW, acts()).lines
+    const grey = new Set([243, 244, 245, 246, 250, 252])
+    for (const name of ['alice', 'dave']) {
+      const spans = t.flatMap(l => l.filter(s => s.text === name))
+      assert.ok(spans.length, name)
+      for (const sp of spans) assert.ok(!grey.has(sp.style?.fg ?? 243), `${name} is grey`)
+    }
   })
 })

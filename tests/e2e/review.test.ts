@@ -60,7 +60,8 @@ describe('/review', () => {
       assert.ok(c.some(l => /│ {2}Customers can type a discount code at checkout\./.test(l)))
       assert.ok(c.some(l => /✗ test \(macos\) {2}failed( at "npm test")? +3m 02s/.test(l)))
       assert.ok(c.some(l => /Conversation +6 comments/.test(l)))
-      assert.match(s, /↑↓ move · c fold\/unfold · C all · n next comment · \] first file +Esc back/)
+      // Nothing selected on the overview: how to explain a comment, and write one, first.
+      assert.match(s, /n select a comment · \? explain · w comment on the PR · ↑↓ move +Esc back/)
       assert.match(rowOf(s, 'Fake 1.0'), /Fake 1\.0 .* ◌ Claude hasn’t seen this PR/)
       const p = panel(app, s)
       assert.match(p[0]!, /≡ PR #152 +○ idle/)
@@ -195,7 +196,7 @@ describe('/review', () => {
       assert.ok(p.some(l => /^ {2}checkout\.test\.ts +\+31 −0/.test(l)))
       assert.match(chat(app, s)[0]!, /← back {2}PR #152 · Add discount codes {3}✓ test {2}✗ test \(macos\) {2}● lint$/)
       assert.match(bar(app, s), /◂ Overview +▸$/)
-      assert.match(s, /↑↓ move · c fold · C all · n next comment · \] files +Esc back/)
+      assert.match(s, /n select a comment · \? explain · w comment on the PR · ↑↓ move +Esc back/)
       app.resize(80, 40)
       s = await app.waitFor(t => t.split('\n')[0]!.indexOf('│') === 26 && /PR #152 · Add discount codes {3}discount-codes → main$|PR #152 · Add discount codes $/.test(chat(app, t)[0]!.trimEnd() + ' '))
       for (const l of chat(app, s)) assert.ok(!/\S…\S/.test(l), l)
