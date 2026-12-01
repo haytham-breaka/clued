@@ -90,7 +90,7 @@ import { C, cellText, cells, charCells, clip, clipLine, fitHint, lineCells, mark
 import { ALIASES, commandEnd, menuNames, menuRows, styleHead, styleLaidHead } from './command.ts'
 import { bidiMode, bidiSpan, cursorCell, hasRtl, holdColumns, indexAt, inputRow, LTR_BLANK, modeSequences, paragraphDir } from './bidi.ts'
 import type { Hint, Line, Span } from './text.ts'
-import { KeyProtocol, keysMode, normalizeKey } from './keys.ts'
+import { KeyProtocol, SHIFT_ENTER, keysMode, normalizeKey } from './keys.ts'
 
 // ---- Options ---------------------------------------------------------------------
 
@@ -4898,6 +4898,9 @@ function key(k: string) {
   if (S.isEscClosed) S.closedAt = Date.now()
 }
 
+/** Enter picks or starts something (the game, /setup, a picker, the review outside a reply, the /feedback preview), not a message. */
+const isEnterAPick = () => S.isGameOpen || !!S.setupView || !!S.picker || !!S.modelPicker || (!!S.review && !S.review.writing) || S.bugView?.step === 'preview'
+
 function keyIn(k: string) {
   // The window gained or lost focus (unread replies only count as read while you are looking).
   if (k === '\x1b[I' || k === '\x1b[O') {
@@ -4914,6 +4917,9 @@ function keyIn(k: string) {
     }
     return
   }
+  // Shift+Enter, where the terminal sends it apart from Enter (keys.ts): a new line where you type, as
+  // Alt+Enter is; Enter, as it always was, where Enter picks or starts something rather than sends.
+  if (k === SHIFT_ENTER) k = isEnterAPick() ? '\r' : '\x1b\r'
   if (S.isGameOpen && !S.picker && gameKey(k)) return
   if (S.setupView && !S.picker && setupKey(k)) return
   if (S.bugView && !S.picker && !S.modelPicker && bugKeyMain(k)) return

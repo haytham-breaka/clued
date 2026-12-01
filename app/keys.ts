@@ -14,7 +14,7 @@
 //
 // Once on, some keys come as CSI u (Esc as CSI 27u, Ctrl+C as CSI 99;5u): normalizeKey turns each back
 // into the bytes the app has always read, so nothing past the input reads a new key, except the ones
-// the app was waiting for (Alt+Backspace, Ctrl+Backspace).
+// the app was waiting for (Alt+Backspace, Ctrl+Backspace, Shift+Enter).
 //
 // CLUED_KEYS=legacy never asks (a terminal that misbehaves with it); CLUED_KEYS=kitty turns it on
 // without asking (a terminal that has it but whose answer doesn't get through).
@@ -211,7 +211,7 @@ function legacy(code: number, mods: number): string {
     case 27:
       return alt + '\x1b'
     case 13:
-      return alt + '\r'
+      return mods === SHIFT ? SHIFT_ENTER : alt + '\r'
     case 9:
       return mods & SHIFT ? '\x1b[Z' : alt + '\t'
     case 127:
@@ -232,13 +232,21 @@ function legacy(code: number, mods: number): string {
   return alt + ch
 }
 
+/**
+ * Shift+Enter, kept apart from Enter: a new line where you type (main.ts). Only a terminal that tells
+ * it apart sends it: with the protocol on (CSI 13;2u), or with xterm's modifyOtherKeys (CSI 27;2;13~,
+ * tmux with extended-keys). Every other terminal sends Shift+Enter as Enter, a plain CR.
+ */
+export const SHIFT_ENTER = '\x1b[13;2u'
+
 /** Esc and an arrow, Home, End or Delete: Alt and that key (only these: Esc then a paste or a click stays two). */
 const ESC_CSI = /^\x1b\x1b\[(?:([ABCDHF])|(3)~)$/
 
 /**
  * A key sequence as the app reads it: a kitty CSI u key back to the bytes a terminal without the
  * protocol sends (Ctrl+C CSI 99;5u is ^C, Esc CSI 27u is Esc, Shift+Tab CSI 9;2u is CSI Z), the keys
- * the app reads apart kept (Alt+Backspace CSI 127;3u, Ctrl+Backspace CSI 127;5u). A key's release,
+ * the app reads apart kept (Alt+Backspace CSI 127;3u, Ctrl+Backspace CSI 127;5u, Shift+Enter CSI
+ * 13;2u). xterm's modifyOtherKeys form of a key (CSI 27;2;13~ for Shift+Enter) as its CSI u. A key's release,
  * and a key with Super, Hyper or Meta, is '' (no key). A CSI key with Caps Lock or Num Lock in its
  * modifiers (CSI 1;65A) without them, and Alt and a CSI key as Esc and it (ESC CSI D, from Terminal.app
  * with Option as Meta) as CSI 1;3D. Anything else as it is.
@@ -250,6 +258,11 @@ export function normalizeKey(seq: string): string {
     const mods = (Number(m[2] || 1) - 1) & ~LOCKS
     if (mods & OTHER) return ''
     return legacy(Number(m[1]), mods)
+  }
+  m = seq.match(/^\x1b\[27;(\d+);(\d+)~$/)
+  if (m) {
+    const mods = (Number(m[1]) - 1) & ~LOCKS
+    return mods & OTHER ? '' : legacy(Number(m[2]), mods)
   }
   m = seq.match(/^\x1b\[(\d*);(\d+)(?::(\d+))?([A-Z~])$/)
   if (m) {

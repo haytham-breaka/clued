@@ -17,6 +17,8 @@ const count = (s: string, part: string) => s.split(part).length - 1
 /** The input box's last row of text. */
 const boxText = (app: App) => app.lines().filter(l => /│ [^─]/.test(l) && !l.includes('Fake')).map(l => l.split('│')[2]?.trim()).filter(Boolean).at(-1)
 const expectBox = (app: App, text: string) => app.waitFor(() => boxText(app) === text)
+/** The input box's rows of text. */
+const boxRows = (app: App) => app.lines().filter(l => /│ [^─]/.test(l) && !l.includes('Fake')).map(l => l.split('│')[2]?.trim()).filter(Boolean)
 
 describe('the kitty keyboard protocol', () => {
   test('asked as the app starts; no answer (tmux): never turned on, nothing on screen, nothing left for the shell', () =>
@@ -134,6 +136,37 @@ describe('the kitty keyboard protocol', () => {
       assert.equal(await app.waitExit(), 0)
       await app.waitFor(() => app.output().includes(`${POP}\x1b[?1049l`))
       assert.equal(count(app.output(), POP), 1)
+    }))
+
+  test('on: Shift+Enter (CSI 13;2u) is a new line in the box, nothing sent; Enter sends both lines as one message', () =>
+    withApp({ env: { CLUED_KEYS: 'kitty' } }, async app => {
+      await app.waitFor(() => app.output().includes(PUSH))
+      app.type('first line')
+      app.raw('\x1b[13;2u')
+      app.type('second line')
+      await app.waitFor(() => boxRows(app).slice(-2).join('|') === 'first line|second line')
+      await sleep(300)
+      assert.deepEqual(app.sent(), [], 'nothing sent to Claude')
+      app.raw('\r')
+      await app.waitIdle('Echo: first line')
+      assert.deepEqual(app.sent().map(m => m.text), ['first line\nsecond line'])
+      // xterm's modifyOtherKeys form (tmux with extended-keys): a new line too.
+      app.type('one')
+      app.raw('\x1b[27;2;13~')
+      app.type('two')
+      await app.waitFor(() => boxRows(app).slice(-2).join('|') === 'one|two')
+      app.raw('\r')
+      await app.waitIdle('Echo: one')
+      assert.equal(app.sent().at(-1)!.text, 'one\ntwo')
+      // Where Enter picks rather than sends (the /model card): Shift+Enter is Enter, as before.
+      await app.send('/model')
+      await app.waitFor('Select model')
+      app.keys('Down', 'Down')
+      await app.waitFor('▸ 3. Opal 2.0')
+      app.raw('\x1b[13;2u')
+      await app.waitFor('Model: Opal 2.0')
+      await app.waitGone('Select model')
+      assert.equal(app.sent().length, 2)
     }))
 
   test('on: off for a suspend and on again after it; off for /reload and for SIGTERM', async () => {

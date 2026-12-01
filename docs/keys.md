@@ -4,7 +4,8 @@ Back to the [README](../README.md) · [Using clued](usage.md) · [Commands](comm
 
 | Key | Does |
 |---|---|
-| Enter / Alt+Enter | send / new line |
+| Enter | send |
+| Alt+Enter, Ctrl+J, Shift+Enter | new line. Ctrl+J works in every terminal; Shift+Enter only where the terminal sends it apart from Enter (see [Shift+Enter](#shiftenter)) |
 | Esc | back to the chat from an agent's, request's, job's, command's or the game's view, `/setup`, `/feedback` or `/review` (also `← back` at the start of its title line); else end a search, cancel a reply, close the `?` legend, dismiss Claude's question, or interrupt Claude. An Esc right after one of these closed (within a second, or when the Esc before it closed something) never interrupts Claude: it says "Esc again to interrupt Claude", and the next Esc does |
 | Ctrl+C | clear the input or interrupt; twice to quit |
 | Alt+↑ / Alt+↓ | go through your recent messages; the chat scrolls to each |
@@ -52,6 +53,17 @@ On Windows Terminal and Linux terminals, Alt is Alt: Alt+Backspace and Alt+← /
 With Option as Meta or Esc+, ⌥ and a letter no longer type characters like ∫ or é: that is the trade the setting makes, in every app.
 
 If a terminal misbehaves after clued asks it (keys that do nothing, or odd characters as clued starts), start clued with `CLUED_KEYS=legacy` (for example `export CLUED_KEYS=legacy` in `~/.zshrc`): clued then never asks, and the keys work as they did before. `CLUED_KEYS=kitty` turns the protocol on without asking, for a terminal that has it but whose answer doesn't reach clued.
+
+## Shift+Enter
+
+Shift+Enter is a new line wherever the terminal tells clued it isn't plain Enter. Most terminals send the two the same, so there clued can't tell them apart and Shift+Enter sends, as Enter does.
+
+- **A new line:** terminals with the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/), which clued asks for as it starts (see above): iTerm2 3.5.12 or later, kitty, Ghostty, foot, Alacritty, Windows Terminal 1.25 or later, and WezTerm with `config.enable_kitty_keyboard = true`. Also any terminal that sends xterm's modifyOtherKeys form of the key (tmux does with its `extended-keys` option on, when the terminal outside sends it apart too).
+- **Sends, as Enter:** Terminal.app, an older iTerm2 or Windows Terminal, inside tmux or screen (unless tmux passes the key on as above), and other terminals without the protocol. `CLUED_KEYS=legacy` turns it off everywhere.
+
+**Ctrl+J** is a new line in every terminal (unless the terminal app keeps it for itself, as VS Code does for its panel). Alt+Enter is too, wherever Alt reaches clued: Windows Terminal and Linux terminals, and on a Mac with the protocol or with Option set to act as Alt (above).
+
+Where Enter picks or starts something rather than sends (the game, `/setup`, the `/model` card, the session picker, `/review` outside a reply, the `/feedback` preview), Shift+Enter does what Enter does. While you type in the box (a message, an answer to Claude's question, a `/review` reply, the `/feedback` description) it is a new line, as Alt+Enter is.
 
 ## Selecting text
 
