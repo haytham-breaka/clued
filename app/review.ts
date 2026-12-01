@@ -1574,12 +1574,6 @@ export const dimLines = (ls: Line[]): Line[] => ls.map(l => l.map(s => ({ text: 
  * you are in), then the body from `top`. The picker, when open, over it all.
  */
 export function chatArea(v: View, w: number, rows: number, now: number, acts: Acts, spin: string): Line[] {
-  // Opened from a message: to the part it asked about, once that has loaded. The footer and the
-  // panel, drawn before this, show it in the next frame.
-  if (v.goal) {
-    reachGoal(v, text => acts.toast?.(text))
-    if (!v.goal) acts.draw()
-  }
   // Another width: the place you were at, from the layout it was laid out in.
   if (!v.restoreTo && v.width && v.width !== w && v.layout) v.restoreTo = anchorOf(v)
   const { lines, bars } = layout(v, w, now, acts, spin)

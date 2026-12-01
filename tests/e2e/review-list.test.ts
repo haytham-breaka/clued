@@ -152,7 +152,8 @@ describe('/review: ? explain on the conversation\'s folded comments', () => {
       s = await app.waitFor('will attach')
       assert.match(rowOf(s, 'will attach'), /📎 will attach comment by codecov · nothing else from the PR/)
       app.keys('Enter')
-      await app.waitIdle('Echo: Explain this comment')
+      // The first ask's echo is still on the screen: wait for the second message itself to reach Claude.
+      await app.waitFor(s => told(app).length >= 2 && s.includes('○ idle'))
       assert.match(told(app)[1]!.note, /codecov \(a bot\)/)
       assert.match(told(app)[1]!.note, /Coverage 91\.2%/)
     }))

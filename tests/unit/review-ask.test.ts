@@ -576,12 +576,12 @@ describe('to GitHub (gh api)', () => {
 })
 
 describe('back from a message: the part it asked about', () => {
-  /** The review as a message's click opens it: loaded, gone to `where`, laid out at 120 × 30. */
+  /** The review as a message's click opens it: loaded, gone to `where` (before the frame, as the app does), laid out at 120 × 30. */
   const go = (v: View, where: NonNullable<View['goal']>['where'], sha?: string) => {
     const said: string[] = []
     v.goal = { where, ...(sha ? { sha } : {}) }
-    const a = { ...acts(), toast: (s: string) => said.push(s) }
-    const shown = chatArea(v, 120, 30, NOW, a, '⠋').map(plain)
+    reachGoal(v, s => said.push(s))
+    const shown = chatArea(v, 120, 30, NOW, acts(), '⠋').map(plain)
     return { said, shown }
   }
   test('each ask says where it is about, and the head commit; the mark keeps them (an old one has none)', async () => {

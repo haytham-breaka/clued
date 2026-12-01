@@ -57,7 +57,7 @@ import { InlineImages } from './inline-images.ts'
 import { cleanBugDirs, cleanImages, cleanUnused, limits, trimLogFile } from './retention.ts'
 import { toolImageDir, toolImages } from './tool-images.ts'
 import { attachable, blocker, BUG_DIR, bugKey, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, focus as bugFocus, gitEmail, IMAGES_WARN, loadPatterns, newView as newBugView, openIssue, osName, placeholder as bugPlaceholder, reportOf, runCmd, setStep as setBugStep, setupSaid, stepField, toggleChat, urlOpener, viewLines as bugLines } from './feedback.ts'
-import { answerConfirm, bannerLine as reviewBanner, buildAsk, NEW as NEW_COMMENT, chatArea as reviewChat, currentFile as reviewFile, dimLines, discardDraft, draftText, files as reviewFiles, footerLine as reviewFooter, ghRunner, goFile as reviewGoFile, goOverview as reviewGoOverview, goUnit as reviewGoUnit, load as loadReview, newConv, newView as newReview, openConfirm, panelRows as reviewPanel, parseRef, pickAt, placeOf, reviewKey as reviewKeyOf, seenSpans, showEnd, toggleViewed as reviewToggle } from './review.ts'
+import { answerConfirm, bannerLine as reviewBanner, buildAsk, NEW as NEW_COMMENT, chatArea as reviewChat, currentFile as reviewFile, dimLines, discardDraft, draftText, files as reviewFiles, footerLine as reviewFooter, ghRunner, goFile as reviewGoFile, goOverview as reviewGoOverview, goUnit as reviewGoUnit, load as loadReview, newConv, newView as newReview, openConfirm, panelRows as reviewPanel, parseRef, pickAt, placeOf, reachGoal, reviewKey as reviewKeyOf, seenSpans, showEnd, toggleViewed as reviewToggle } from './review.ts'
 import type { Acts as ReviewActs, AskWhat, Pr as ReviewPr, View as ReviewView } from './review.ts'
 import { addSeen, askNote, conversationPart, DRAFT_COMMENT_NOTE, DRAFT_NOTE, draftQuestion, findLine, gitRunner, markOf, onPrBranch, prRef, threadParts, wholeParts } from './review-ask.ts'
 import type { Ask as ReviewAsk, AskMark, PrRef, Sent } from './review-ask.ts'
@@ -4641,6 +4641,9 @@ function paint() {
   const pw = panelW()
   const cx = panelShown() ? pw + 1 : 0
   const cw = W - cx
+  // Opened from a message: to the part it asked about, once that has loaded, before any of the
+  // frame is drawn, so the footer, banner, panel and toast show it in the same frame as the chat.
+  if (S.review?.goal) reachGoal(S.review, text => toast(text))
 
   if (S.picker) {
     written = undefined
