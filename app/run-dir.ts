@@ -92,6 +92,10 @@ export type Entry = {
   lastChangeAt?: number
   /** The clued commit it runs. */
   commit?: string
+  /** Memory it and its Claude Code take, in bytes (resident). */
+  rss?: number
+  /** An ended one that stopped on an error: the error. */
+  error?: string
 }
 
 const entryPath = (dir: string, hid: string) => join(dir, `${hid}.json`)
@@ -225,18 +229,21 @@ export async function isLive(e: Entry): Promise<boolean> {
  * The holders that still run. The files of those that don't are removed; one that had a session is
  * kept as ended (see ended()), for `clued ls` to say once how to open it again.
  */
+/** A holder that ended without being stopped (gone, or on an error): `clued ls` shows it once (ended), its session freed. */
+export function markEnded(dir: string, e: Entry) {
+  try {
+    ensureDir(endedDir(dir))
+    writeAtomic(join(endedDir(dir), `${e.hid}.json`), JSON.stringify({ ...e, token: '' }), 0o600)
+  } catch {}
+  if (e.sessionId) releaseSession(dir, e.sessionId, e.hid)
+}
+
 export async function sweep(dir: string): Promise<Entry[]> {
   const all = entries(dir)
   const live = await Promise.all(all.map(isLive))
   all.forEach((e, i) => {
     if (live[i]) return
-    if (e.sessionId) {
-      try {
-        ensureDir(endedDir(dir))
-        writeAtomic(join(endedDir(dir), `${e.hid}.json`), JSON.stringify({ ...e, token: '' }), 0o600)
-      } catch {}
-      releaseSession(dir, e.sessionId, e.hid)
-    }
+    if (e.sessionId) markEnded(dir, e)
     removeEntry(dir, e)
   })
   return all.filter((_, i) => live[i])

@@ -79,7 +79,7 @@ import type { Game } from './game.ts'
 import { hintDelay, hintLines, nextHint } from './game-hint.ts'
 import type { HintWait } from './game-hint.ts'
 import { ACTIVE_MS, failureNote, focusUri, linuxCommands, macCommand, NOTIFY_MODES, oscNotification, removeClickHandler, setupClickHandler, shouldNotify, tabId, tabTag, targetOf, toastFailure, toastScript, Waits } from './notify.ts'
-import type { HandlerIo, Notify, Ran, Setup } from './notify.ts'
+import type { HandlerIo, Notify, Ran, Setup, Target } from './notify.ts'
 import { exec as execRan, faceHasCascadia, inWt, moveAt, NAMES as EXTRA_NAMES, plan as setupPlan, statuses as setupStatuses, systemIo, viewLines, wtFace } from './setup.ts'
 import type { NotifyHooks, SetupIo, View as SetupView } from './setup.ts'
 import { ABOUT, cluedVersion, Local, LOCAL_COMMANDS } from './local.ts'
@@ -104,9 +104,10 @@ import type { Hint, Line, Span } from './text.ts'
 import { KeyProtocol, SHIFT_ENTER, keysMode, normalizeKey } from './keys.ts'
 import { serve, TtyTerm } from './term.ts'
 import type { SocketTerm, Term } from './term.ts'
-import { claimSession, ensureDir, entries, HID, logPath, newToken, releaseSession, removeEntry, runDir, sockPath, writeEntry } from './run-dir.ts'
-import { COLOURS, detachText } from './background.ts'
+import { claimSession, ensureDir, entries, HID, logPath, markEnded, newToken, releaseSession, removeEntry, runDir, sockPath, writeEntry } from './run-dir.ts'
+import { awayFor, COLOURS, detachText } from './background.ts'
 import type { Entry } from './run-dir.ts'
+import { freshInterop } from './wsl-interop.ts'
 import { VERSION as WIRE_VERSION } from './wire.ts'
 import type { Bye } from './wire.ts'
 
@@ -240,6 +241,8 @@ const S = {
   quitArmed: false,
   /** Quitting while Claude still works, kept running in the background: the card asking whether to keep it running. */
   isQuitCard: false,
+  /** Back in a session kept running in the background: where the divider goes (chat.ts ChatCtx.away). */
+  awayMark: undefined as ChatCtx['away'],
   spinAt: 0,
   // last frame
   anchors: {} as Record<string, number>,
@@ -419,15 +422,37 @@ function noteOld(turns: Turn[]) {
   for (const t of turns) (t.parts ?? []).forEach((_, i) => waits.isNew(`reply:${partId(t, i)}`))
 }
 
-/** Questions that just joined Waiting on you notify (the ones a session already had are only noted: noteOld). */
+/**
+ * Questions that just joined Waiting on you notify (the ones a session already had are only noted:
+ * noteOld). Then a turn that ended with no window attached: `Claude finished`, unless it asked.
+ */
 function notifyNewQuestions() {
+  const done = finished
+  finished = undefined
   const fresh = S.box.waiting.filter(w => waits.isNew(`reply:${w.id}`))
-  if (!fresh.length || !shouldNotify(notifyMode, S.isFocused, lastInputAt, Date.now(), activeMs)) return
-  notify(fresh.length > 1 ? `Claude asks you ${fresh.length} things · ${folder()}` : `Claude asks you · ${folder()}`, preview(fresh.at(-1)!.question, 200))
+  const ok = shouldNotify(notifyMode, S.isFocused, lastInputAt, Date.now(), activeMs)
+  if (fresh.length) {
+    if (ok) notify(fresh.length > 1 ? `Claude asks you ${fresh.length} things · ${folder()}` : `Claude asks you · ${folder()}`, preview(fresh.at(-1)!.question, 200))
+  } else if (done && !term && ok && waits.isNew(`done:${done.key}`)) notify(`Claude finished · ${folder()}`, preview(done.text, 200) || 'Its turn ended.')
+}
+/** A turn that ended while no window was attached, for notifyNewQuestions. */
+let finished: { key: string; text: string } | undefined
+
+/**
+ * WSL: a live interop socket for the Windows programs run next (wsl-interop.ts): the attached window's,
+ * else the newest one, as the one clued started with goes when its window does.
+ */
+function interop() {
+  if (!IS_WSL) return
+  const v = freshInterop(term ? termEnv.WSL_INTEROP : undefined)
+  if (!v) return
+  process.env.WSL_INTEROP = v
+  if (termEnv !== process.env) termEnv.WSL_INTEROP = v
 }
 
 /** A program run for a notification: its failure (not there, say) runs `orElse`, if any. */
 function run(c: { cmd: string; args: string[] }, orElse?: () => void) {
+  interop()
   try {
     execFile(c.cmd, c.args, err => err && orElse?.())
   } catch {
@@ -437,6 +462,7 @@ function run(c: { cmd: string; args: string[] }, orElse?: () => void) {
 
 /** A program, run to its end: what it gave back, never a throw. */
 function exec(cmd: string, args: string[]): Promise<Ran> {
+  interop()
   return new Promise(done => {
     try {
       execFile(cmd, args, { timeout: 20_000 }, (err: any, stdout, stderr) =>
@@ -470,13 +496,15 @@ const handlerIo = (): HandlerIo => ({
   },
   isWsl: IS_WSL,
   env: process.env,
+  // A click on a toast from a session in the background, its tab gone, runs these in a new tab.
+  ...(IS_WSL ? { back: { node: process.execPath, app: fileURLToPath(new URL('./attach.ts', import.meta.url)) } } : {}),
 })
 
 /** The click handler (Windows Terminal only): set up once as the app starts, apart from any toast. */
 let handler: Promise<Setup> | undefined
 let handlerDone: Setup | undefined
 function clickHandler(): Promise<Setup> | undefined {
-  if (!TAB_ID || targetOf(termEnv, process.platform, IS_WSL) !== 'windows') return undefined
+  if (!TAB_ID || notifyTarget() !== 'windows') return undefined
   return (handler ??= setupClickHandler(handlerIo()).then(r => {
     handlerDone = r
     if (!r.ok) logSend('notify-handler-failed', { error: r.error })
@@ -507,17 +535,21 @@ function sendToast(title: string, body: string, launch?: string) {
  * opens this tab, once the click handler is set up), macOS Notification Center, or notify-send and a
  * sound on Linux.
  */
-function notify(title: string, body: string) {
-  const target = targetOf(termEnv, process.platform, IS_WSL)
+function notify(title: string, body: string, isGone = false) {
+  const target = notifyTarget()
+  // No window to click back to: the notification says how to come back (unless there's nothing to come back to: isGone).
+  const back = SERVE && !term && !isGone && !(target === 'windows' && TAB_ID && IS_WSL && process.env.WSL_DISTRO_NAME) ? `\nclued in ${tildeCwd()} to return` : ''
   if (target === 'kitty' || target === 'osc9') out.write(oscNotification(target, title, body))
   else if (target === 'windows') {
     const h = clickHandler()
-    if (!h) return sendToast(title, body)
+    if (!h) return sendToast(title, body + back)
+    // In the background, a click with the tab gone opens a new one, attached to this session.
+    const again = SERVE && !isGone && IS_WSL && process.env.WSL_DISTRO_NAME ? { hid: SERVE, distro: process.env.WSL_DISTRO_NAME } : undefined
     // A toast sent while the handler is still being set up waits for it a moment, no more.
-    void Promise.race([h, new Promise<undefined>(r => setTimeout(r, 2000))]).then(r => sendToast(title, body, r?.ok ? focusUri(TAB_ID, folder()) : undefined))
-  } else if (target === 'mac') run(macCommand(title, body))
+    void Promise.race([h, new Promise<undefined>(r => setTimeout(r, 2000))]).then(r => sendToast(title, body + (r?.ok ? '' : back), r?.ok ? focusUri(TAB_ID, folder(), again) : undefined))
+  } else if (target === 'mac') run(macCommand(title, body + back))
   else {
-    const { show, sounds } = linuxCommands(title, body)
+    const { show, sounds } = linuxCommands(title, body + back)
     run(show)
     const next = (i: number): void => void (sounds[i] && run(sounds[i]!, () => next(i + 1)))
     next(0)
@@ -526,9 +558,21 @@ function notify(title: string, body: string) {
 
 const clock = (t: number) => new Date(t).toTimeString().slice(0, 5)
 
+/**
+ * Where notifications go: targetOf for the terminal the app has. With no window attached (kept running
+ * in the background), the terminal's own (kitty, OSC 9) can't post one: the system's notifier instead.
+ */
+function notifyTarget(): Target {
+  const t = targetOf(termEnv, process.platform, IS_WSL)
+  return !term && (t === 'kitty' || t === 'osc9') ? targetOf({}, process.platform, IS_WSL) : t
+}
+
+/** This folder, as the shell would show it (~ for home). */
+const tildeCwd = () => (cwd === homedir() ? '~' : cwd.startsWith(homedir() + '/') ? '~' + cwd.slice(homedir().length) : cwd)
+
 /** /notify status: where notifications go, and, on Windows, whether the last toast and the click handler worked. */
 function notifyStatus(): string[] {
-  const target = targetOf(termEnv, process.platform, IS_WSL)
+  const target = notifyTarget()
   const where = { kitty: "kitty's own notifications", osc9: "the terminal's own notifications (OSC 9)", windows: `Windows toasts, through ${IS_WSL ? 'powershell.exe from WSL' : 'powershell'}`, mac: 'macOS Notification Center', linux: 'notify-send, with a sound' }[target]
   const rows = [`Mode: ${notifyMode}. Notifications go to ${where}.`]
   if (target !== 'windows') return rows
@@ -3053,6 +3097,7 @@ function finishTurn(resultText: string, isError: boolean, durationMs: number) {
   if (last && notSignedIn) last.error = NOT_SIGNED_IN
   if (last) last.durationMs = durationMs || last.durationMs
   S.isWorking = S.turns.some(t => !t.isDone)
+  if (SERVE && !term && last && !S.isWorking) finished = { key: last.key, text: stripTag(raw).trim().split('\n').find(l => l.trim() && !/^\s*<<.*>>\s*$/.test(l)) ?? '' }
   if (!raw) return
   const settled = settleTurn(S.kept.board, raw, Date.now(), { flat: true })
   S.kept.board = settled.board
@@ -3322,6 +3367,9 @@ function holdBack(text: string, from: From, until: number): Held {
 
 /** Enter on a message: held back for the hold time (and Claude's turn), or sent at once. */
 function sendTyped(text: string) {
+  S.awayMark = undefined
+  // Tests only (CLUED_TEST_CRASH): this exact message makes the app fail 3 seconds later, as a bug in it would.
+  if (process.env.CLUED_TEST_CRASH && text === process.env.CLUED_TEST_CRASH) setTimeout(() => { throw new Error('a test crash') }, 3000)
   const from = here()
   // Gone to the chat from the review: a message about the PR (nothing of it attached).
   if (S.reviewBack && !from.about && !from.job && !from.agent) from.review = { pr: S.reviewBack.pr, title: '', parts: [] }
@@ -4038,6 +4086,7 @@ function cutSelection(): boolean {
  * when allowed in its settings), and the system's own tool does it too: PowerShell from WSL, pbcopy, wl-copy or xclip.
  */
 function copyText(text: string, note = 'Copied.') {
+  interop()
   if (!text) return
   const b64 = Buffer.from(text, 'utf8').toString('base64')
   out.write(`\x1b]52;c;${b64}\x07`)
@@ -4202,6 +4251,7 @@ const deleteWordOn = () => {
  * PowerShell on WSL and Windows, osascript on macOS, wl-paste or xclip on Linux.
  */
 function clipboardImage(): string | undefined {
+  interop()
   const dir = `${homedir()}/.clued/images`
   mkdirSync(dir, { recursive: true })
   const file = `${dir}/${Date.now()}.png`
@@ -4252,6 +4302,7 @@ function attachImage(path: string) {
 
 /** Opens an image (`image 2`, `the image`) in the system's image viewer (on WSL, Windows' own), or says it is gone. */
 function openImage(path: string, name: string) {
+  interop()
   if (!existsSync(path)) return toast(`${name[0]!.toUpperCase()}${name.slice(1)} is gone: ${path.replace(homedir(), '~')} isn't there anymore.`)
   const win = IS_WSL ? spawnSync('wslpath', ['-w', path], { encoding: 'utf8', timeout: 5000 }).stdout?.trim() || undefined : undefined
   const [cmd, args] = openerFor(path, process.platform, IS_WSL, win)
@@ -4529,7 +4580,7 @@ const SPIN_SPAN = new RegExp(`^[${SPIN}](?: |$)`)
  * inbox's states, which follow the time.
  */
 function chatEpochKey(ctx: ChatCtx, lost: Set<Turn>, replyOf: Map<Turn, string>): string {
-  return [chatEpoch, S.turns.length, S.historyFrom, ctx.isWorking, !!ctx.heldBelow, ctx.media?.key ?? '', [...ctx.unread].join(','), [...ctx.waiting].join(','), [...lost].map(t => t.key).join(','), [...replyOf].map(([t, id]) => `${t.key}=${id}`).join(',')].join('|')
+  return [chatEpoch, ctx.away ? `${ctx.away.key}${ctx.away.label}` : '', S.turns.length, S.historyFrom, ctx.isWorking, !!ctx.heldBelow, ctx.media?.key ?? '', [...ctx.unread].join(','), [...ctx.waiting].join(','), [...lost].map(t => t.key).join(','), [...replyOf].map(([t, id]) => `${t.key}=${id}`).join(',')].join('|')
 }
 /** A line of an earlier frame, its spinners turned to `spin`. */
 function turnSpins(line: Line, spin: string): Line {
@@ -4861,6 +4912,7 @@ function paint() {
   const chatRows = Math.max(3, H - status.length - bottom.lines.length - top)
   const ctx: Parameters<typeof chatLines>[0] = {
       turns: S.turns,
+      ...(S.awayMark ? { away: S.awayMark } : {}),
       kept: S.kept,
       isResultsOnly: S.isResultsOnly,
       isCommand,
@@ -5023,14 +5075,17 @@ function paint() {
     S.pendingJump = ''
     // A reply the chat can't draw: counted read, or it would stay in Unread with nowhere to go.
     const part = jump.startsWith('part:') ? jump.slice(5) : ''
-    if (at == null)
+    if (at == null && jump === 'away') {
+      // The divider isn't in this view (an agent's, say): the chat stays where it is.
+    } else if (at == null)
       setImmediate(() => {
         if (part && !S.read.has(part)) {
           markRead([part])
           toast('Couldn\'t find that reply in the chat: marked it read.')
         } else toast('Couldn\'t find that message in this view.')
       })
-    else S.chatScroll = Math.max(0, chat.length - at - Math.floor((chatRows * 2) / 3))
+    // What came while you were away: from its divider down (the top of the chat).
+    else S.chatScroll = Math.max(0, chat.length - at - (jump === 'away' ? chatRows : Math.floor((chatRows * 2) / 3)))
   }
   S.chatScroll = Math.max(0, Math.min(S.chatScroll, chat.length - chatRows))
   const endAt = chat.length - S.chatScroll
@@ -6354,15 +6409,21 @@ function finish(bye: Bye, ms = 0) {
  * running in the background, the stack goes to its log, and the line says where that is.
  */
 function fail(what: string, err: unknown, withStack = false) {
+  if (quitting && crashed) return
   quitting = true
   S.claude?.close()
   const e = err as { message?: unknown; stack?: unknown } | undefined
   const reason = (e && typeof e.message === 'string' && e.message) || String(err)
   const stack = withStack || process.env.CLUED_DEBUG ? `${typeof e?.stack === 'string' ? e.stack : String(err)}\n` : ''
+  crashed = `${what}: ${reason}`.slice(0, 300)
+  // Kept running in the background with no window: a notification says it stopped (the notifier is
+  // given a moment to start before the app exits).
+  const isAlone = !!SERVE && !term && everAttached && notifyMode !== 'off'
+  if (isAlone) notify(`clued stopped on an error · ${folder()}`, `${what}: ${reason}${S.sessionId ? `\nclued --resume ${S.sessionId} opens it again` : ''}`, true)
   leave(() => {
     if (SERVE) {
       process.stderr.write(`${what}: ${reason}\n${stack}`)
-      finish({ reason: 'crashed', print: `${what}: ${reason}\n${stack ? `The details are in ${logPath(runDir(), SERVE).replace(homedir(), '~')}\n` : ''}`, code: 1 }, 300)
+      finish({ reason: 'crashed', print: `${what}: ${reason}\n${stack ? `The details are in ${logPath(runDir(), SERVE).replace(homedir(), '~')}\n` : ''}`, code: 1 }, isAlone ? 1500 : 300)
     } else finish({ reason: 'crashed', print: `${what}: ${reason}\n${stack}`, code: 1 })
   })
 }
@@ -6454,7 +6515,7 @@ function entryState(was: Entry): Partial<Entry> {
   const ask = S.asks[0]
   const waitText = S.permissions[0] ? `Claude wants to use ${S.permissions[0].tool}` : ask ? ask.questions[ask.at]?.question : S.box.waiting[0]?.question
   const title = S.turns.find(t => t.text.trim())?.text.trim().split('\n')[0]!.slice(0, 80)
-  return { ...(updater.startHead ? { commit: updater.startHead } : {}), state, stateSince: state === was.state ? was.stateSince ?? Date.now() : Date.now(), unread: S.box.unread.length, costUsd: S.costUsd, ...(busy ? { busy } : { busy: undefined }), ...(waitText ? { waitText: waitText.split('\n')[0]!.slice(0, 200) } : { waitText: undefined }), ...(title ? { title } : {}) }
+  return { ...(updater.startHead ? { commit: updater.startHead } : {}), ...(rss ? { rss } : {}), state, stateSince: state === was.state ? was.stateSince ?? Date.now() : Date.now(), unread: S.box.unread.length, costUsd: S.costUsd, ...(busy ? { busy } : { busy: undefined }), ...(waitText ? { waitText: waitText.split('\n')[0]!.slice(0, 200) } : { waitText: undefined }), ...(title ? { title } : {}) }
 }
 
 /** The entry with what changed, written whole (at most once a second); this holder claims its session. */
@@ -6487,9 +6548,26 @@ const panicFor = (env: Record<string, string | undefined>) => MODES_OFF + (keysM
 
 /** The app is no longer looked at: unread replies stop counting as read, a game being played waits. */
 function lookedAway() {
+  S.awayMark = undefined
+  if (SERVE) away = { at: Date.now(), sigs: new Map(S.turns.map(t => [t.key, turnSig(t)])) }
   S.isFocused = false
   S.isOnPanel = false
   if (S.isGameOpen && game?.state === 'playing') pauseFor(game, '')
+}
+
+/** When the last window went, and what each message's turn had then (turnSig): what came since is marked (markAway). */
+let away: { at: number; sigs: Map<string, string> } | undefined
+/** What changes when something comes in a turn: a reply, an early part, its end, an agent's end, an error. */
+const turnSig = (t: Turn) => `${t.parts?.length ?? 0}|${t.early?.length ?? 0}|${t.answer?.length ?? 0}|${t.isDone}|${t.agentEnds?.length ?? 0}|${t.error ?? ''}`
+/** A window attached: a divider before the first thing that came while none was, and the chat goes there. */
+function markAway() {
+  const a = away
+  away = undefined
+  if (!a) return
+  const t = S.turns.find(t => a.sigs.get(t.key) !== turnSig(t))
+  if (!t) return
+  S.awayMark = { key: t.key, isNew: !a.sigs.has(t.key), label: `while you were away · ${awayFor(Date.now() - a.at)}` }
+  S.pendingJump = 'away'
 }
 
 /** A window attached. The one before it, if any, is given back, with a word on where clued went. */
@@ -6507,9 +6585,12 @@ function attachWindow(t: SocketTerm) {
   }
   everAttached = true
   t.onDetach = detach
+  // A window on a newer clued: this holder starts again on it, the same session, unless something runs.
+  t.onReload = () => void (!reloadBusy() && !inMemoryJobs() && quit(75))
   t.onStop = () => quit()
   t.onGone = () => term === t && dropWindow()
   takeTerminal(t)
+  markAway()
   saveEntry(true)
   markTab()
   draw()
@@ -6542,6 +6623,35 @@ function dropWindow() {
   saveEntry(true)
 }
 
+/** What a holder stopped on (fail), for its ended record. */
+let crashed = ''
+
+/** The memory it and its Claude Code take (`clued ls` shows it), from ps: every MEMORY_MS. */
+const MEMORY_MS = 30_000
+let rss = 0
+function sampleMemory() {
+  const pids = [process.pid, S.claude?.pid].filter(Boolean).join(',')
+  execFile('ps', ['-o', 'rss=', '-p', pids], { timeout: 5000 }, (err, stdout) => {
+    if (err && !stdout) return
+    const kb = String(stdout).split('\n').reduce((n, l) => n + (Number(l.trim()) || 0), 0)
+    if (kb) rss = kb * 1024
+    saveEntry()
+  })
+}
+
+/**
+ * Kept running in the background with no window: once clued's code changed on disk (an update), the
+ * holder starts again on it, the same session, when nothing has run for the settle time: nothing
+ * running, held or followed up, no scheduled job living only in this Claude Code (it would be lost).
+ */
+let idleSince = 0
+function reloadWhenIdle() {
+  const isIdle = !term && !quitting && updater.changed && !reloadBusy() && !inMemoryJobs()
+  if (!isIdle) return void (idleSince = 0)
+  idleSince ||= Date.now()
+  if (Date.now() - idleSince >= UPDATE_SETTLE_MS) quit(75)
+}
+
 /** Starts listening for windows; says "ready" on fd 3 (to app/attach.ts) once it does. */
 async function startServing(hid: string) {
   const dir = runDir()
@@ -6556,9 +6666,14 @@ async function startServing(hid: string) {
   // Its files go with it (unless handed over to its successor); its log stays after an error, for the bug report.
   process.on('exit', code => {
     if (handedOver) return
+    // An error: `clued ls` says so once, with the error and how to open the session again.
+    if (code !== 0 && entry) markEnded(dir, { ...entry, ...(crashed ? { error: crashed } : {}), lastChangeAt: Date.now() })
     removeEntry(dir, entry!, code !== 0)
     if (claimed) releaseSession(dir, claimed, hid)
   })
+  setTimeout(sampleMemory, 3000).unref()
+  setInterval(sampleMemory, MEMORY_MS).unref()
+  setInterval(reloadWhenIdle, 1000).unref()
   if (READY_FD) {
     try {
       writeSync(READY_FD, 'ready\n')

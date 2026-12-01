@@ -30,6 +30,11 @@ import type { Line, Span, Style } from './text.ts'
 
 export type ChatCtx = {
   turns: Turn[]
+  /**
+   * Back in a session kept running in the background: a divider before the first thing that came
+   * while you were away, before its turn (`isNew`: the whole turn came then) or before Claude's side of it.
+   */
+  away?: { key: string; isNew: boolean; label: string }
   /** A message sent from /review: a click on its 📎 line or its tag opens the review at the part it asked about. */
   openAsk?: (m: AskMark) => void
   /** The message Alt+↑/↓ is on: its bubble stands out. */
@@ -557,10 +562,20 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
   }
   return { lines: out, anchors: all, owners }
 
+  /** ── while you were away · 14 min ──, across the chat; the chat scrolls to it (anchor `away`). */
+  function awayLine() {
+    const words = ` ${ctx.away!.label} `
+    const side = Math.max(2, Math.floor((width - 2 - cells(words)) / 2))
+    out.push([])
+    anchors.away = out.length
+    out.push([{ text: '─'.repeat(side), style: { fg: C.faint } }, { text: words, style: { fg: C.gray } }, { text: '─'.repeat(Math.max(2, width - 2 - side - cells(words))), style: { fg: C.faint } }])
+  }
+
   function layTurn(turn: Turn) {
     owned = out.length
     const latest = foldedInto.get(turn)
     if (latest && !latest.showUpdates) return
+    if (ctx.away?.key === turn.key && ctx.away.isNew) awayLine()
     const before = earlier.get(turn)
     if (before) {
       const flip = () => { turn.showUpdates = !turn.showUpdates; ctx.poke() }
@@ -658,6 +673,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
     }
 
     // ---- Claude, like a contact: avatar, name, time or what it is doing
+    if (ctx.away?.key === turn.key && !ctx.away.isNew) awayLine()
     const working = !turn.isDone
     // Only the final answer gets a bubble; words written while working stay as a note (below).
     const text = turn.answer ?? ''

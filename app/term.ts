@@ -83,6 +83,8 @@ export class SocketTerm implements Term {
   private readonly text = new StringDecoder('utf8')
   /** Asked by the client: leave the window, the session keeps running. */
   onDetach: () => void = () => {}
+  /** The window asks the holder to start again on newer code (the same session), if nothing runs. */
+  onReload: () => void = () => {}
   /** Asked by the client: stop the session. */
   onStop: (confirm: boolean) => void = () => {}
   /** The connection went, without a bye. */
@@ -134,6 +136,7 @@ export class SocketTerm implements Term {
         this.h?.resize()
       }
     } else if (type === T.detach) this.onDetach()
+    else if (type === T.reload) this.onReload()
     else if (type === T.stop) this.onStop(!!json<{ confirm: boolean }>(payload)?.confirm)
   }
 

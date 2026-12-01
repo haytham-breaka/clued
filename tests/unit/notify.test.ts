@@ -75,6 +75,12 @@ describe('Windows', () => {
     assert.equal(focusUri('ab12', 'my app&co'), 'clued-focus:?id=ab12&where=my%20app%26co')
   })
 
+  test('focusUri for a session in the background: its id and the distro, only when both are plain', () => {
+    assert.equal(focusUri('ab12', 'shop', { hid: 'abcd2345', distro: 'Ubuntu-24.04' }), 'clued-focus:?id=ab12&where=shop&attach=abcd2345&distro=Ubuntu-24.04')
+    for (const back of [{ hid: 'ABCD2345', distro: 'Ubuntu' }, { hid: 'abcd234', distro: 'Ubuntu' }, { hid: 'abcd2345', distro: 'Ub untu' }, { hid: 'abcd2345', distro: 'a&b' }, { hid: 'abcd2345', distro: 'x'.repeat(65) }])
+      assert.equal(focusUri('ab12', 'shop', back), 'clued-focus:?id=ab12&where=shop', JSON.stringify(back))
+  })
+
   test('toastXml: ToastGeneric, title and body escaped, explicit sound, and the click link', () => {
     assert.equal(
       toastXml('Claude asks you · a<b>', 'x & "y"\n\'z\'', 'clued-focus:?id=ab12&where=w'),
@@ -119,6 +125,26 @@ describe('Windows', () => {
       [`${HANDLER_KEY}\\shell\\open\\command`, '/ve', '/d', 'the command'],
       [HANDLER_KEY, '/v', 'CluedVersion', '/d', FOCUS_VERSION],
     ])
+    // From WSL: the node and attach.ts a click runs in a new tab, before the version.
+    assert.deepEqual(registerCommands('c', { node: '/usr/bin/node', app: '/home/u/clued/app/attach.ts' }).map(c => c.args.slice(1, -1)).slice(3), [
+      [HANDLER_KEY, '/v', 'CluedNode', '/d', '/usr/bin/node'],
+      [HANDLER_KEY, '/v', 'CluedApp', '/d', '/home/u/clued/app/attach.ts'],
+      [HANDLER_KEY, '/v', 'CluedVersion', '/d', FOCUS_VERSION],
+    ])
+  })
+
+  test('FOCUS_PS, a session in the background: a new tab only with no tab found, its id and distro checked, what it runs from the registry', () => {
+    assert.ok(FOCUS_PS.includes("$hid = [string]$q['attach']; $distro = [string]$q['distro']"))
+    assert.ok(FOCUS_PS.includes("if ($hid -cnotmatch '^[a-z2-7]{8}\\z') { $hid = '' }"))
+    assert.ok(FOCUS_PS.includes("if ($distro -notmatch '^[\\w.-]{1,64}\\z') { $distro = '' }"))
+    assert.ok(FOCUS_PS.includes('if ($rank -eq 0 -and $hid -and $distro) {'))
+    assert.ok(FOCUS_PS.includes("Get-ItemProperty -LiteralPath 'HKCU:\\Software\\Classes\\clued-focus'"))
+    assert.ok(FOCUS_PS.includes("$node -cmatch '^/[\\w./+@-]{1,300}\\z' -and $app -cmatch '^/[\\w./+@-]{1,300}\\.ts\\z'"))
+    assert.ok(FOCUS_PS.includes("$back = @('-w', '0', 'nt', 'wsl.exe', '-d', $distro, '-e', $node, '--no-warnings', $app, 'attach', $hid)"))
+    assert.ok(FOCUS_PS.includes("Start-Process -FilePath 'wt.exe' -ArgumentList $back"))
+    // Nothing from the link reaches a command but the two values checked above; no shell, nothing run through cmd.
+    assert.ok(!/\$q\[['"](?:node|app|cmd|exe|path)/.test(FOCUS_PS))
+    assert.ok(!/Invoke-Expression|iex |cmd\.exe|bash/i.test(FOCUS_PS))
   })
 
   test('FOCUS_PS: ASCII only, checks its input, finds the tab by tag, then folder, then any window', () => {
@@ -172,6 +198,29 @@ describe('the click handler, set up apart from the toasts', () => {
     assert.deepEqual(w.calls.slice(3), registerCommands(handlerCommand('C:\\WINDOWS', win)).map(c => [c.cmd, ...c.args]))
     // Never PowerShell, nothing encoded.
     assert.ok(w.calls.every(c => !/powershell/i.test(c[0]!) && !c.join(' ').includes('Base64')))
+  })
+
+  test('from WSL with what a click runs: registered with it, and set up again when it moved (a new node)', async () => {
+    const back = { node: '/home/u/.nvm/versions/node/v24.1.0/bin/node', app: '/home/u/src/clued/app/attach.ts' }
+    const w = fakeWindows()
+    w.io.back = back
+    assert.equal((await setupClickHandler(w.io)).ok, true)
+    assert.ok(w.calls.some(c => c.join(' ') === `reg.exe add ${HANDLER_KEY} /v CluedNode /d ${back.node} /f`))
+    assert.ok(w.calls.some(c => c.join(' ') === `reg.exe add ${HANDLER_KEY} /v CluedApp /d ${back.app} /f`))
+    const reg = (node: string) => ({ ok: true, code: 0, stdout: `HKEY_CURRENT_USER\\Software\\Classes\\clued-focus\r\n    CluedNode    REG_SZ    ${node}\r\n    CluedApp    REG_SZ    ${back.app}\r\n    CluedVersion    REG_SZ    ${FOCUS_VERSION}\r\n`, stderr: '' })
+    const same = fakeWindows({ query: reg(back.node), files: new Map([[ps1, FOCUS_PS]]) })
+    same.io.back = back
+    const r = await setupClickHandler(same.io)
+    assert.equal(r.ok && r.wrote, false)
+    const moved = fakeWindows({ query: reg('/usr/bin/node'), files: new Map([[ps1, FOCUS_PS]]) })
+    moved.io.back = back
+    const m = await setupClickHandler(moved.io)
+    assert.equal(m.ok && m.wrote, true)
+    // A path focus.ps1 wouldn't run (a space in it): not registered, the rest set up.
+    const odd = fakeWindows()
+    odd.io.back = { node: '/home/u/my node/bin/node', app: back.app }
+    assert.equal((await setupClickHandler(odd.io)).ok, true)
+    assert.ok(!odd.calls.some(c => c.includes('CluedNode') || c.includes('CluedApp')))
   })
 
   test('already set up, this version: nothing is written again', async () => {

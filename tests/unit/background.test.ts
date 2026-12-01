@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { byId, COLOURS, detachText, lsText, PLAIN, plan, shortIds, since, stopQuestion, tilde } from '../../app/background.ts'
+import { awayFor, byId, memory, COLOURS, detachText, lsText, PLAIN, plan, shortIds, since, stopQuestion, tilde } from '../../app/background.ts'
 import type { Row } from '../../app/background.ts'
 import type { Entry } from '../../app/run-dir.ts'
 
@@ -66,7 +66,7 @@ test('clued ls: counts, a row per session with its state, folder, title, cost an
   const out = lsText(rows, NOW, 120, PLAIN, '/tmp/h')
   const L = out.split('\n')
   assert.equal(L[0], '4 sessions running · 1 waits on you · 1 open in a window')
-  assert.match(L[2]!, /STATE\s+SINCE\s+FOLDER\s+TITLE\s+COST\s+ID/)
+  assert.match(L[2]!, /STATE\s+SINCE\s+FOLDER\s+TITLE\s+COST\s+MEMORY\s+ID/)
   assert.match(out, /✋ waiting on you\s+6m\s+website\s+Hero image on mobile\s+\$0\.42\s+a3f9\n\s+“Should the new logo go in the footer too\?”/)
   // Two folders named shop: each by its path.
   assert.match(out, /⏳ working\s+31m\s+~\/code\/shop\s+Coupon expiry \+ tests\s+\$1\.84\s+7c21  in a window/)
@@ -93,4 +93,23 @@ test('the shell after a window leaves its session running; clued stop asks only 
   assert.equal(stopQuestion({ ...base, state: 'done' }, PLAIN), '')
   assert.equal(stopQuestion({ ...base, state: 'working', busy: "Claude's turn" }, PLAIN), "Stop “Backfill” in shop? Claude is still working (Claude's turn).\nIts chat stays, and clued --resume sid-1 opens it again.  Stop it? [y/N] ")
   assert.match(stopQuestion({ ...base, state: 'waiting', title: undefined }, PLAIN), /^Stop “this session” in shop\? Claude is waiting on you\./)
+})
+
+test('awayFor: seconds, minutes, then hours and minutes', () => {
+  assert.deepEqual([400, 40_000, 14 * 60_000 + 59_000, 60 * 60_000, 125 * 60_000].map(awayFor), ['1 s', '40 s', '14 min', '1 h', '2 h 5 min'])
+})
+
+test('clued ls: memory, an older clued, an ended one that stopped on an error', () => {
+  assert.deepEqual([2 ** 19, 310 * 2 ** 20, 1.25 * 2 ** 30].map(memory), ['1 MB', '310 MB', '1.3 GB'])
+  const rows: Row[] = [
+    e('a3f9aaaa', { state: 'idle', stateSince: NOW - 60e3, title: 'Old one', rss: 412 * 2 ** 20, isOld: true }),
+    e('e5b0eeee', { ended: true, lastChangeAt: NOW - 60e3, title: 'Broke', sessionId: 'sid-2', error: 'clued stopped on an error: a test crash', rss: 5 }),
+  ]
+  const out = lsText(rows, NOW, 120, PLAIN, '/tmp/h')
+  assert.match(out, /COST\s+MEMORY\s+ID/)
+  assert.match(out, /Old one\s+412 MB\s+a3f9  older clued: updates once idle/)
+  assert.match(out, /· ended .*Broke\s+e5b0\n\s+stopped on an error \(a test crash\): clued --resume sid-2\n/)
+  const narrow = lsText([e('e5b0eeee', { ended: true, sessionId: 'sid-2', error: 'x'.repeat(300) })], NOW, 80, PLAIN, '/tmp/h')
+  assert.ok(narrow.split('\n').every(l => [...l].length <= 80), narrow)
+  assert.match(narrow, /stopped on an error: clued --resume sid-2/)
 })

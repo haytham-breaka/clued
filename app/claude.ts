@@ -69,6 +69,10 @@ export type Options = { args: string[]; cwd: string; appendSystemPrompt: string 
 
 export class Claude {
   private proc: ChildProcessWithoutNullStreams
+  /** Its process id (undefined if it didn't start). */
+  get pid(): number | undefined {
+    return this.proc.pid
+  }
   private buf = ''
   private stderr = ''
   private onEvent: (e: ClaudeEvent) => void

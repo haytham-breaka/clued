@@ -86,7 +86,8 @@ export const COLOURS: Paint = { bold: sgr('1'), dim: sgr('2'), cyan: sgr('36'), 
 export const PLAIN: Paint = { bold: s => s, dim: s => s, cyan: s => s, yellow: s => s, green: s => s, italic: s => s }
 
 /** A holder kept running, or one that ended without stopping (a restart, a kill): `ended`. */
-export type Row = Entry & { ended?: boolean }
+/** A row of `clued ls`: ended (shown once), isOld (runs an older clued than the clone has now). */
+export type Row = Entry & { ended?: boolean; isOld?: boolean }
 
 const width = (s: string) => [...s].length
 const fit = (s: string, w: number) => (width(s) <= w ? s + ' '.repeat(w - width(s)) : [...s].slice(0, Math.max(0, w - 1)).join('') + '…')
@@ -120,16 +121,22 @@ export function lsText(rows: Row[], now: number, cols: number, p: Paint, home = 
   const folderOf = (r: Row) => (names.get(basename(r.cwd))!.size > 1 ? tilde(r.cwd, home) : basename(r.cwd))
   const fw = Math.min(24, Math.max(6, ...rows.map(r => width(folderOf(r)))))
   const idw = Math.max(2, ...[...ids.values()].map(width))
-  // State 18, since 6, folder, cost 8, id: the title has what is left.
-  const tw = Math.max(12, cols - (3 + 18 + 6 + 2 + fw + 2 + 8 + 2 + idw + 14))
-  const L: string[] = [head, '', p.dim(`   ${fit('STATE', 18)}${right('SINCE', 5)}  ${fit('FOLDER', fw)}  ${fit('TITLE', tw)}${right('COST', 8)}  ID`)]
+  // State 18, since 6, folder, cost 8, memory 8, id: the title has what is left.
+  const tw = Math.max(12, cols - (3 + 18 + 6 + 2 + fw + 2 + 8 + 8 + 2 + idw + 14))
+  const L: string[] = [head, '', p.dim(`   ${fit('STATE', 18)}${right('SINCE', 5)}  ${fit('FOLDER', fw)}  ${fit('TITLE', tw)}${right('COST', 8)}${right('MEMORY', 8)}  ID`)]
   for (const r of rows) {
     const s = stateOf(r, p)
     const at = r.ended ? r.lastChangeAt ?? r.startedAt : r.stateSince ?? r.startedAt
     const cost = r.costUsd ? `$${r.costUsd.toFixed(2)}` : ''
-    L.push(` ${s.mark} ${s.paint(fit(s.words, 18))}${right(since(now - at), 5)}  ${p.bold(fit(folderOf(r), fw))}  ${fit(r.title || '(nothing sent yet)', tw)}${right(cost, 8)}  ${p.cyan(ids.get(r.hid)!)}${r.attached && !r.ended ? p.dim(p.italic('  in a window')) : ''}`)
+    const mem = r.rss && !r.ended ? memory(r.rss) : ''
+    const notes = [...(r.attached && !r.ended ? ['in a window'] : []), ...(r.isOld && !r.ended ? ['older clued: updates once idle'] : [])]
+    L.push(` ${s.mark} ${s.paint(fit(s.words, 18))}${right(since(now - at), 5)}  ${p.bold(fit(folderOf(r), fw))}  ${fit(r.title || '(nothing sent yet)', tw)}${right(cost, 8)}${right(mem, 8)}  ${p.cyan(ids.get(r.hid)!)}${notes.length ? p.dim(p.italic(`  ${notes.join(' · ')}`)) : ''}`)
     const indent = ' '.repeat(3 + 18 + 5 + 2 + fw + 2)
-    if (r.ended) L.push(indent + p.dim(r.sessionId ? `stopped without a word (a restart?): clued --resume ${r.sessionId}` : 'stopped without a word (a restart?)'))
+    const resume = r.sessionId ? `: clued --resume ${r.sessionId}` : ''
+    // The error as fits (the log has it all).
+    const errW = cols - indent.length - 1 - resume.length - 22
+    const error = r.error && errW >= 10 ? ` (${fit(r.error.replace(/^clued stopped on an error: /, ''), errW).trimEnd()})` : ''
+    if (r.ended) L.push(indent + p.dim(r.error ? `stopped on an error${error}${resume}` : `stopped without a word (a restart?)${resume}`))
     else if (r.state === 'waiting' && r.waitText) L.push(indent + p.italic(fit(`“${r.waitText}”`, Math.max(12, cols - indent.length - 1))))
   }
   L.push('', `${p.cyan('clued')} in a folder opens its session · ${p.cyan('clued attach <id>')} opens one from anywhere`, `${p.cyan('clued stop <id>')} stops one`)
@@ -152,4 +159,16 @@ export function stopQuestion(e: Entry, p: Paint): string {
   if (e.state !== 'working' && e.state !== 'waiting') return ''
   const why = e.state === 'working' ? p.yellow(`Claude is still working${e.busy ? ` (${e.busy})` : ''}.`) : p.yellow('Claude is waiting on you.')
   return `Stop “${e.title || 'this session'}” in ${basename(e.cwd)}? ${why}\n${p.dim('Its chat stays, and ')}${p.cyan(`clued --resume ${e.sessionId ?? ''}`.trim())}${p.dim(' opens it again.')}  ${p.bold('Stop it? [y/N]')} `
+}
+
+/** Memory in a few characters: 310 MB, 1.2 GB. */
+export function memory(bytes: number): string {
+  const mb = bytes / 2 ** 20
+  return mb < 1024 ? `${Math.max(1, Math.round(mb))} MB` : `${(mb / 1024).toFixed(1)} GB`
+}
+
+/** How long you were away, for the divider back in a session: 40 s, 14 min, 2 h 5 min. */
+export function awayFor(ms: number): string {
+  const m = Math.floor(ms / 60_000)
+  return m < 1 ? `${Math.max(1, Math.round(ms / 1000))} s` : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`
 }

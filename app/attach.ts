@@ -14,7 +14,7 @@
 //
 // Exit 76: no holder could be started here; bin/clued then runs the app in this window as it always did.
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { closeSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { connect } from 'node:net'
 import type { Socket } from 'node:net'
@@ -25,6 +25,7 @@ import type { Row } from './background.ts'
 import { ended, ensureDir, isLive, logPath, newHid, pidAlive, readEntry, runDir, sweep } from './run-dir.ts'
 import type { Entry } from './run-dir.ts'
 import { listSessions } from './session.ts'
+import { cloneDir } from './update.ts'
 import { Decoder, frame, json, T, termKeys, VERSION } from './wire.ts'
 import type { Bye, Welcome } from './wire.ts'
 
@@ -45,12 +46,26 @@ const paint = () => (process.stdout.isTTY ? COLOURS : PLAIN)
  * It is its own session leader (setsid: no terminal, no hangup when this window closes), its output in
  * its log. It says "ready" on fd 3 (CLUED_READY_FD) once its socket listens.
  */
-export function startHolder(args: string[]): Promise<Entry> {
+/**
+ * The holder's command line. Where logind stops a user's processes as they log out (KillUserProcesses=yes,
+ * some distros' default), it runs in a systemd scope of its own, which logind leaves alone:
+ * `systemd-run --user --scope`. CLUED_SCOPE=on always, off never.
+ */
+export function holderCommand(argv: string[], env: NodeJS.ProcessEnv = process.env, ask = (cmd: string, args: string[]) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 3000 }).stdout ?? '', platform = process.platform): string[] {
+  const want = env.CLUED_SCOPE ?? 'auto'
+  if (want === 'off' || platform !== 'linux') return argv
+  if (want !== 'on' && ask('loginctl', ['show-user', String(process.getuid?.() ?? ''), '-p', 'KillUserProcesses', '--value']).trim() !== 'yes') return argv
+  return ['systemd-run', '--user', '--scope', '--quiet', '--collect', ...argv]
+}
+
+export function startHolder(args: string[], scoped = true): Promise<Entry> {
   const dir = runDir()
   ensureDir(dir)
   const hid = newHid()
   const log = openSync(logPath(dir, hid), 'w', 0o600)
-  const child = spawn(process.execPath, ['--no-warnings', MAIN, '--serve', hid, ...args], { cwd: process.cwd(), env: { ...process.env, CLUED_READY_FD: '3' }, detached: true, stdio: ['ignore', log, log, 'pipe'] })
+  const base = [process.execPath, '--no-warnings', MAIN, '--serve', hid, ...args]
+  const [cmd, ...rest] = scoped ? holderCommand(base) : base
+  const child = spawn(cmd!, rest, { cwd: process.cwd(), env: { ...process.env, CLUED_READY_FD: '3' }, detached: true, stdio: ['ignore', log, log, 'pipe'] })
   closeSync(log)
   return new Promise((resolve, reject) => {
     let said = ''
@@ -110,6 +125,8 @@ export function attach(first: Entry): void {
   const stdin = process.stdin
   const stdout = process.stdout
   let e = first
+  // A holder on an older clued than the clone has now: asked to start again on it (it does unless something runs).
+  let upgrade = isOld(first)
   let sock: Socket
   let panic = ''
   let isDone = false
@@ -162,7 +179,11 @@ export function attach(first: Entry): void {
       }
       for (const f of frames) {
         if (f.type === T.output) stdout.write(f.payload)
-        else if (f.type === T.welcome) panic = json<Welcome>(f.payload)?.panic ?? ''
+        else if (f.type === T.welcome) {
+          panic = json<Welcome>(f.payload)?.panic ?? ''
+          if (upgrade) sock.write(frame(T.reload))
+          upgrade = false
+        }
         else if (f.type === T.bye) {
           const bye = { reason: 'stopped' as const, ...json<Bye>(f.payload) }
           return void (bye.reason === 'reload' ? reload() : finish(bye))
@@ -197,6 +218,19 @@ export function attach(first: Entry): void {
   })
   open()
 }
+
+/** The commit clued's clone is on now ('' when it isn't a clone, or git isn't there). */
+let head: string | undefined
+export function cloneHead(): string {
+  if (head == null) {
+    const r = spawnSync('git', ['-C', cloneDir(process.env), 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000 })
+    const h = (r.stdout ?? '').trim()
+    head = /^[0-9a-f]{40}$/.test(h) ? h : ''
+  }
+  return head
+}
+/** A holder that runs an older clued than the clone has now. */
+const isOld = (e: Entry) => !!e.commit && !!cloneHead() && e.commit !== cloneHead()
 
 /** One key from the terminal (raw, not echoed); '' when its input closes. */
 function oneKey(): Promise<string> {
@@ -264,7 +298,8 @@ async function stop(e: Entry): Promise<number> {
 async function startHere(args: string[]) {
   let e: Entry
   try {
-    e = await startHolder(args)
+    // In a systemd scope (holderCommand) when that's wanted; if it can't start there (no user manager), without.
+    e = await startHolder(args).catch(err => (holderCommand(['x'])[0] === 'x' ? Promise.reject(err) : startHolder(args, false)))
   } catch (err) {
     say(`clued couldn't keep running in the background (${(err as Error).message}): it runs in this window instead.`)
     process.exit(DIRECT)
@@ -297,7 +332,7 @@ async function main(argv: string[]) {
     process.exit(2)
   }
   if (what.do === 'ls') {
-    const rows: Row[] = [...live, ...ended(dir).map(e => ({ ...e, ended: true }))]
+    const rows: Row[] = [...live.map(e => (isOld(e) ? { ...e, isOld: true } : e)), ...ended(dir).map(e => ({ ...e, ended: true }))]
     if (what.json) process.stdout.write(JSON.stringify(rows.map(({ token, ...r }) => r), null, 2) + '\n')
     else process.stdout.write(lsText(rows, Date.now(), process.stdout.columns || 100, paint()))
     return

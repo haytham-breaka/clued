@@ -77,7 +77,8 @@ describe('notifications, per terminal', () => {
       const [t] = toasts(app)
       assert.match(t!, /<text>Claude wants to use Bash · work<\/text><text>Deploy to staging<\/text>/)
       assert.match(t!, /<audio src="ms-winsoundevent:Notification.Default"\/>/)
-      assert.match(t!, /launch="clued-focus:\?id=[0-9a-f]{4}&amp;where=work"/)
+      // (Kept running in the background, E2E_SERVED=1: the link names the session too, for a new tab.)
+      assert.match(t!, process.env.E2E_SERVED ? /launch="clued-focus:\?id=[0-9a-f]{4}&amp;where=work&amp;attach=[a-z2-7]{8}&amp;distro=Fake"/ : /launch="clued-focus:\?id=[0-9a-f]{4}&amp;where=work"/)
       // The tab's progress mark: paused (yellow) while Claude waits on you, cleared once you answered.
       await app.waitFor(() => app.output().includes('\x1b]9;4;4;100\x07'))
       assert.ok(!app.output().includes('\x1b]9;4;0;0\x07'))

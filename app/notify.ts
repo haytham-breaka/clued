@@ -113,9 +113,15 @@ export function tabTag(id: string): string {
   return [...parseInt(id, 16).toString(2).padStart(16, '0')].map(b => (b === '1' ? ONE : ZERO)).join('')
 }
 
-/** The link a click on the toast opens: the handler finds the tab by its id, else by the folder. */
-export function focusUri(id: string, where: string): string {
-  return `${SCHEME}:?id=${id}&where=${encodeURIComponent(where)}`
+/**
+ * The link a click on the toast opens: the handler finds the tab by its id, else by the folder. With
+ * `back` (a session running in the background, from WSL), a click with no such tab opens a new one
+ * attached to it: the holder's id and the WSL distro (focus.ps1 checks both, and takes the command it
+ * runs from the registry, never from the link).
+ */
+export function focusUri(id: string, where: string, back?: { hid: string; distro: string }): string {
+  const ok = back && /^[a-z2-7]{8}$/.test(back.hid) && /^[\w.-]{1,64}$/.test(back.distro)
+  return `${SCHEME}:?id=${id}&where=${encodeURIComponent(where)}${ok ? `&attach=${back.hid}&distro=${encodeURIComponent(back.distro)}` : ''}`
 }
 
 const b64 = (t: string) => Buffer.from(t, 'utf8').toString('base64')
@@ -133,8 +139,11 @@ export function toastXml(title: string, body: string, launch?: string): string {
 /**
  * The click handler, run as `focus.ps1 <clued-focus: link>`: selects the Windows Terminal tab whose
  * title has the link's tag (else the one for the link's folder, a waiting one first) and brings its
- * window to the front, or just the last used Windows Terminal window when no tab matches. -Check only
- * prints what it found. ASCII only, so Windows PowerShell reads it right whatever the file's encoding.
+ * window to the front. When no tab matches and the link names a session running in the background
+ * (attach, distro), it opens a new tab attached to it: `wt.exe -w 0 nt wsl.exe -d <distro> -e <node>
+ * <attach.ts> attach <id>`, node and attach.ts from the registry (CluedNode, CluedApp), never from the
+ * link, which any web page can open. Else the last used Windows Terminal window. -Check only prints
+ * what it found. ASCII only, so Windows PowerShell reads it right whatever the file's encoding.
  */
 export const FOCUS_PS = String.raw`param([string]$Uri, [switch]$Check)
 # clued: a click on its notification opens the Windows Terminal tab that sent it. Remove with /notify uninstall.
@@ -146,9 +155,11 @@ if ($Uri -match '\?(.*)$') {
     if ($kv.Count -eq 2) { $q[$kv[0]] = [Uri]::UnescapeDataString($kv[1]) }
   }
 }
-$id = [string]$q['id']; $where = [string]$q['where']
+$id = [string]$q['id']; $where = [string]$q['where']; $hid = [string]$q['attach']; $distro = [string]$q['distro']
 if ($id -notmatch '^[0-9a-f]{4}$') { $id = '' }
 if ($where.Length -gt 200) { $where = '' }
+if ($hid -cnotmatch '^[a-z2-7]{8}\z') { $hid = '' }
+if ($distro -notmatch '^[\w.-]{1,64}\z') { $distro = '' }
 $tag = ''
 if ($id) { $tag = -join ([Convert]::ToString([Convert]::ToInt32($id, 16), 2).PadLeft(16, '0').ToCharArray() | ForEach-Object { if ($_ -eq '1') { [char]0x2060 } else { [char]0x200B } }) }
 $end = 'clued ' + [char]0xB7 + ' ' + $where
@@ -169,8 +180,15 @@ foreach ($w in $windows) {
     if ($r -gt $rank) { $rank = $r; $best = $t; $bestWin = $w }
   }
 }
+$back = $null
+if ($rank -eq 0 -and $hid -and $distro) {
+  $k = Get-ItemProperty -LiteralPath 'HKCU:\Software\Classes\clued-focus' -ErrorAction SilentlyContinue
+  $node = [string]$k.CluedNode; $app = [string]$k.CluedApp
+  if ($node -cmatch '^/[\w./+@-]{1,300}\z' -and $app -cmatch '^/[\w./+@-]{1,300}\.ts\z') { $back = @('-w', '0', 'nt', 'wsl.exe', '-d', $distro, '-e', $node, '--no-warnings', $app, 'attach', $hid) }
+}
+if ($Check) { if ($back) { 'new-tab ' + ($back -join ' ') } elseif ($bestWin) { "rank=$rank window=$($bestWin.Current.NativeWindowHandle)" } else { 'none' }; exit }
+if ($back) { Start-Process -FilePath 'wt.exe' -ArgumentList $back; exit }
 if (-not $bestWin -and $windows.Count) { $bestWin = $windows[0] }
-if ($Check) { if ($bestWin) { "rank=$rank window=$($bestWin.Current.NativeWindowHandle)" } else { 'none' }; exit }
 if (-not $bestWin) { exit }
 try {
   $wp = $bestWin.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
@@ -199,15 +217,23 @@ export const FOCUS_VERSION = createHash('sha1').update(FOCUS_PS).update(handlerC
 /** The scheme's key, for this user only. */
 export const HANDLER_KEY = `HKCU\\Software\\Classes\\${SCHEME}`
 
-/** reg.exe calls that register the clued-focus: scheme to run `command`, and note the version last. */
-export function registerCommands(command: string): Cmd[] {
+/**
+ * reg.exe calls that register the clued-focus: scheme to run `command`, and note the version last.
+ * `back`: what a click runs to attach a new tab to a session running in the background (WSL paths).
+ */
+export function registerCommands(command: string, back?: Back): Cmd[] {
   return [
     { cmd: 'reg.exe', args: ['add', HANDLER_KEY, '/ve', '/d', 'URL:clued focus', '/f'] },
     { cmd: 'reg.exe', args: ['add', HANDLER_KEY, '/v', 'URL Protocol', '/d', '', '/f'] },
     { cmd: 'reg.exe', args: ['add', `${HANDLER_KEY}\\shell\\open\\command`, '/ve', '/d', command, '/f'] },
+    ...(back ? [{ cmd: 'reg.exe', args: ['add', HANDLER_KEY, '/v', 'CluedNode', '/d', back.node, '/f'] }, { cmd: 'reg.exe', args: ['add', HANDLER_KEY, '/v', 'CluedApp', '/d', back.app, '/f'] }] : []),
     { cmd: 'reg.exe', args: ['add', HANDLER_KEY, '/v', 'CluedVersion', '/d', FOCUS_VERSION, '/f'] },
   ]
 }
+
+/** node and app/attach.ts, as paths in WSL: what focus.ps1 runs in a new tab (only plain paths: see FOCUS_PS). */
+export type Back = { node: string; app: string }
+export const isPlainPath = (p: string) => /^\/[\w./+@-]{1,300}$/.test(p)
 
 /** What a program gave back. `code`: its exit code, or the error's code when it didn't start (EACCES). */
 export type Ran = { ok: boolean; code: number | string | null; stdout: string; stderr: string }
@@ -223,6 +249,8 @@ export type HandlerIo = {
   remove: (path: string) => void
   isWsl: boolean
   env: NodeJS.ProcessEnv
+  /** From WSL: what a click runs to attach a new tab (registered when both are plain paths). */
+  back?: Back
 }
 
 /** Where focus.ps1 goes: its Windows path (for the registry) and the one this process writes to. */
@@ -262,10 +290,14 @@ export async function handlerPlace(io: HandlerIo): Promise<HandlerPlace | string
 
 export type Setup = { ok: true; wrote: boolean; place: HandlerPlace } | { ok: false; error: string }
 
-/** The registry names this handler's version, and focus.ps1 is this one. */
+const backOf = (io: HandlerIo) => (io.back && isPlainPath(io.back.node) && isPlainPath(io.back.app) ? io.back : undefined)
+
+/** The registry names this handler's version (and the node and attach.ts it runs now), and focus.ps1 is this one. */
 async function isCurrent(io: HandlerIo, place: HandlerPlace): Promise<boolean> {
-  const q = await io.exec('reg.exe', ['query', HANDLER_KEY, '/v', 'CluedVersion'])
-  return q.ok && q.stdout.includes(FOCUS_VERSION) && io.read(place.here) === FOCUS_PS
+  const q = await io.exec('reg.exe', ['query', HANDLER_KEY])
+  const back = backOf(io)
+  const has = (name: string, v: string) => new RegExp(`^\\s*${name}\\s+REG_SZ\\s+${v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'm').test(q.stdout)
+  return q.ok && has('CluedVersion', FOCUS_VERSION) && (!back || (has('CluedNode', back.node) && has('CluedApp', back.app))) && io.read(place.here) === FOCUS_PS
 }
 
 /** Whether the click handler is set up as this clued would set it up: nothing is written (/setup's status). */
@@ -289,7 +321,7 @@ export async function setupClickHandler(io: HandlerIo): Promise<Setup> {
   } catch (err: any) {
     return { ok: false, error: `could not write ${place.win} (${err?.code ?? err})` }
   }
-  for (const c of registerCommands(handlerCommand(place.systemRoot, place.win))) {
+  for (const c of registerCommands(handlerCommand(place.systemRoot, place.win), backOf(io))) {
     const r = await io.exec(c.cmd, c.args)
     if (!r.ok) return { ok: false, error: `reg.exe add failed (${lastLine(r)})` }
   }
