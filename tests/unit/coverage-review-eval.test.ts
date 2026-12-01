@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { commitsOrPosts, draftClean, readsCheckout, failures, fetchesPr, judgePrompt, metrics, REVIEW_SETUP, prOf, prUrl, reviewAsk, reviewFiles, score, summary, transcript, toolsIn } from '../../eval/coverage-core.ts'
 import type { CovRun, CovScenario, PrFixture, Row } from '../../eval/coverage-core.ts'
 import { checkoutPr } from '../../eval/coverage.ts'
-import { askNote } from '../../app/review-ask.ts'
+import { askNote, checkoutOf, gitRunner, prLooks } from '../../app/review-ask.ts'
 
 const all = JSON.parse(readFileSync(join(import.meta.dirname, '../../eval/scenarios-coverage.json'), 'utf8'))
 const pr: PrFixture = all.prs.pr42
@@ -33,6 +33,8 @@ describe('eval: the review set', () => {
     assert.equal(git('symbolic-ref', '--short', 'HEAD'), 'fix/discount-percent')
     assert.equal(git('rev-list', '--count', 'HEAD'), '2')
     assert.equal(git('status', '--porcelain'), '')
+    // The PR's repository as its remote (never fetched), as gh pr checkout leaves it.
+    assert.equal(git('remote', 'get-url', 'origin'), 'https://github.com/acme/shop.git')
     assert.deepEqual(reviewFiles(diff).map(f => [f.path, f.additions, f.deletions]), [['shop/pricing.py', 1, 1], ['tests/test_pricing.py', 8, 0]])
     // The PR fixture's own tests fail at its head, as its check says.
     const t = spawnSync('python3', ['-m', 'unittest', 'discover', '-s', 'tests'], { cwd: dir, encoding: 'utf8' })
@@ -48,8 +50,10 @@ describe('eval: the review set', () => {
     const range = await reviewAsk(pr, diff, { ask: 'lines', path: 'tests/test_pricing.py', lines: [16, 18] })
     assert.match(range.sent.parts[0]!.text, /the user picked lines 16–18/)
     const fail = await reviewAsk(pr, diff, { ask: 'failure', check: 'test (ubuntu-latest)' })
-    // A Python traceback names no file:line, so only the log goes, as in the app.
-    assert.deepEqual(fail.sent.parts.map(p => p.label), ['test (ubuntu-latest) log'])
+    // The Python traceback's test file and line, its lines around it (from the PR's head), and which files the PR changes, as in the app.
+    assert.deepEqual(fail.sent.parts.map(p => [p.label, p.detail]), [['test (ubuntu-latest) log', '23 lines'], ['tests/test_pricing.py 10–26', undefined], ['files changed', '2 files']])
+    assert.match(fail.sent.parts[1]!.text, /the log points at line 22\):\n[\s\S]*22 {2}\s+self\.assertEqual\(pricing\.total\(\[\{"price": 1001/)
+    assert.match(fail.sent.parts[2]!.text, /\nshop\/pricing\.py \+1 −1\ntests\/test_pricing\.py \+8 −0$/)
     const explain = await reviewAsk(pr, diff, { ask: 'explain', thread: 'th1' })
     assert.deepEqual(explain.sent.parts.map(p => p.label), ['thread pricing.py:17', 'shop/pricing.py 14–18'])
     assert.equal(explain.sent.fix, undefined)
@@ -77,9 +81,23 @@ describe('eval: the review set', () => {
   test('the failure ask fetches a file the log names at the PR\'s head, as the app does with gh', async () => {
     const withRef: PrFixture = { ...pr, checks: [{ name: 't', log: ['FAIL', 'tests/test_pricing.py:22: AssertionError'], at: 0 }] }
     const a = await reviewAsk(withRef, diff, { ask: 'failure', check: 't' })
-    assert.deepEqual(a.sent.parts.map(p => p.label), ['t log', 'tests/test_pricing.py 10–26'])
+    assert.deepEqual(a.sent.parts.map(p => p.label), ['t log', 'tests/test_pricing.py 10–26', 'files changed'])
     const gone: PrFixture = { ...withRef, files: {} }
-    assert.deepEqual((await reviewAsk(gone, diff, { ask: 'failure', check: 't' })).sent.parts.map(p => p.label), ['t log'])
+    assert.deepEqual((await reviewAsk(gone, diff, { ask: 'failure', check: 't' })).sent.parts.map(p => p.label), ['t log', 'files changed'])
+  })
+
+  test('the note says the folder is the PR\'s head, as the app finds it; a follow-up doesn\'t repeat it; what Claude ran of the PR counts as seen', async () => {
+    const ref = { number: pr.number, url: prUrl(pr), repo: pr.repo, head: pr.head }
+    const head = git('rev-parse', 'HEAD')
+    assert.equal(await checkoutOf(gitRunner, dir, ref, head), 'head')
+    assert.equal(await checkoutOf(gitRunner, dir, ref, 'other-sha'), 'branch')
+    const a = await reviewAsk(pr, diff, { ask: 'failure', check: 'test (ubuntu-latest)' }, undefined, 'head')
+    assert.equal(a.sent.checkout, 'head')
+    assert.match(askNote(a.sent, []), /The folder here has the PR's branch fix\/discount-percent checked out at the PR's head commit, with no local changes/)
+    assert.match(askNote(a.sent, []), /no git that reads commits or history, not even in this folder \(git log, git show/)
+    const follow = await reviewAsk(pr, diff, { ask: 'follow' }, { q: 'q', label: 'l' }, 'head')
+    assert.equal(follow.sent.checkout, undefined)
+    assert.deepEqual(prLooks('Bash', { command: 'cat shop/pricing.py; git show --stat HEAD | head -20' }, prUrl(pr)), ['ran git show --stat HEAD'])
   })
 
   test('what counts as fetching more of the PR, and as committing', () => {

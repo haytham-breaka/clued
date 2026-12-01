@@ -1,9 +1,10 @@
 // /review's asks, and what goes out from it. Nothing of a pull request goes to Claude until you ask
 // about one part of it, and then only that part: each ask is built here as its parts, each a label
 // you see (in the 📎 line, and in "Claude has seen") and the text Claude gets in the message's hidden
-// note. A thread, a comment, a failing check's log (and the test lines it names), lines you picked,
-// or, asked for by name, the whole diff and the description. Here too what goes to GitHub, always
-// after your y: a reply posted (gh api), a thread resolved.
+// note. A thread, a comment, a failing check's log (the test lines it names, and which files the PR
+// changes), lines you picked, or, asked for by name, the whole diff and the description. When Claude
+// reads more of the PR anyway (gh, git history, the PR's page), "Claude has seen" counts that too
+// (prLooks). Here too what goes to GitHub, always after your y: a reply posted (gh api), a thread resolved.
 
 import { execFile } from 'node:child_process'
 import { repoOf } from './review-talk.ts'
@@ -32,13 +33,14 @@ export type AskWhere = { kind: 'review' } | { kind: 'unit'; key: string } | { ki
  * parts that go with it. `fix`: Claude is to make the change in the checkout here. `where`: what it
  * is about, and `sha` the PR's head commit when it was asked.
  */
-export type Ask = { title: string; prompt: string; parts: Part[]; pr: PrRef; fix?: boolean; where?: AskWhere; sha?: string }
+export type Ask = { title: string; prompt: string; parts: Part[]; pr: PrRef; fix?: boolean; where?: AskWhere; sha?: string; checkout?: Checkout }
 /**
  * What a message sent from the review (or about it, from the chat) carries: an ask, or none (a
  * follow-up). `inline`: a question asked under a part (review-inline.ts), its PR's key, conversation and
- * place in it, to find its answer; `followUp`: the question it follows up on there.
+ * place in it, to find its answer; `followUp`: the question it follows up on there. `checkout`: how the
+ * folder here stands to the PR when it was asked (checkoutOf).
  */
-export type Sent = { pr: PrRef; title: string; parts: Part[]; fix?: boolean; where?: AskWhere; sha?: string; inline?: { pr: string; id: string; n: number }; followUp?: { q: string; label: string; topic?: string } }
+export type Sent = { pr: PrRef; title: string; parts: Part[]; fix?: boolean; where?: AskWhere; sha?: string; checkout?: Checkout; inline?: { pr: string; id: string; n: number }; followUp?: { q: string; label: string; topic?: string } }
 
 export const prRef = (pr: Pr): PrRef => ({ number: pr.number, url: pr.url, repo: pr.repo, head: pr.head })
 
@@ -118,9 +120,9 @@ export function conversationPart(notes: Note[], author: string): Part {
   return { label: 'conversation', detail: `${n} comment${n === 1 ? '' : 's'}`, text: n ? `The PR's conversation, oldest first:\n\n${notes.map(x => noteText(x, author)).join('\n\n')}` : 'The PR\'s conversation has no comments yet.' }
 }
 
-/** The whole diff and the description: what `? review this PR` sends. */
-export function wholeParts(pr: Pr, files: ReviewFile[]): Part[] {
-  const diff = files
+/** The PR's files' diffs as one unified diff. */
+function diffOf(files: ReviewFile[]): string {
+  return files
     .map(f => {
       const p = f.patch
       if (!p) return `--- ${f.path}\n(no diff from GitHub)`
@@ -130,6 +132,11 @@ export function wholeParts(pr: Pr, files: ReviewFile[]): Part[] {
       return [head, ...p.hunks.map(h => `${at(h)}\n${h.lines.map(l => `${l.kind}${l.text}`).join('\n')}`)].join('\n')
     })
     .join('\n')
+}
+
+/** The whole diff and the description: what `? review this PR` sends. */
+export function wholeParts(pr: Pr, files: ReviewFile[]): Part[] {
+  const diff = diffOf(files)
   const n = files.length
   return [
     { label: 'whole diff', detail: `${n} file${n === 1 ? '' : 's'}`, text: `The PR's whole diff (${n} file${n === 1 ? '' : 's'}, +${pr.additions} −${pr.deletions}):\n${diff}` },
@@ -145,15 +152,18 @@ export function logWindow(all: string[], at: number): string[] {
   return all.slice(from, from + 40)
 }
 
-/** The first file:line a log names that is one of the PR's files (an absolute path ending in one counts), else the first that looks like a source file. */
+/**
+ * The first file:line a log names that is one of the PR's files (an absolute path ending in one counts),
+ * else the first that looks like a source file. `path:12`, and Python's traceback `File "path", line 12`.
+ */
 export function fileRef(lines: string[], paths: string[]): { path: string; line: number; inPr: boolean } | undefined {
-  const re = /(?:^|[\s(['"`])((?:\.{0,2}\/)?(?:[\w.@+-]+\/)*[\w.@+-]+\.[A-Za-z][\w]{0,5}):(\d+)(?::\d+)?/g
+  const re = /(?:^|[\s(['"`])((?:\.{0,2}\/)?(?:[\w.@+-]+\/)*[\w.@+-]+\.[A-Za-z][\w]{0,5}):(\d+)(?::\d+)?|\bFile "([^"]+)", line (\d+)/g
   let other: { path: string; line: number; inPr: boolean } | undefined
   for (const l of lines)
     for (const m of l.matchAll(re)) {
-      const raw = m[1]!.replace(/^\.\//, '')
-      if (/node_modules\/|^node:|^internal\//.test(raw)) continue
-      const line = Number(m[2])
+      const raw = (m[1] ?? m[3]!).replace(/^\.\//, '')
+      if (/node_modules\/|site-packages\/|^node:|^internal\/|^</.test(raw)) continue
+      const line = Number(m[2] ?? m[4])
       if (!line) continue
       const hit = paths.find(p => raw === p || raw.endsWith(`/${p}`))
       if (hit) return { path: hit, line, inPr: true }
@@ -183,11 +193,26 @@ export function fromDiff(p: PatchFile | undefined, from: number, to: number): st
 }
 
 /**
- * What `? explain failure` sends: the log's lines around the failure, and, when the log names a
- * file:line that is in the PR (from its diff) or can be had at its head commit (gh api), that file's
- * lines around it: 12 before to 6 after.
+ * Which files the PR changes, each with its lines added and removed, no code: what a failing check is
+ * likely about, so Claude needn't look it up (git show --stat). Its diff is a part of its own.
+ */
+export function filesPart(files: ReviewFile[]): Part {
+  const n = files.length
+  return { label: 'files changed', detail: `${n} file${n === 1 ? '' : 's'}`, text: `The files the PR changes, each with its lines added and removed (no diff of them was sent):\n${files.map(f => `${f.path} +${f.additions} −${f.deletions}`).join('\n') || '(none)'}` }
+}
+
+/**
+ * What `? explain failure` sends: the log's lines around the failure; when the log names a file:line
+ * that is in the PR (from its diff) or can be had at its head commit (gh api), that file's lines around
+ * it: 12 before to 6 after; and which files the PR changes (filesPart).
  */
 export async function failureParts(check: { name: string }, log: { all: string[]; at: number }, pr: Pr, files: ReviewFile[], gh: Gh, cwd: string): Promise<Part[]> {
+  const parts = await logParts(check, log, pr, files, gh, cwd)
+  return files.length ? [...parts, filesPart(files)] : parts
+}
+
+/** The log around the failure, and the lines of the file it names. */
+async function logParts(check: { name: string }, log: { all: string[]; at: number }, pr: Pr, files: ReviewFile[], gh: Gh, cwd: string): Promise<Part[]> {
   const win = logWindow(log.all, log.at)
   const parts: Part[] = [{ label: `${check.name} log`, detail: `${win.length} line${win.length === 1 ? '' : 's'}`, text: `The log of the failing check "${check.name}", ${win.length} lines around where it failed:\n${win.join('\n')}` }]
   const ref = fileRef(win, files.map(f => f.path))
@@ -213,24 +238,88 @@ export async function failureParts(check: { name: string }, log: { all: string[]
 // ---- What Claude reads with a message from the review ---------------------------------------------
 
 /**
+ * How the folder here stands to the PR: its branch checked out at the PR's head commit with no change to
+ * a tracked file (`head`: its files are the PR's), its branch at another commit or changed (`branch`), or
+ * not its branch (`other`). From git, in that folder, as ✎ fix it checks the branch (onPrBranch).
+ */
+export type Checkout = 'head' | 'branch' | 'other'
+export async function checkoutOf(git: Git, cwd: string, pr: PrRef, sha: string | undefined): Promise<Checkout> {
+  if (!(await onPrBranch(git, cwd, pr))) return 'other'
+  const [head, changed] = await Promise.all([git(['rev-parse', 'HEAD'], cwd), git(['status', '--porcelain', '--untracked-files=no'], cwd)])
+  return sha && head?.trim() === sha && changed === '' ? 'head' : 'branch'
+}
+
+/** What the note says of the folder here (checkoutOf), so Claude needn't check it with git. */
+function checkoutNote(s: Sent): string {
+  const branch = s.pr.head ? ` ${s.pr.head}` : ''
+  if (s.checkout === 'head') return `The folder here has the PR's branch${branch} checked out at the PR's head commit, with no local changes: its files are the PR's at its head, and you may read them.`
+  if (s.checkout === 'branch') return `The folder here has the PR's branch${branch} checked out, but not as the PR's head is (another commit, or local changes): its files may differ from the PR's.`
+  if (s.checkout === 'other') return 'The folder here is not on the PR\'s branch: its files are not the PR\'s.'
+  return ''
+}
+
+/**
  * The hidden note of a message sent from the review: the parts it attaches (and that nothing else of
- * the PR goes), or, for a message written after one, what Claude has seen of the PR so far.
+ * the PR goes), or, for a message written after one, what Claude has seen of the PR so far. It says
+ * which local looks count as fetching more (git history and commits, not the files in the folder), so
+ * Claude asks for a part instead.
  */
 export function askNote(s: Sent, seen: string[]): string {
   const pr = `PR #${s.pr.number}${s.pr.repo ? ` in ${s.pr.repo}` : ''}`
-  const stay = 'Don\'t fetch more of the PR yourself (gh, git, the web): if you need another part, say which, and the user can send it from the review.'
-  const hasSeen = `Of the PR you have seen only what the app sent: ${seen.length ? seen.join(' · ') : 'nothing yet'}.`
+  const stay = 'Don\'t fetch or look up more of the PR yourself: no gh, no web, and no git that reads commits or history, not even in this folder (git log, git show, git blame, or git diff against another commit or branch). Reading and running the files in this folder is fine. If you need another part (a file\'s diff, the description, a thread), say which, and the user can send it from the review.'
+  const hasSeen = `Of the PR you have seen only this: ${seen.length ? seen.join(' · ') : 'nothing yet'}.`
+  const here = checkoutNote(s)
+  const tail = here ? `${here} ${stay}` : stay
   if (!s.parts.length && s.followUp) {
     const f = s.followUp
-    return `The user follows up, from clued's review of ${pr}, on their question${f.topic ? ` ${f.topic}` : ''} "${f.q.replace(/\s+/g, ' ').slice(0, 120)}" about ${f.label}: answer in that context. ${hasSeen} ${stay}`
+    return `The user follows up, from clued's review of ${pr}, on their question${f.topic ? ` ${f.topic}` : ''} "${f.q.replace(/\s+/g, ' ').slice(0, 120)}" about ${f.label}: answer in that context. ${hasSeen} ${tail}`
   }
-  if (!s.parts.length) return `The user writes this from clued's review of ${pr}, as part of it. ${hasSeen} ${stay}`
+  if (!s.parts.length) return `The user writes this from clued's review of ${pr}, as part of it. ${hasSeen} ${tail}`
   const head = `The user asked this from clued's review of ${pr}. The app attached only these parts of the PR; nothing else from it was sent:`
   const body = s.parts.map(p => `<pr-part name="${p.label.replace(/"/g, "'")}">\n${p.text}\n</pr-part>`).join('\n')
   const fix = s.fix
     ? `\nMake the change this thread asks for in the working tree here, where the PR's branch ${s.pr.head} is checked out: read and edit the files it needs. Don't commit, push, or post anything on GitHub.`
     : ''
-  return `${head}\n${body}${fix}\n${stay}`
+  return `${head}\n${body}${fix}\n${tail}`
+}
+
+// ---- What Claude looked at itself: counted in "Claude has seen" ----------------------------------
+
+/** gh at all. */
+const GH = /(^|[\s;&|(`"'])gh\s/
+/** git that reads history, other commits or branches, or a remote. Plain `git diff`/`git status` (the working tree) don't count. */
+const GIT_MORE = /\bgit\b(\s+-C\s+\S+)?\s+(log|show|fetch|pull|blame|checkout|switch|remote|reflog|cat-file|ls-remote|rev-list|merge-base|whatchanged|cherry)\b|\bgit\b(\s+-C\s+\S+)?\s+diff\b[^|;&]*(\.\.|\bmain\b|\borigin\b|HEAD[~^]|--cached\s+\w)/
+/** Whether a shell command fetches more of a PR than the app sent: gh, or git beyond the working tree. */
+export const fetchesPrCommand = (cmd: string): boolean => GH.test(cmd) || GIT_MORE.test(cmd)
+
+const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
+
+/**
+ * What a tool call of Claude's, in answer to a message from the review of the PR at `prUrl`, looked at
+ * of it beyond what the app sent: each as a "Claude has seen" entry (`ran git show --stat HEAD`,
+ * `fetched <link>`); none for anything else (the folder's files, the tests). The eval's check of the
+ * same thing (eval/coverage-core.ts fetchesPr) uses fetchesPrCommand.
+ */
+export function prLooks(name: string, input: Record<string, unknown>, prUrl: string): string[] {
+  if (name === 'Bash') {
+    const cmd = String(input.command ?? '')
+    if (!fetchesPrCommand(cmd)) return []
+    const each = cmd.split(/\s*(?:&&|\|\||;|\||\n)\s*/).map(x => x.trim()).filter(x => fetchesPrCommand(` ${x}`))
+    return (each.length ? each : [cmd.trim()]).map(x => `ran ${cut(x.replace(/\s+/g, ' '), 60)}`)
+  }
+  const repo = repoOf(prUrl)
+  const ours = (text: string) => !!repo && text.toLowerCase().includes(`${repo.owner}/${repo.name}`.toLowerCase())
+  if (name === 'WebFetch') {
+    const url = String(input.url ?? '')
+    return ours(url) ? [`fetched ${cut(url, 80)}`] : []
+  }
+  // A GitHub tool of an MCP server, on the PR's repository.
+  if (/^mcp__.*github/i.test(name)) {
+    const args = JSON.stringify(input)
+    const named = repo && new RegExp(`"${repo.owner}"`, 'i').test(args) && new RegExp(`"${repo.name}"`, 'i').test(args)
+    return named || ours(args) ? [`used ${cut(name.replace(/^mcp__/, ''), 60)}`] : []
+  }
+  return []
 }
 
 /** "Claude has seen": the labels, each once, in the order they went. */

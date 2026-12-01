@@ -59,7 +59,7 @@ import { toolImageDir, toolImages } from './tool-images.ts'
 import { attachable, blocker, BUG_DIR, bugKey, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, focus as bugFocus, gitEmail, IMAGES_WARN, loadPatterns, newView as newBugView, openIssue, osName, placeholder as bugPlaceholder, reportOf, runCmd, setStep as setBugStep, setupSaid, stepField, toggleChat, urlOpener, viewLines as bugLines } from './feedback.ts'
 import { answerConfirm, bannerLine as reviewBanner, buildAsk, NEW as NEW_COMMENT, chatArea as reviewChat, currentFile as reviewFile, dimLines, discardDraft, draftText, files as reviewFiles, footerLine as reviewFooter, ghRunner, goFile as reviewGoFile, goOverview as reviewGoOverview, goUnit as reviewGoUnit, load as loadReview, newConv, newView as newReview, openConfirm, panelRows as reviewPanel, parseRef, pickAt, placeOf, reachGoal, reviewKey as reviewKeyOf, seenSpans, showEnd, toggleViewed as reviewToggle } from './review.ts'
 import type { Acts as ReviewActs, AskWhat, Pr as ReviewPr, View as ReviewView } from './review.ts'
-import { addSeen, askNote, conversationPart, DRAFT_COMMENT_NOTE, DRAFT_NOTE, draftQuestion, findLine, gitRunner, markOf, onPrBranch, prRef, threadParts, wholeParts } from './review-ask.ts'
+import { addSeen, askNote, conversationPart, DRAFT_COMMENT_NOTE, DRAFT_NOTE, draftQuestion, findLine, gitRunner, markFor, markOf, onPrBranch, prLooks, prRef, threadParts, wholeParts } from './review-ask.ts'
 import type { Ask as ReviewAsk, AskMark, PrRef, Sent } from './review-ask.ts'
 import { convKey, loadConvs, prKey, saveConvs, sameWhere } from './review-inline.ts'
 import type { Conv, Qa, QaState } from './review-inline.ts'
@@ -1777,6 +1777,26 @@ function seenAdd(url: string, labels: string[]): string[] {
   S.kept.reviewSeen = all
   return all[url]
 }
+/**
+ * A tool call in answer to a message sent from the review (or one of its agents' calls then): what it
+ * looked at of the PR beyond what the app sent (gh, git history, the PR's page) counts in "Claude has
+ * seen" too, so the tally never says less than Claude saw.
+ */
+function seenByTool(keys: string[], tool: { name: string; input: Record<string, unknown> }) {
+  const urls = new Set<string>()
+  for (const k of keys) {
+    const turn = S.turns.findLast(x => x.key === k)
+    const mark = turn ? markFor(S.kept.reviewAsks, turn.key, turn.at) : undefined
+    if (mark) urls.add(mark.url)
+  }
+  for (const url of urls) {
+    const looks = prLooks(tool.name, tool.input, url)
+    if (!looks.length) continue
+    seenAdd(url, looks)
+    keep()
+    if (S.review?.pr?.url === url) S.review.version++
+  }
+}
 
 // ---- Asking under a part of the PR, answered there (review-inline.ts) ------------------------------
 
@@ -1826,7 +1846,7 @@ async function askInline(what: AskWhat) {
   if (v.typing) return toast('Finish the question first: Enter sends it, Esc drops it.')
   if (v.writing) return toast('Finish your reply first: Enter keeps it, Esc drops it.')
   if (what.kind === 'failure') toast('Getting the log and the test lines it names…')
-  const a = await buildAsk(v, what, gh)
+  const a = await buildAsk(v, what, gh, gitRunner)
   if (S.review !== v || v.typing || v.writing) return
   if ('error' in a) {
     // ✎ fix it off its branch: said in the thread too, with what to do.
@@ -1915,6 +1935,7 @@ function sendInline() {
     title: c.title,
     parts: first ? ty.ask!.parts : [],
     ...(first && ty.ask!.fix ? { fix: true } : {}),
+    ...(first && ty.ask!.checkout ? { checkout: ty.ask!.checkout } : {}),
     where: c.where,
     ...(c.sha ? { sha: c.sha } : {}),
     inline: { pr: key, id: c.id, n },
@@ -2022,6 +2043,7 @@ async function askInlineAgain(id: string, n: number) {
   }
   const c = found.c
   let parts: ReviewAsk['parts'] = []
+  let checkout: ReviewAsk['checkout']
   if (!n) {
     if (c.where.kind === 'lines') {
       const p = placeOf(v, c)
@@ -2033,17 +2055,18 @@ async function askInlineAgain(id: string, n: number) {
       v.pick = { path: c.where.path, a, b }
     }
     const what: AskWhat = c.where.kind === 'review' ? { kind: 'review' } : c.where.kind === 'failure' ? { kind: 'failure', url: c.where.url } : c.where.kind === 'lines' ? { kind: 'lines' } : { kind: c.title.startsWith('✎') ? 'fix' : 'explain', key: c.where.key }
-    const a = await buildAsk(v, what, gh)
+    const a = await buildAsk(v, what, gh, gitRunner)
     if (c.where.kind === 'lines') delete v.pick
     if ('error' in a) return toast(a.error)
     parts = a.parts
+    checkout = a.checkout
   }
   m.at = Date.now()
   for (const k of ['key', 'topic', 'sentAt', 'session', 'a', 'aAt'] as const) delete m[k]
   const prev = n ? c.msgs[n - 1] : undefined
   saveConvsSoon(found.key)
   v.version++
-  queueSend(m.q, { replyTo: null, about: '', job: '', agent: '', images: [], review: { pr: prRef(v.pr), title: c.title, parts, where: c.where, ...(c.sha ? { sha: c.sha } : {}), inline: { pr: found.key, id, n }, ...(prev ? { followUp: { q: prev.q, label: c.label, ...(prev.topic ? { topic: prev.topic } : {}) } } : {}) } })
+  queueSend(m.q, { replyTo: null, about: '', job: '', agent: '', images: [], review: { pr: prRef(v.pr), title: c.title, parts, ...(checkout ? { checkout } : {}), where: c.where, ...(c.sha ? { sha: c.sha } : {}), inline: { pr: found.key, id, n }, ...(prev ? { followUp: { q: prev.q, label: c.label, ...(prev.topic ? { topic: prev.topic } : {}) } } : {}) } })
 }
 
 /** ← back to the review (or Esc with the box empty): it opens where it was, folds and selection kept. */
@@ -3126,6 +3149,8 @@ function onEvent(e: ClaudeEvent) {
       else firedTurn(Date.now(), e.source)
       break
     case 'tool':
+      // The messages it works for, as a scheduling call's (one sent from the review: what it looked at counts).
+      seenByTool(t?.followUp ?? openFor(), e.tool)
       // A scheduling call: the job it makes shows under Scheduled once its result says so.
       onCall(S.jobs, e.tool, Date.now(), { for: t?.followUp ?? openFor() })
       // crontab, launchctl, a plist in LaunchAgents: the system's scheduler is read again once it has run.
@@ -3217,6 +3242,7 @@ function onEvent(e: ClaudeEvent) {
       break
     case 'agent-step': {
       const a = agentOf(e.parent)
+      seenByTool(a?.for ?? openFor(), e.tool)
       onCall(S.jobs, e.tool, Date.now(), { by: e.parent, for: a?.for ?? [] })
       sysJobs.onCall(e.tool)
       onShellCall(S.shells, e.tool, Date.now(), { by: e.parent, for: a?.for ?? [] })

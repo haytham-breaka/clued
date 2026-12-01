@@ -30,8 +30,8 @@ import { lostRepliesPrompt, splitAnswer, unmarkedTo } from './frozen/inbox.ts'
 import { tagIds } from './frozen/model.ts'
 import { afterResult, newReplies } from './run.ts'
 import { BTW_NOTE, btwArgs } from '../app/btw.ts'
-import { addSeen, askNote, DRAFT_COMMENT_NOTE, DRAFT_NOTE } from '../app/review-ask.ts'
-import { agentViewNote, reviewAsk, appReaction, runsArm, continueTextOf, failures, heardLine, imageInfo, isApp, JUDGE_SYSTEM, judgePrompt, kindOf, localPathOf, metrics, score, shaOf, summary, transcript, visualsOf } from './coverage-core.ts'
+import { addSeen, askNote, checkoutOf, DRAFT_COMMENT_NOTE, DRAFT_NOTE, gitRunner, prLooks } from '../app/review-ask.ts'
+import { agentViewNote, prUrl, reviewAsk, appReaction, runsArm, continueTextOf, failures, heardLine, imageInfo, isApp, JUDGE_SYSTEM, judgePrompt, kindOf, localPathOf, metrics, score, shaOf, summary, transcript, visualsOf } from './coverage-core.ts'
 import type { CovMessage, CovRun, CovScenario, Judge, PrFixture, Row, SetName } from './coverage-core.ts'
 import type { Board } from '../types/index.d.ts'
 
@@ -106,7 +106,8 @@ const PRS: Record<string, PrFixture> = JSON.parse(readFileSync(join(HERE, 'scena
 
 /**
  * The run's project as a checkout of the PR's branch: the fixture committed on the base branch, the
- * PR's head files committed on its branch. Returns the PR's diff (base to head), what /review shows.
+ * PR's head files committed on its branch, and the PR's repository as its remote (never fetched), as
+ * `gh pr checkout` leaves it. Returns the PR's diff (base to head), what /review shows.
  */
 export function checkoutPr(dir: string, pr: PrFixture): string {
   const git = (...args: string[]) => {
@@ -115,6 +116,7 @@ export function checkoutPr(dir: string, pr: PrFixture): string {
     return r.stdout
   }
   git('init', '-q', '-b', pr.base)
+  git('remote', 'add', 'origin', `https://github.com/${pr.repo}.git`)
   git('add', '-A')
   git('commit', '-qm', 'The shop as it is')
   git('checkout', '-qb', pr.head)
@@ -240,6 +242,8 @@ async function runOne(sc: CovScenario, arm: string, rep: number, o: Opts, cap: n
   const pr = sc.pr ? PRS[sc.pr] : undefined
   if (sc.pr && !pr) throw new Error(`${sc.id}: no PR ${sc.pr} in scenarios-coverage.json`)
   const prDiff = pr ? checkoutPr(dir, pr) : ''
+  /** The PR's head commit: the checkout's, as the app compares (checkoutOf). */
+  const prHead = pr ? spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout.trim() : ''
   /** "Claude has seen" (main.ts seenAdd), and each review question's place, for a follow-up. */
   const seenOfPr: string[] = []
   const asked = new Map<string, { q: string; label: string; topic?: string }>()
@@ -290,6 +294,8 @@ async function runOne(sc: CovScenario, arm: string, rep: number, o: Opts, cap: n
         else if (b.type === 'tool_use') {
           const input = JSON.stringify(b.input ?? {})
           run.tools.push({ t, name: b.name, sub, input: input.slice(0, 400) })
+          // What Claude looked at of the PR itself counts in "Claude has seen", as main.ts seenByTool() adds it.
+          if (pr && isApp(arm)) addSeen(seenOfPr, prLooks(b.name, b.input ?? {}, prUrl(pr)))
           if (!sub) toolSinceSend = true
           if (!sub && (b.name === 'Agent' || b.name === 'Task')) { run.agents.launched.push(b.id); agentTool.set(b.id, { description: String(b.input?.description ?? ''), type: String(b.input?.subagent_type ?? 'general-purpose') }) }
           if (!sub && b.name === 'SendMessage') run.agents.sendTo.push(String(b.input?.to ?? ''))
@@ -436,7 +442,9 @@ async function runOne(sc: CovScenario, arm: string, rep: number, o: Opts, cap: n
     } else if (m.review) {
       // From /review, as main.ts sends it: the words, and the note with askNote() (A only).
       if (!isApp(arm) || !pr) throw new Error(`${sc.id}: a review message runs only in a clued arm, with a PR`)
-      const a = await reviewAsk(pr, prDiff, m.review, m.review.follow ? asked.get(m.review.follow) : undefined)
+      // How the folder stands to the PR, as buildAsk() tells the note (review-ask.ts checkoutOf).
+      const checkout = await checkoutOf(gitRunner, dir, { number: pr.number, url: prUrl(pr), repo: pr.repo, head: pr.head }, prHead)
+      const a = await reviewAsk(pr, prDiff, m.review, m.review.follow ? asked.get(m.review.follow) : undefined, checkout)
       const parts = a.sent.parts.map(x => ({ label: x.label, text: x.text }))
       if (a.question) {
         // A draft: aside, forked from the session (main.ts draftReply()); the parts count as seen.

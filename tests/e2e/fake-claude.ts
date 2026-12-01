@@ -300,6 +300,13 @@ async function scenario(m: Msg) {
     }
     return finish(m, text, kind === 'ask' ? 'me' : 'done')
   }
+  // Claude looks at more of a PR itself (review-ask.test.ts): the folder's file (allowed), then the
+  // commit with git, which "Claude has seen" counts.
+  if (t.includes('look with git')) {
+    tool('lg-1', 'Bash', { command: 'cat src/checkout.ts; git show --stat HEAD | head -20', description: 'Read the code and the commit' })
+    toolResult('lg-1', 'commit abc123\n src/checkout.ts | 2 +-')
+    return finish(m, 'The expiry check is off by a day.')
+  }
   // A reply drafted only in thinking: the tag settles the message, but no text for it arrives.
   if (t.includes('think it only')) {
     say(tag([{ id: m.topic, status: 'done' }]))

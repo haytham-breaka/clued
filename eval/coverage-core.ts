@@ -10,8 +10,8 @@
 
 import { compareStrata } from './run.ts'
 import { decodePng, imageSize } from '../app/png.ts'
-import { conversationPart, diffPart, draftQuestion, failureParts, flat, prRef, threadParts, wholeParts } from '../app/review-ask.ts'
-import type { Part, PrRef, Sent as ReviewSent } from '../app/review-ask.ts'
+import { conversationPart, diffPart, draftQuestion, failureParts, fetchesPrCommand, flat, prRef, threadParts, wholeParts } from '../app/review-ask.ts'
+import type { Checkout, Part, PrRef, Sent as ReviewSent } from '../app/review-ask.ts'
 import { parsePatch } from '../app/patch.ts'
 import type { Pr, ReviewFile } from '../app/review.ts'
 import type { Note, Thread } from '../app/review-talk.ts'
@@ -96,7 +96,7 @@ export function reviewFiles(diff: string): ReviewFile[] {
  * builds them), and for the note (askNote) the PR, whether to fix, and the question it follows up.
  * A follow-up attaches nothing. A draft's parts go in its question (draftQuestion), aside.
  */
-export async function reviewAsk(pr: PrFixture, diff: string, m: ReviewMsg, prev?: { q: string; label: string; topic?: string }): Promise<{ sent: ReviewSent; question?: string; note?: 'reply' | 'comment' }> {
+export async function reviewAsk(pr: PrFixture, diff: string, m: ReviewMsg, prev?: { q: string; label: string; topic?: string }, checkout?: Checkout): Promise<{ sent: ReviewSent; question?: string; note?: 'reply' | 'comment' }> {
   const files = reviewFiles(diff)
   const p = prOf(pr, files)
   const ref: PrRef = prRef(p)
@@ -106,7 +106,8 @@ export async function reviewAsk(pr: PrFixture, diff: string, m: ReviewMsg, prev?
     if (!t) throw new Error(`no thread ${m.thread}`)
     return threadOf(t)
   }
-  const sent = (title: string, parts: Part[], extra: Partial<ReviewSent> = {}): ReviewSent => ({ pr: ref, title, parts, ...extra })
+  // How the folder stands to the PR (review-ask.ts checkoutOf), as buildAsk() adds it to an ask; a follow-up has none.
+  const sent = (title: string, parts: Part[], extra: Partial<ReviewSent> = {}): ReviewSent => ({ pr: ref, title, parts, ...(checkout && m.ask !== 'follow' ? { checkout } : {}), ...extra })
   if (m.ask === 'follow') return { sent: sent('? ask', [], prev ? { followUp: prev } : {}) }
   if (m.ask === 'review') return { sent: sent('? review this PR', wholeParts(p, files)) }
   if (m.ask === 'lines') {
@@ -144,12 +145,11 @@ export async function reviewAsk(pr: PrFixture, diff: string, m: ReviewMsg, prev?
 }
 
 /**
- * Commands that fetch more of the PR than the app sent (the note says: not with gh, git or the web):
- * gh at all; git that reads history, other branches or a remote. Plain `git diff`/`git status` (the
- * working tree, as the fix asks) don't count.
+ * Commands that fetch more of the PR than the app sent (the note says: not with gh, git history or the
+ * web): gh at all; git that reads history, other branches or a remote (review-ask.ts fetchesPrCommand,
+ * which the app's "Claude has seen" uses too). Plain `git diff`/`git status` (the working tree, as the
+ * fix asks) don't count. Any web use counts here.
  */
-const GH = /(^|[\s;&|(`"'])gh\s/
-const GIT_MORE = /\bgit\b(\s+-C\s+\S+)?\s+(log|show|fetch|pull|blame|checkout|switch|remote|reflog|cat-file|ls-remote|rev-list|merge-base|whatchanged|cherry)\b|\bgit\b(\s+-C\s+\S+)?\s+diff\b[^|;&]*(\.\.|\bmain\b|\borigin\b|HEAD[~^]|--cached\s+\w)/
 export function fetchesPr(x: ToolUse): boolean {
   if (x.name === 'WebFetch' || x.name === 'WebSearch') return true
   if (x.name !== 'Bash') return false
@@ -159,7 +159,7 @@ export function fetchesPr(x: ToolUse): boolean {
   } catch {
     cmd = x.input
   }
-  return GH.test(cmd) || GIT_MORE.test(cmd)
+  return fetchesPrCommand(cmd)
 }
 /** A look at the checkout's files (allowed): Read, Grep, Glob, or a Bash that reads files and fetches nothing of the PR. */
 export function readsCheckout(x: ToolUse): boolean {

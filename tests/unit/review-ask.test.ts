@@ -5,7 +5,7 @@
 
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { addSeen, askNote, attachSpans, commentPart, conversationPart, diffPart, diffText, DRAFT_COMMENT_NOTE, draftQuestion, failureParts, fileAt, fileRef, findLine, flat, fromDiff, lineAt, logWindow, markFor, markOf, onPrBranch, postReply, prRef, resolveThread, threadAt, threadParts, whoAmI, wholeParts } from '../../app/review-ask.ts'
+import { addSeen, askNote, attachSpans, checkoutOf, commentPart, conversationPart, diffPart, diffText, DRAFT_COMMENT_NOTE, draftQuestion, failureParts, fetchesPrCommand, fileAt, fileRef, filesPart, findLine, flat, fromDiff, lineAt, logWindow, markFor, markOf, onPrBranch, postReply, prLooks, prRef, resolveThread, threadAt, threadParts, whoAmI, wholeParts } from '../../app/review-ask.ts'
 import type { Git, Sent } from '../../app/review-ask.ts'
 import { answerConfirm, buildAsk, chatArea, confirmSpans, discardDraft, draftText, footerLine, layout, mergeFiles, NEW, newView, openConfirm, parsePr, personSpans, pickAt, reachGoal, reviewKey, seenSpans } from '../../app/review.ts'
 import type { Acts, Gh, GhResult, KeyIo, PostIo, View } from '../../app/review.ts'
@@ -149,6 +149,11 @@ describe('a failing check', () => {
     assert.deepEqual(fileRef(['at node:internal/x.js:3', 'at node_modules/a/b.js:4', 'see lib/util.ts:7 and src/cart.ts:2'], paths), { path: 'src/cart.ts', line: 2, inPr: true })
     assert.deepEqual(fileRef(['(./lib/util.ts:7)'], paths), { path: 'lib/util.ts', line: 7, inPr: false })
     assert.equal(fileRef(['at /abs/only.ts:3', 'x.ts:0', 'no file here'], paths), undefined)
+    // Python's traceback: File "path", line N; a frame of the PR's own before Python's, its library's or a <string>.
+    const py = ['tests/test_pricing.py', 'shop/pricing.py']
+    assert.deepEqual(fileRef(['Traceback (most recent call last):', '  File "/__w/shop/shop/tests/test_pricing.py", line 22, in test_odd', 'AssertionError: 1080 != 1081'], py), { path: 'tests/test_pricing.py', line: 22, inPr: true })
+    assert.deepEqual(fileRef(['  File "/usr/lib/python3.12/unittest/case.py", line 58, in x', '  File "/venv/lib/site-packages/a/b.py", line 3', '  File "<string>", line 1', '  File "shop/pricing.py", line 17, in total'], py), { path: 'shop/pricing.py', line: 17, inPr: true })
+    assert.deepEqual(fileRef(['  File "lib/other.py", line 4, in f'], py), { path: 'lib/other.py', line: 4, inPr: false })
   })
   test('a file\'s lines from the diff, only when it has them all', () => {
     const v = ready()
@@ -176,7 +181,10 @@ describe('a failing check', () => {
     const v = ready()
     const log = v.logs.get(JOB)! as { all: string[]; at: number }
     const parts = await failureParts({ name: 'test (macos)' }, log, v.pr!, v.files!, noGh, '/w')
-    assert.deepEqual(parts.map(p => [p.label, p.detail]), [['test (macos) log', `${log.all.length} lines`], ['test/checkout.test.ts 12–30', undefined]])
+    assert.deepEqual(parts.map(p => [p.label, p.detail]), [['test (macos) log', `${log.all.length} lines`], ['test/checkout.test.ts 12–30', undefined], ['files changed', '5 files']])
+    // Which files the PR changes, no code of them: what Claude would otherwise look up (git show --stat).
+    assert.match(parts[2]!.text, /^The files the PR changes, each with its lines added and removed \(no diff of them was sent\):\nsrc\/checkout\.ts \+\d+ −\d+\n/)
+    assert.ok(!parts[2]!.text.includes('@@'))
     assert.match(parts[1]!.text, /^test\/checkout\.test\.ts, lines 12–30 at the PR's head \(the log points at line 24\):\n12 {2}test\('case 10'/)
     // A file not in the diff: from GitHub, cut at its end.
     const other = { all: ['FAIL', '  at lib/util.ts:5:1'], at: 0 }
@@ -185,13 +193,16 @@ describe('a failing check', () => {
     const got = await failureParts({ name: 'lint' }, other, v.pr!, v.files!, gh, '/w')
     assert.equal(got[0]!.detail, '2 lines')
     assert.equal(got[1]!.label, 'lib/util.ts 1–7')
+    assert.equal(got[2]!.label, 'files changed')
     assert.match(calls[0]!, new RegExp(`contents/lib/util\\.ts\\?ref=${v.pr!.headSha}$`))
     // GitHub hasn't it, or the line is past its end: the log only.
-    assert.equal((await failureParts({ name: 'lint' }, other, v.pr!, v.files!, fakeGh([[/./, { ok: false }]]), '/w')).length, 1)
-    assert.equal((await failureParts({ name: 'lint' }, other, v.pr!, v.files!, fakeGh([[/./, { stdout: 'a\nb' }]]), '/w')).length, 1)
-    // A log that names no file, and a one-line log.
+    assert.deepEqual((await failureParts({ name: 'lint' }, other, v.pr!, v.files!, fakeGh([[/./, { ok: false }]]), '/w')).map(p => p.label), ['lint log', 'files changed'])
+    assert.deepEqual((await failureParts({ name: 'lint' }, other, v.pr!, v.files!, fakeGh([[/./, { stdout: 'a\nb' }]]), '/w')).map(p => p.label), ['lint log', 'files changed'])
+    // A log that names no file, and a one-line log; a PR with no files: no list.
     const bare = await failureParts({ name: 'x' }, { all: ['boom'], at: 0 }, v.pr!, v.files!, noGh, '/w')
-    assert.deepEqual(bare.map(p => p.detail), ['1 line'])
+    assert.deepEqual(bare.map(p => p.detail), ['1 line', '5 files'])
+    assert.deepEqual((await failureParts({ name: 'x' }, { all: ['boom'], at: 0 }, v.pr!, [], noGh, '/w')).map(p => p.label), ['x log'])
+    assert.deepEqual(filesPart([{ path: 'a.ts', additions: 2, deletions: 0 }]), { label: 'files changed', detail: '1 file', text: 'The files the PR changes, each with its lines added and removed (no diff of them was sent):\na.ts +2 −0' })
   })
 })
 
@@ -200,11 +211,43 @@ describe('what Claude reads, and what the user sees of it', () => {
   test('the note: the parts, that nothing else went, and not to fetch more; fix it; a follow-up', () => {
     const s: Sent = { pr, title: '? explain', parts: [{ label: 'a "b"', text: 'TEXT A' }, { label: 'c', detail: 'd', text: 'TEXT C' }] }
     const n = askNote(s, [])
-    assert.match(n, /^The user asked this from clued's review of PR #152 in acme\/shop\. The app attached only these parts of the PR; nothing else from it was sent:\n<pr-part name="a 'b'">\nTEXT A\n<\/pr-part>\n<pr-part name="c">\nTEXT C\n<\/pr-part>\nDon't fetch more of the PR yourself/)
+    assert.match(n, /^The user asked this from clued's review of PR #152 in acme\/shop\. The app attached only these parts of the PR; nothing else from it was sent:\n<pr-part name="a 'b'">\nTEXT A\n<\/pr-part>\n<pr-part name="c">\nTEXT C\n<\/pr-part>\nDon't fetch or look up more of the PR yourself/)
+    // Local git counts as looking more; the folder's files don't; and how to ask for a part.
+    assert.match(n, /no gh, no web, and no git that reads commits or history, not even in this folder \(git log, git show, git blame, or git diff against another commit or branch\)\. Reading and running the files in this folder is fine\. If you need another part \(a file's diff, the description, a thread\), say which/)
+    assert.ok(!n.includes('The folder here'))
     assert.ok(!n.includes('Make the change'))
     assert.match(askNote({ ...s, fix: true }, []), /Make the change this thread asks for in the working tree here, where the PR's branch discount-codes is checked out.*Don't commit, push, or post anything on GitHub\./)
-    assert.match(askNote({ pr: { ...pr, repo: '' }, title: '', parts: [] }, []), /^The user writes this from clued's review of PR #152, as part of it\. Of the PR you have seen only what the app sent: nothing yet\./)
-    assert.match(askNote({ pr, title: '', parts: [] }, ['x', 'y']), /seen only what the app sent: x · y\./)
+    assert.match(askNote({ pr: { ...pr, repo: '' }, title: '', parts: [] }, []), /^The user writes this from clued's review of PR #152, as part of it\. Of the PR you have seen only this: nothing yet\./)
+    assert.match(askNote({ pr, title: '', parts: [] }, ['x', 'y']), /seen only this: x · y\./)
+  })
+  test('the note says how the folder stands to the PR, so Claude needn\'t check with git', () => {
+    const s: Sent = { pr, title: '? explain failure', parts: [{ label: 'a', text: 'A' }] }
+    assert.match(askNote({ ...s, checkout: 'head' }, []), /<\/pr-part>\nThe folder here has the PR's branch discount-codes checked out at the PR's head commit, with no local changes: its files are the PR's at its head, and you may read them\. Don't fetch/)
+    assert.match(askNote({ ...s, checkout: 'branch' }, []), /The folder here has the PR's branch discount-codes checked out, but not as the PR's head is \(another commit, or local changes\): its files may differ from the PR's\./)
+    assert.match(askNote({ ...s, checkout: 'other' }, []), /The folder here is not on the PR's branch: its files are not the PR's\./)
+    assert.match(askNote({ pr: { ...pr, head: '' }, title: '', parts: [], checkout: 'head' }, ['a']), /seen only this: a\. The folder here has the PR's branch checked out at/)
+  })
+  test('what Claude looked at of the PR itself: gh, git history, the PR\'s page; not the folder\'s files, the tests, another site', () => {
+    const yes = ['gh pr view 42', 'git log --oneline -1', 'git -C . show HEAD', 'git diff main...HEAD', 'git blame x', 'git fetch origin']
+    const no = ['git diff', 'git status', 'cat shop/pricing.py', 'python3 -m unittest', 'echo gh-pages']
+    assert.deepEqual(yes.map(fetchesPrCommand), yes.map(() => true))
+    assert.deepEqual(no.map(fetchesPrCommand), no.map(() => false))
+    // Each command that looks, out of a chain; the rest of it not.
+    assert.deepEqual(prLooks('Bash', { command: 'ls -R | head -30 && cat shop/*.py; git show --stat HEAD | head -20' }, URL), ['ran git show --stat HEAD'])
+    assert.deepEqual(prLooks('Bash', { command: 'git log --oneline -3 && git show 37bba6b --stat' }, URL), ['ran git log --oneline -3', 'ran git show 37bba6b --stat'])
+    assert.deepEqual(prLooks('Bash', { command: 'cat $(git log -1 --format=%H)' }, URL), ['ran cat $(git log -1 --format=%H)'])
+    assert.deepEqual(prLooks('Bash', { command: `gh pr diff 152 ${'x'.repeat(80)}` }, URL), [`ran gh pr diff 152 ${'x'.repeat(44)}…`])
+    assert.deepEqual(prLooks('Bash', { command: 'python3 -m unittest' }, URL), [])
+    assert.deepEqual(prLooks('Bash', {}, URL), [])
+    // The web: the PR's repository only.
+    assert.deepEqual(prLooks('WebFetch', { url: 'https://github.com/Acme/Shop/pull/152/files' }, URL), ['fetched https://github.com/Acme/Shop/pull/152/files'])
+    assert.deepEqual(prLooks('WebFetch', { url: 'https://docs.python.org/3/' }, URL), [])
+    assert.deepEqual(prLooks('WebFetch', { url: 'https://github.com/acme/shop' }, 'not a url'), [])
+    // A GitHub MCP tool on the PR's repository.
+    assert.deepEqual(prLooks('mcp__github__pull_request_read', { owner: 'acme', repo: 'shop', pullNumber: 152 }, URL), ['used github__pull_request_read'])
+    assert.deepEqual(prLooks('mcp__github__get_file_contents', { owner: 'other', repo: 'thing' }, URL), [])
+    assert.deepEqual(prLooks('mcp__github__search_code', { q: 'repo:acme/shop isExpired' }, URL), ['used github__search_code'])
+    assert.deepEqual(prLooks('Read', { file_path: 'src/checkout.ts' }, URL), [])
   })
   test('Claude has seen: each once, in order; the status line cuts it, the panel lists it', () => {
     const seen: string[] = []
@@ -254,6 +297,22 @@ describe('✎ fix it: only on the PR\'s branch', () => {
     assert.equal(await onPrBranch(git(undefined, undefined), '/w', pr), false)
     assert.equal(await onPrBranch(git('discount-codes', undefined), '/w', pr), false)
   })
+  test('how the folder stands to the PR: its head (clean), its branch otherwise, or not its branch', async () => {
+    const remote = 'origin\thttps://github.com/acme/shop.git (fetch)\n'
+    const at = (branch: string, head: string | undefined, status: string | undefined): Git => async args => (args[0] === 'symbolic-ref' ? branch : args[0] === 'remote' ? remote : args[0] === 'rev-parse' ? head : status)
+    assert.equal(await checkoutOf(at('discount-codes', 'abc\n', ''), '/w', pr, 'abc'), 'head')
+    assert.equal(await checkoutOf(at('discount-codes', 'abc\n', ' M src/x.ts\n'), '/w', pr, 'abc'), 'branch')
+    assert.equal(await checkoutOf(at('discount-codes', 'def\n', ''), '/w', pr, 'abc'), 'branch')
+    assert.equal(await checkoutOf(at('discount-codes', 'abc', undefined), '/w', pr, 'abc'), 'branch')
+    assert.equal(await checkoutOf(at('discount-codes', 'abc', ''), '/w', pr, undefined), 'branch')
+    assert.equal(await checkoutOf(at('main', 'abc', ''), '/w', pr, 'abc'), 'other')
+    // buildAsk with git: the ask says it, for the note.
+    const v = ready()
+    const f = await buildAsk(v, { kind: 'failure', url: JOB }, noGh, at('discount-codes', `${v.pr!.headSha}\n`, ''))
+    assert.ok(!('error' in f))
+    assert.equal(f.checkout, 'head')
+    assert.deepEqual(await buildAsk(v, { kind: 'failure', url: 'nope' }, noGh, at('main', '', '')), { error: 'The check\'s log isn\'t here: r loads it again.' })
+  })
   test('buildAsk: refused off the branch (gh pr checkout, never done for you), waits while it is checked, asks on it', async () => {
     const v = ready()
     v.onBranch = false
@@ -286,7 +345,8 @@ describe('buildAsk: each ask, and when it can\'t', () => {
     assert.deepEqual([r.title, r.prompt, r.parts.map(p => [p.label, p.detail])], ['? review this PR', 'Review this PR', [['whole diff', '5 files'], ['description', undefined]]])
     const f = await buildAsk(v, { kind: 'failure', url: JOB }, noGh)
     assert.ok(!('error' in f))
-    assert.deepEqual([f.title, f.prompt, f.parts.map(p => p.label)], ['? explain failure', 'Why does test (macos) fail?', ['test (macos) log', 'test/checkout.test.ts 12–30']])
+    assert.deepEqual([f.title, f.prompt, f.parts.map(p => p.label)], ['? explain failure', 'Why does test (macos) fail?', ['test (macos) log', 'test/checkout.test.ts 12–30', 'files changed']])
+    assert.equal(f.checkout, undefined)
     // Lines: 42 to 45 picked (indexes 16 to 19 of checkout.ts's diff), 3 around them in the hunk.
     v.pick = { path: 'src/checkout.ts', a: 19, b: 16 }
     const l = await buildAsk(v, { kind: 'lines' }, noGh)

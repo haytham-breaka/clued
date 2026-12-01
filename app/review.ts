@@ -18,8 +18,8 @@ import { K } from './code.ts'
 import { markdown } from './markdown.ts'
 import { patchLines, parsePatch, SPLIT_AT } from './patch.ts'
 import type { PatchFile, PatchLine } from './patch.ts'
-import { attachSpans, commentPart, diffPart, failureParts, findLine, flat, lineAt, postReply, prRef, resolveThread, threadParts, whoAmI, wholeParts } from './review-ask.ts'
-import type { Ask, AskWhere, LineAt } from './review-ask.ts'
+import { attachSpans, checkoutOf, commentPart, diffPart, failureParts, findLine, flat, lineAt, postReply, prRef, resolveThread, threadParts, whoAmI, wholeParts } from './review-ask.ts'
+import type { Ask, AskWhere, Git, LineAt } from './review-ask.ts'
 import { convKey, convRows, inputRows } from './review-inline.ts'
 import type { Conv, Input, Qa, QaState } from './review-inline.ts'
 import { bodyLines, colourOf, DIM, EDGE, fetchLog, fetchTalk, noteHead, personSpans, RESOLVED, runOf, SEL_BG, shutRow } from './review-talk.ts'
@@ -1975,8 +1975,18 @@ function unitKey(v: View, k: string, io: KeyIo) {
 /** The diff of a file in the PR. */
 const patchOf = (v: View, path: string) => files(v).find(f => f.path === path)?.patch
 
-/** What `? explain`, `✎ fix it`, `? explain failure`, `? review this PR` or `?` on picked lines asks, with its parts; or why it can't. */
-export async function buildAsk(v: View, what: AskWhat, gh: Gh): Promise<Ask | { error: string }> {
+/**
+ * What `? explain`, `✎ fix it`, `? explain failure`, `? review this PR` or `?` on picked lines asks, with
+ * its parts; or why it can't. With `git`, it also says how the folder stands to the PR (checkoutOf), for
+ * the note.
+ */
+export async function buildAsk(v: View, what: AskWhat, gh: Gh, git?: Git): Promise<Ask | { error: string }> {
+  const ask = await askOf(v, what, gh)
+  if ('error' in ask || !git || !v.pr) return ask
+  return { ...ask, checkout: await checkoutOf(git, v.cwd, ask.pr, v.pr.headSha) }
+}
+
+async function askOf(v: View, what: AskWhat, gh: Gh): Promise<Ask | { error: string }> {
   const pr = v.pr
   if (!pr) return { error: 'The PR is still loading.' }
   const ref = prRef(pr)

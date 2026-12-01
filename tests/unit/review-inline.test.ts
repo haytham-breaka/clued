@@ -476,7 +476,7 @@ describe('keys, footer, folding, and the view as an answer comes', () => {
   test('a follow-up tells Claude what it follows up on, and what it has seen', () => {
     const pr = { number: 152, url: 'u', repo: 'acme/shop', head: 'h' }
     const n = askNote({ pr, title: '? ask about lines', parts: [], followUp: { q: 'walk me\nthrough', label: 'checkout.ts 42–45', topic: 'T3' } }, ['src/checkout.ts 41–47'])
-    assert.match(n, /^The user follows up, from clued's review of PR #152 in acme\/shop, on their question T3 "walk me through" about checkout\.ts 42–45: answer in that context\. Of the PR you have seen only what the app sent: src\/checkout\.ts 41–47\. Don't fetch more/)
+    assert.match(n, /^The user follows up, from clued's review of PR #152 in acme\/shop, on their question T3 "walk me through" about checkout\.ts 42–45: answer in that context\. Of the PR you have seen only this: src\/checkout\.ts 41–47\. Don't fetch or look up more/)
     const plainNote = askNote({ pr, title: '', parts: [], followUp: { q: 'a', label: 'b' } }, [])
     assert.match(plainNote, /on their question "a" about b: .*nothing yet\./)
   })

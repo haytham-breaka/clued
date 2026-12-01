@@ -38,7 +38,7 @@ describe('/review: asking Claude about one part of the PR', () => {
       // Right under the check, in the review: its words ready, what will go (nothing yet).
       assert.match(s, /╭─ \? explain failure · test \(macos\) ─/)
       assert.match(s, /│ Why does test \(macos\) fail\? +│/)
-      assert.match(s, /📎 will attach test \(macos\) log, 8 lines · test\/checkout\.test\.ts 12–30$/m)
+      assert.match(s, /📎 will attach test \(macos\) log, 8 lines · test\/checkout\.test\.ts 12–30\s+│?\s+files changed, 5 files$/m)
       assert.match(s, /nothing else from the PR/)
       assert.match(s, /Enter send to Claude · Alt\+Enter new line · Esc cancel/)
       assert.ok(s.split('\n').findIndex(l => l.includes('╭─ ? explain failure')) > s.split('\n').findIndex(l => l.includes('↗ full log')))
@@ -51,32 +51,35 @@ describe('/review: asking Claude about one part of the PR', () => {
       assert.match(s, /▾ {2}Y {2}you · just now · test \(macos\)/)
       assert.match(s, /│ {5}Why does test \(macos\) fail\?/)
       assert.match(s, /│ {2}✻ {2}Claude · just now +↗ in chat/)
-      assert.match(rowOf(s, 'Fake 1.0'), /◉ Claude has seen: test \(macos\) log · test\/checkout\.test\.ts 12–30$/)
-      // Claude got the log around the failure and the test's lines 12 to 30, and nothing else of the PR.
+      assert.match(rowOf(s, 'Fake 1.0'), /◉ Claude has seen: test \(macos\) log \+2 more$/)
+      // Claude got the log around the failure, the test's lines 12 to 30, which files the PR changes (no code of them), and nothing else of the PR.
       let m = told(app)
       assert.equal(m.length, 1)
       assert.equal(m[0]!.text, 'Why does test (macos) fail?')
       assert.match(m[0]!.note, /FAIL test\/checkout\.test\.ts › keeps a code through its last day/)
       assert.match(m[0]!.note, /test\/checkout\.test\.ts, lines 12–30 at the PR's head \(the log points at line 24\)/)
       assert.match(m[0]!.note, /^24 {2}test\('case 22'/m)
+      assert.match(m[0]!.note, /<pr-part name="files changed">\nThe files the PR changes, each with its lines added and removed \(no diff of them was sent\):\nsrc\/checkout\.ts \+14 −2\n/)
+      // How the folder stands to the PR (the test's folder isn't its checkout), and that git counts as looking more.
+      assert.match(m[0]!.note, /The folder here is not on the PR's branch: its files are not the PR's\. Don't fetch or look up more of the PR yourself: no gh, no web, and no git that reads commits or history/)
       for (const word of ['validUntil', 'Customers can type', 'Rounding tax', 'admin sheet', 'codeError', 'export function', 'case 29']) assert.ok(!m[0]!.note.includes(word), `“${word}” went to Claude`)
       // ↗ in chat: the same message there, with what it attached; a message after it is about the PR.
       await app.click('↗ in chat', { area: 'chat' })
       s = await app.waitFor('← back to the review')
       assert.match(s, /─ asked from the review of PR #152 ─/)
-      assert.match(s, /│ 📎 test \(macos\) log, 8 lines · test\/checkout\.test\.ts 12–30 │/)
+      assert.match(s, /│ 📎 test \(macos\) log, 8 lines · test\/checkout\.test\.ts 12–30[\s│]+· files changed, 5 files/)
       await app.send('and is it flaky?')
       s = await app.waitIdle('Echo: and is it flaky?')
       assert.match(s, /│ no part of the PR attached +│/)
       m = told(app)
-      assert.match(m[1]!.note, /Of the PR you have seen only what the app sent: test \(macos\) log · test\/checkout\.test\.ts 12–30\./)
+      assert.match(m[1]!.note, /Of the PR you have seen only this: test \(macos\) log · test\/checkout\.test\.ts 12–30 · files changed\./)
       assert.ok(!m[1]!.note.includes('FAIL test/'))
       // Esc with the box empty: the review again, where it was, not loaded again.
       const views = ghLog(app).filter(l => l.startsWith('pr view')).length
       app.keys('Escape')
       s = await app.waitFor(t => t.includes('? explain failure') && t.includes('◂ Overview'))
       assert.equal(ghLog(app).filter(l => l.startsWith('pr view')).length, views)
-      assert.match(s, /Claude has seen +2│.*\n ◉ test \(macos\) log/)
+      assert.match(s, /Claude has seen +3│.*\n ◉ test \(macos\) log/)
       // A thread next: n to it, ? asks under it; Claude has seen adds it up.
       app.type(']')
       await app.waitFor(t => /◂ src\/checkout\.ts · 1 of 5/.test(t))
@@ -99,8 +102,29 @@ describe('/review: asking Claude about one part of the PR', () => {
       for (const word of ['Rounding tax', 'admin sheet', 'Was the filter', 'Customers can type', 'FAIL test/', 'const taxable']) assert.ok(!m[2]!.note.includes(word), `“${word}” went to Claude`)
       // The status line cuts the list; the review's panel has it all.
       assert.match(rowOf(s, 'Fake 1.0'), /◉ Claude has seen: .*\+\d more/)
+      assert.match(s, /Claude has seen +5/)
+      for (const item of ['test (macos) log', 'test/checkout.test.ts 12–30', 'files changed', 'thread checkout.ts:18', 'src/checkout.ts 12–20']) assert.ok(s.includes(`◉ ${item}`), item)
+    }))
+
+  test('what Claude looks at of the PR itself (git show) counts in Claude has seen, and the next note says so; the folder\'s files don\'t', () =>
+    withApp({ width: 120, height: 50, setup: ({ dir }) => fakeGh(dir) }, async app => {
+      await app.send('/review 152')
+      await app.waitFor(loaded)
+      await app.click('? explain failure', { area: 'chat' })
+      await app.waitFor('will attach')
+      // Typing replaces the words ready in the box.
+      app.type('look with git')
+      app.keys('Enter')
+      let s = await app.waitIdle('The expiry check is off by a day.')
       assert.match(s, /Claude has seen +4/)
-      for (const item of ['test (macos) log', 'test/checkout.test.ts 12–30', 'thread checkout.ts:18', 'src/checkout.ts 12–20']) assert.ok(s.includes(`◉ ${item}`), item)
+      for (const item of ['test (macos) log', 'test/checkout.test.ts 12–30', 'files changed', 'ran git show --stat HEAD']) assert.ok(s.includes(`◉ ${item}`), item)
+      assert.ok(!s.includes('◉ ran cat'))
+      // The next message about the PR is told it has seen that too.
+      await app.click('↗ in chat', { area: 'chat' })
+      await app.waitFor('← back to the review')
+      await app.send('and is it flaky?')
+      s = await app.waitIdle('Echo: and is it flaky?')
+      assert.match(told(app)[1]!.note, /Of the PR you have seen only this: test \(macos\) log · test\/checkout\.test\.ts 12–30 · files changed · ran git show --stat HEAD\./)
     }))
 
   test('an ask not sent goes nowhere: Esc drops it; ? on a comment, and ? review this PR, say what they attach', () =>
