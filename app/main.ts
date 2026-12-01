@@ -54,7 +54,9 @@ import { imageSpans, openerFor } from './images.ts'
 import { InlineImages } from './inline-images.ts'
 import { cleanBugDirs, cleanImages, cleanUnused, limits, trimLogFile } from './retention.ts'
 import { toolImageDir, toolImages } from './tool-images.ts'
-import { attachable, blocker, BUG_DIR, bugKey, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, focus as bugFocus, gitEmail, IMAGES_WARN, loadPatterns, newView as newBugView, openIssue, osName, placeholder as bugPlaceholder, reportOf, runCmd, setStep as setBugStep, setupSaid, stepField, toggleChat, viewLines as bugLines } from './bug.ts'
+import { attachable, blocker, BUG_DIR, bugKey, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, focus as bugFocus, gitEmail, IMAGES_WARN, loadPatterns, newView as newBugView, openIssue, osName, placeholder as bugPlaceholder, reportOf, runCmd, setStep as setBugStep, setupSaid, stepField, toggleChat, urlOpener, viewLines as bugLines } from './bug.ts'
+import { bannerLine as reviewBanner, chatArea as reviewChat, currentFile as reviewFile, dimLines, footerLine as reviewFooter, ghRunner, goFile as reviewGoFile, goOverview as reviewGoOverview, load as loadReview, newView as newReview, panelRows as reviewPanel, parseRef, reviewKey as reviewKeyOf, toggleViewed as reviewToggle, unseenSpans } from './review.ts'
+import type { Acts as ReviewActs, View as ReviewView } from './review.ts'
 import type { Patterns, View as BugView } from './bug.ts'
 import { onPath } from './diagrams.ts'
 import { skillInstalled } from './diagram-skill.ts'
@@ -285,10 +287,12 @@ const S = {
   setupView: null as SetupView | null,
   /** /bug's view, open in the chat's place. */
   bugView: null as BugView | null,
+  /** /review's view of a pull request, open in the chat's place. */
+  review: null as ReviewView | null,
 }
 
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-const OUR_COMMANDS = ['clear', 'resume', 'model', 'effort', 'reload', 'update', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'bug', 'report', 'hold', 'queue', 'demo', 'btw', 'game']
+const OUR_COMMANDS = ['clear', 'resume', 'model', 'effort', 'reload', 'update', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'bug', 'report', 'review', 'hold', 'queue', 'demo', 'btw', 'game']
 /** /btw side questions: their own Claude Code each, their answers asides in the chat. */
 const btw = new Btw(() => draw())
 /** clued's own /help, /status, /plan, /diff, /copy and /export (headless Claude Code refuses them): cards in the chat. */
@@ -719,9 +723,9 @@ function openFor(): string[] {
 /** The agent an event of an agent's own belongs to: by its Agent call, or the SendMessage that continued it. */
 const agentOf = (parent: string) => S.agents.get(parent) ?? [...S.agents.values()].find(a => a.tasks.some(t => t.toolId === parent))
 
-/** Back to the main chat from an agent's, a request's, the game's, /setup's or /bug's view. */
+/** Back to the main chat from an agent's, a request's, the game's, /setup's, /bug's or /review's view. */
 function closeAgent() {
-  if (!S.agentView && !S.requestView && !S.jobView && !S.isGameOpen && !S.setupView && !S.bugView) return
+  if (!S.agentView && !S.requestView && !S.jobView && !S.isGameOpen && !S.setupView && !S.bugView && !S.review) return
   S.closedAt = Date.now()
   leaveGame()
   S.agentView = ''
@@ -739,9 +743,10 @@ let game: Game | null = null
 
 /** Opens the game in the chat's place, as a view: ← back or Esc closes it. */
 function openGame() {
-  if (!S.agentView && !S.requestView && !S.jobView && !S.setupView && !S.bugView) S.mainScroll = S.chatScroll
+  if (!S.agentView && !S.requestView && !S.jobView && !S.setupView && !S.bugView && !S.review) S.mainScroll = S.chatScroll
   S.setupView = null
   closeBug()
+  closeReview()
   S.agentView = ''
   S.requestView = ''
   S.jobView = ''
@@ -751,9 +756,10 @@ function openGame() {
 
 /** The game's view closes (and /setup's and /bug's, which no other view stays open with): a run being played pauses, to play on when it opens again. */
 function leaveGame() {
-  if (S.setupView || S.bugView) S.chatScroll = S.mainScroll
+  if (S.setupView || S.bugView || S.review) S.chatScroll = S.mainScroll
   S.setupView = null
   closeBug()
+  closeReview()
   if (!S.isGameOpen) return
   S.isGameOpen = false
   if (game) pauseFor(game, '')
@@ -851,7 +857,7 @@ function stepHint(): boolean {
     now: Date.now(),
     working: S.isWorking,
     asking: S.asks.length > 0 || S.permissions.length > 0,
-    viewOpen: !!(S.agentView || S.requestView || S.jobView || S.isGameOpen || S.setupView || S.bugView || S.picker),
+    viewOpen: !!(S.agentView || S.requestView || S.jobView || S.isGameOpen || S.setupView || S.bugView || S.review || S.picker),
     hasText: S.text !== '',
     lastKeyAt: lastInputAt,
     plays: gamePlays,
@@ -1009,6 +1015,78 @@ function setupKey(k: string): boolean {
   else if (/^[1-9]$/.test(k)) void pickExtra(v, Math.min(Number(k), v.rows?.length ?? 1) - 1)
   else if (k === '\r') void pickExtra(v, v.at)
   draw()
+  return true
+}
+
+// ---- /review: a GitHub pull request, reviewed in the chat's place (review.ts) ----------------
+
+/** The files marked viewed, per PR and head commit. */
+const REVIEWS = `${homedir()}/.clued/reviews.json`
+const gh = ghRunner()
+/** The review last closed: /review of the same PR opens it again where you were, and refreshes it. */
+let reviewKept: ReviewView | null = null
+const reviewIo = { gh, viewedPath: REVIEWS, draw: () => draw() }
+const reviewActs: ReviewActs = {
+  open: url => void runCmd(urlOpener(url, process.platform, IS_WSL)),
+  draw: () => draw(),
+  goFile: i => {
+    if (S.review) {
+      reviewGoFile(S.review, i)
+      delete S.review.picker
+    }
+    draw()
+  },
+  goOverview: () => {
+    if (S.review) reviewGoOverview(S.review)
+    draw()
+  },
+  toggleViewed: i => {
+    const err = S.review ? reviewToggle(S.review, i, REVIEWS) : ''
+    if (err) toast(err)
+    draw()
+  },
+  close: () => closeAgent(),
+}
+
+/**
+ * Opens /review in the chat's place, at once: the PR loads in the background (gh), the view says so
+ * meanwhile. Alone, the PR of the branch the session works on; else the number or the link given.
+ */
+function openReview(arg: string) {
+  const ref = parseRef(arg)
+  if ('error' in ref) return toast(ref.error)
+  leaveGame()
+  if (!S.agentView && !S.requestView && !S.jobView) S.mainScroll = S.chatScroll
+  S.agentView = ''
+  S.requestView = ''
+  S.jobView = ''
+  S.chatScroll = 0
+  const here = (S.sessionId && lastCwd(cwd, S.sessionId)) || cwd
+  const k = reviewKept
+  const same = !!k && k.cwd === here && (k.ref.arg === ref.arg || (!!ref.number && k.pr?.number === ref.number && (!ref.url || k.pr?.url === ref.url)))
+  reviewKept = null
+  const v = same ? k! : newReview(ref, here)
+  S.review = v
+  // A kept one still loading goes on; else it loads (again).
+  if (!same || (!v.isLoading && !v.isRefreshing)) void loadReview(v, reviewIo)
+  draw()
+}
+
+/** The review closes: kept, to go back to with /review. */
+function closeReview() {
+  if (!S.review) return
+  delete S.review.picker
+  reviewKept = S.review
+  S.review = null
+}
+
+/** Keys while the review is open: it takes them all but those the app keeps (see reviewKey in review.ts). */
+function reviewKey(k: string): boolean {
+  const v = S.review!
+  const io = { ...reviewActs, toast, refresh: () => void loadReview(v, reviewIo), viewedPath: REVIEWS }
+  if (!reviewKeyOf(v, k, io, { permission: S.permissions.length > 0, ask: S.asks.length > 0 })) return false
+  lastInputAt = Date.now()
+  S.quitArmed = false
   return true
 }
 
@@ -2934,6 +3012,15 @@ function modeRow(width: number, row = 0, x = 0): string {
   return at < 0 ? `${sgr({ fg: m.fg })}${fit}${sgr()}` : `${sgr({ fg: m.fg })}${fit.slice(0, at)}${sgr({ fg: C.faint })}${fit.slice(at)}${sgr()}`
 }
 
+/** The review's note at the right of a status row (`s`, as drawn): '' when the row has no room for it. */
+function reviewNote(s: string, w: number, row: number, x: number): string {
+  const used = cells(s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\x1b\][^\x07]*\x07/g, ''))
+  const note = unseenSpans()
+  const nw = lineCells(note)
+  if (used + nw + 2 > w) return ''
+  return `${sgr()}${' '.repeat(w - used - nw)}${lineText(note, nw, row, x + w - nw)}`
+}
+
 function refreshStatus() {
   if (!statusCommand) return
   if (statusBusy) {
@@ -3358,7 +3445,7 @@ function imagePath(text: string): string | undefined {
 }
 
 function menuItems(): string[] {
-  if (S.search || S.bugView) return []
+  if (S.search || S.bugView || S.review) return []
   // A message brought back with ↑ (a /command among them): the arrows go on through what you sent.
   if (S.historyAt >= 0 && S.text === S.history[S.historyAt]) return []
   // /model's argument: the models Claude Code listed, once you start typing one.
@@ -3455,6 +3542,11 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
     L.push(...menuRows(items.map(c => ({ name: c, about: menuAbout(c) })), w, S.menuAt, i => pickMenu(items[i]!)))
   }
   if (S.toast) L.push([{ text: ` ${S.toast}`, style: { fg: C.yellow } }])
+  // In the review: its key hints in the box's place (every key is the review's).
+  if (S.review) {
+    L.push([{ text: '─'.repeat(w), style: { fg: C.faint } }], reviewFooter(S.review, w, reviewFile(S.review) >= 0))
+    return { lines: L }
+  }
   // Reply bar
   if (S.replyTo) {
     const r = S.replyTo
@@ -3669,7 +3761,7 @@ function paint() {
   // The rows shown whole (pointed at, picked) change its lines: a frame kept for another would be stale.
   const isPickGrown = !!S.picked && (!S.text || !!S.search)
   const panelKey = `${W}|${H}|${pw}|${sysJobs.version}|${S.isSysTab}|${S.panelGrow}|${isPickGrown ? S.picked : ''}`
-  const keepPanel = spinOnly && !S.setupView && panelCache?.key === panelKey && Date.now() - panelCache.at < 1000
+  const keepPanel = spinOnly && !S.setupView && !S.review && panelCache?.key === panelKey && Date.now() - panelCache.at < 1000
   if (!keepPanel) {
     // Agents and background commands at work, and ones that just ended (Claude follows up on them next).
     const busy = busyFor(S.agents.values(), S.shells.list, Date.now(), settledFrom)
@@ -3697,6 +3789,9 @@ function paint() {
     const spin = SPIN[S.spinAt % SPIN.length]!
     panelCache!.shown.forEach((l, r) => (frame[r] = lineText(turnSpins(l, spin), pw, r + 1, 0) + `${sgr({ fg: S.dragging ? C.cyan : C.faint })}│${sgr()}`))
     if (panelShown()) regions.push({ row: -1, x0: pw + 1, x1: pw + 1, action: () => {} }) // the divider (drag)
+  } else if (panelShown() && S.review) {
+    // The review's panel is drawn once its chat area is laid out (it shows where that is): see below.
+    panelCache = undefined
   } else if (panelShown()) {
     const { lines, head, lists } = panelLines(
       {
@@ -3798,7 +3893,9 @@ function paint() {
     else if (size) resize(game!, size.w, size.h)
     else if (game?.state === 'playing') game.state = 'paused'
   }
-  const banner: Line | undefined = S.bugView
+  const banner: Line | undefined = S.review
+    ? reviewBanner(S.review, cw - 1, reviewActs)
+    : S.bugView
     ? [
         { text: '← back', style: { fg: C.cyan, bold: true }, action: closeAgent },
         { text: ' ', style: {} },
@@ -3915,10 +4012,10 @@ function paint() {
   // The main chat is laid out on every frame, each message copied from the last frame when nothing
   // it shows can have changed (see chatEpoch). The other views reuse their layout on the spinner's frames.
   const isMainChat = !shell && !job && !sysEntry && !(req && reqInfo) && !inside
-  const reuse = !isMainChat && !S.isGameOpen && !S.setupView && !S.bugView && spinOnly && chatCache?.key === viewKey && Date.now() - chatCache.at < 1000
+  const reuse = !isMainChat && !S.isGameOpen && !S.setupView && !S.bugView && !S.review && spinOnly && chatCache?.key === viewKey && Date.now() - chatCache.at < 1000
   spinOnly = false
   // The game's frames lay out no chat: only the game, 10 times a second.
-  if (!reuse && !S.isGameOpen && !S.setupView && !S.bugView)
+  if (!reuse && !S.isGameOpen && !S.setupView && !S.bugView && !S.review)
     chatCache = {
       key: viewKey,
       at: Date.now(),
@@ -3968,7 +4065,10 @@ function paint() {
   // Side answers (/btw) sit in the chat itself, after the message that was last when asked.
   const setupView = S.setupView
   const bugView = S.bugView
-  const base = bugView
+  const review = S.review
+  const base = review
+    ? { lines: reviewChat(review, cw - 2, chatRows, Date.now(), reviewActs, ctx.spin), anchors: {}, owners: [] }
+    : bugView
     ? {
         lines: bugLines(bugView, S, cw - 2, {
           focus: f => (bugFocus(bugView, S, f), draw()),
@@ -3987,7 +4087,7 @@ function paint() {
     ? { lines: viewLines(setupView, cw - 2, { pick: i => void pickExtra(setupView, i), yes: () => installExtra(setupView), no: () => { delete setupView.confirm; draw() } }), anchors: {}, owners: [] }
     : S.isGameOpen ? { lines: gameLines(game, cw - 2, chatRows), anchors: {}, owners: [] } : job || shell || sysEntry || req || inside ? chatCache!.out : local.cards.into(btw.into(chatCache!.out, S.turns.map(t => t.key), cw - 2, { copy: text => copyText(text), spin: ctx.spin }), S.turns.map(t => t.key), cw - 2)
   // Held messages last, in every view: they are the newest, and drawn fresh for their countdown.
-  const held = S.held.length && !S.isGameOpen && !S.setupView && !S.bugView
+  const held = S.held.length && !S.isGameOpen && !S.setupView && !S.bugView && !S.review
     ? heldLines(S.held.map(h => {
         const qs = h.from.replyTo?.quotes ?? []
         const queued = waitsForClaude(h)
@@ -4046,7 +4146,7 @@ function paint() {
   // Images in view, drawn after the text (not under the ↓ tag); one already there isn't wiped.
   let picsOut = ''
   let picsBefore = ''
-  if (!S.turns.length && !btw.asides.length && !local.cards.list.length && !S.held.length && !S.isGameOpen && !S.setupView && !S.bugView && !sysEntry) {
+  if (!S.turns.length && !btw.asides.length && !local.cards.list.length && !S.held.length && !S.isGameOpen && !S.setupView && !S.bugView && !S.review && !sysEntry) {
     const hello = [
       [{ text: 'clued', style: { bold: true, fg: C.cyan } }, { text: `  on Claude Code · ${cwd.replace(homedir(), '~')}`, style: { fg: C.gray } }],
       [{ text: 'Your messages sit on the right, Claude\'s answers on the left, its work folded into one line.', style: { fg: C.gray } }],
@@ -4079,8 +4179,20 @@ function paint() {
   S.inputGeo = bottom.textRow == null ? null : { row: top + chatRows + bottom.textRow + 1, col: cx + 4, first: bottom.first!, count: bottom.count!, inner: bottom.inner! }
   status.forEach((s, i) => {
     const r = top + chatRows + bottom.lines.length + i
-    frame[r] += `${i === status.length - 1 ? modeRow(cw - 1, r + 1, cx) : s}${sgr()}\x1b[K`
+    // In the review, the status line says what Claude has of the PR, on its right.
+    const note = S.review && i === status.length - 2 ? reviewNote(s, cw - 1, r + 1, cx + 1) : ''
+    frame[r] += `${i === status.length - 1 ? modeRow(cw - 1, r + 1, cx) : s + note}${sgr()}\x1b[K`
   })
+  // The review's panel, now that its chat area knows where you are.
+  if (S.review && panelShown()) {
+    const spin = SPIN[S.spinAt % SPIN.length]!
+    const claudeState: Span[] = [S.isWorking ? { text: `${spin} working`, style: { fg: C.cyan } } : { text: '○ idle', style: { fg: C.faint } }]
+    const panel = reviewPanel(S.review, pw, H, reviewActs, claudeState, Date.now())
+    // Under the file picker it dims, as the chat does.
+    const rows = S.review.picker ? dimLines(panel) : panel
+    for (let r = 0; r < H; r++) frame[r] = lineText(rows[r] ?? [], pw, r + 1, 0) + `${sgr({ fg: S.dragging ? C.cyan : C.faint })}│${sgr()}` + frame[r]
+    regions.push({ row: -1, x0: pw + 1, x1: pw + 1, action: () => {} }) // the divider (drag)
+  }
 
 
   // A terminal that reorders whole rows itself (CLUED_BIDI=terminal) keeps each column's text in its cells.
@@ -4098,7 +4210,7 @@ function paint() {
   buf += strays + picsOut
   written = rows
   if (whole) writtenAt = Date.now()
-  if (bottom.cursor && !S.permissions.length && !S.isGameOpen && !S.setupView && S.bugView?.step !== 'preview') {
+  if (bottom.cursor && !S.permissions.length && !S.isGameOpen && !S.setupView && !S.review && S.bugView?.step !== 'preview') {
     const cr = top + chatRows + bottom.cursor.row + 1
     const cc = cx + 1 + bottom.cursor.col + 1
     buf += `\x1b[${cr};${cc}H\x1b[?25h`
@@ -4460,6 +4572,9 @@ function runCommand(text: string): boolean {
     case 'setup':
       openSetup()
       return true
+    case 'review':
+      openReview(arg)
+      return true
     case 'game': {
       // /game opens Comet, as Ctrl+G does; /game hints on|off: its hint while you wait on Claude.
       const [what, how] = arg.split(/\s+/)
@@ -4539,7 +4654,7 @@ function enter() {
 }
 
 /** What an Esc can close, as one string: an Esc that changes it closed something (see key). */
-const closable = () => JSON.stringify([S.isGameOpen, !!S.setupView, S.bugView?.step ?? '', S.agentView, S.requestView, S.jobView, !!S.search, !!S.replyTo, S.isLegend, S.asks.length, S.picked, S.text, local.cards.list.length, btw.asides.length, !!S.modelPicker, !!S.picker, !!S.sel])
+const closable = () => JSON.stringify([S.isGameOpen, !!S.setupView, S.bugView?.step ?? '', !!S.review, S.review?.picker ? 1 : 0, S.agentView, S.requestView, S.jobView, !!S.search, !!S.replyTo, S.isLegend, S.asks.length, S.picked, S.text, local.cards.list.length, btw.asides.length, !!S.modelPicker, !!S.picker, !!S.sel])
 
 /** After something closed, Esc waits this long before it can interrupt Claude again. */
 const ESC_GUARD_MS = 1000
@@ -4572,6 +4687,7 @@ function keyIn(k: string) {
   if (S.isGameOpen && !S.picker && gameKey(k)) return
   if (S.setupView && !S.picker && setupKey(k)) return
   if (S.bugView && !S.picker && !S.modelPicker && bugKeyMain(k)) return
+  if (S.review && !S.picker && !S.modelPicker && reviewKey(k)) return
   lastInputAt = Date.now()
   S.quitArmed = k === '\x03' ? S.quitArmed : false
   // With text selected: Ctrl+C copies it, Esc drops it, typing or Backspace replaces it in the input box.
@@ -4928,6 +5044,7 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
       S.panelGrow = ''
       regrow = true
     }
+    else if (S.review) S.review.top = Math.max(0, S.review.top - d)
     else S.chatScroll = Math.max(0, S.chatScroll + d)
     return draw()
   }
@@ -5183,7 +5300,7 @@ process.on('uncaughtException', err => fail('clued stopped on an error', err, tr
 setInterval(() => {
   // The game's hint comes after a while of waiting: one full frame as it comes.
   if (stepHint()) draw()
-  if (S.isWorking || S.box.messages.some(m => m.active)) {
+  if (S.isWorking || S.box.messages.some(m => m.active) || S.review?.isLoading || (S.review?.pr && !S.review.files)) {
     S.spinAt++
     // Only the spinner moved: the chat's layout from the last frame does (see paint). A game being
     // played draws 10 frames a second of its own, the spinner turned in them.

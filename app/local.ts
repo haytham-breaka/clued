@@ -41,6 +41,7 @@ export const ABOUT: Record<string, { args?: string; about: string }> = {
   setup: { about: 'the optional extras: the diagram tool, the font for Arabic in Windows Terminal, the notification click; each installed after a yes' },
   bug: { args: '[what happened]', about: 'report a bug in clued: a preview, then GitHub\'s new-issue page opens filled in, for you to check and submit' },
   report: { args: '[what happened]', about: 'the same as /bug' },
+  review: { args: '[number | link]', about: 'review a GitHub pull request here: its overview, checks and every file\'s diff (alone: the PR of this branch; needs gh)' },
   hold: { args: '<seconds>', about: 'time to edit or delete a message before it goes' },
   queue: { args: 'on|off', about: 'hold messages sent while Claude works until its turn ends' },
   results: { about: 'hide Claude\'s steps and keep its results' },

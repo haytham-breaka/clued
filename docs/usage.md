@@ -120,6 +120,19 @@ When Claude shows you a code change, it writes it as a ```` ```diff ```` block w
 
 A ```` ```diff ```` block that isn't a unified diff, for example a few `-` and `+` lines with no `@@` hunk header, shows as before, as code with its `+` lines green and its `-` lines red.
 
+## Reviewing a pull request
+
+`/review` opens a GitHub pull request in the chat's place, to read it as you would on GitHub: `/review` alone opens the PR of the branch the session works on, `/review 152` that number in this folder's repository, and `/review <link to a PR>` any PR, from any folder. It all comes from the [GitHub CLI](https://cli.github.com) (`gh pr view` and `gh pr diff`), in the background: the view opens at once and says it is loading, and you can keep typing. When gh isn't installed, isn't signed in (`gh auth login`), the folder isn't a GitHub repository or the branch has no PR, the view says so, and what to do.
+
+- The header pins `← back`, the PR's number and title, `branch → base` and, when there is room, its checks; a narrow window drops whole pieces, never cutting a word. A click on the PR's chip opens it on GitHub.
+- Under it, a bar says where you are: `◂ Overview ▸`, or the file you are in, `src/x.ts · 2 of 5 · +14 −2 · ☐ viewed`. The files are numbered 1 to N; the overview isn't counted.
+- **The overview:** the title, its author, `branch → base`, whether it is open, a draft, merged or closed, the lines it adds and removes in how many files, and each reviewer's latest review (approved in green, changes requested in red). The description is drawn as Markdown, as a reply is; a click on `▾ Description` folds it. The checks follow, each with ✓ passed, ✗ failed or ● running, and how long it took (or has run so far); a click on a check's name opens its page.
+- **The files**, every one in the same scroll, each under its bar, drawn the way clued draws [code changes](#code-changes-in-replies), always unified and never folded. `v` marks the file you are in as viewed: its bar says `✓ viewed` and it folds to the bar (a click on its name opens it again). clued keeps the viewed files in `~/.clued/reviews.json`, for that PR and its head commit: a new push starts them afresh, as GitHub does.
+- **The panel** shows the PR instead of your messages while the review is open: the overview, the files with their `+/−` (the one you are in marked `▸`, the viewed ones `✓`), and the checks. A click goes to one.
+- `[` and `]` go to the previous and next file, `o` to the overview, Ctrl+P opens a picker to go to a file by typing a few letters of its path. `g` opens the PR on GitHub, `r` loads it again (staying where you were), Esc goes back to the chat. `/review` again opens the review you left, where you left it.
+
+Nothing about the PR goes to Claude: not in your messages, not in its instructions. The status line says so (`◌ Claude hasn't seen this PR`).
+
 ## Setup: the optional extras
 
 clued works without anything more, but a few extras make it better, and `/setup` installs them. It opens a view in the chat's place (`← back` or Esc closes it) listing each one with its status: ✓ there, — missing (with what it gives you), · not for this terminal, ℹ information only.

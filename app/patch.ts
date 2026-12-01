@@ -277,15 +277,15 @@ const changedIn = (it: Item) => (it.t === 'one' ? (it.s.kind !== ' ' ? 1 : 0) : 
 /**
  * A parsed diff block's lines: `width` cells at most unified, `wide` side by side (when it is at
  * least SPLIT_AT and the block wasn't flipped to unified). `raw`: the block as written, which ⧉ copy
- * copies and which keys its view.
+ * copies and which keys its view. `foldable` false: never folded, every line shown (a /review's files).
  */
-export function patchLines(raw: string, files: PatchFile[], width: number, wide = width, copy?: (text: string) => void): Line[] {
+export function patchLines(raw: string, files: PatchFile[], width: number, wide = width, copy?: (text: string) => void, foldable = true): Line[] {
   const view = viewOf(raw)
   const canSplit = wide >= SPLIT_AT
   const isSplit = canSplit && view.split !== false
   // Folded: the first FOLD_AT changed lines, when there are many more.
   const total = files.reduce((n, f) => n + f.added + f.removed, 0)
-  const canFold = total > FOLD_AT + FOLD_SLACK
+  const canFold = foldable && total > FOLD_AT + FOLD_SLACK
   const isFolded = canFold && !view.isOpen
   const shown: Item[] = []
   let changed = 0
