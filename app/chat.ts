@@ -23,6 +23,7 @@ import type { Output, Shell } from './shells.ts'
 import type { Part } from './inbox.ts'
 import { C, cells, clip, keepWithin, lineCells, pad, wrap } from './text.ts'
 import { isRtl } from './bidi.ts'
+import { attachSpans, markFor } from './review-ask.ts'
 import { sizeText } from './jsonl.ts'
 import type { Line, Span, Style } from './text.ts'
 
@@ -597,12 +598,25 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
         return [{ text: link!.auto ? '↩ about: ' : `↩ ${link!.who === 'claude' ? 'Claude' : 'you'}: `, style: { fg: C.cyan }, action: go }, { text: clip(`“${q.text}”`, meMax - 12), style: { fg: C.gray, italic: true }, action: go }]
       })
       const head: Line | undefined = heads.length === 1 ? heads[0] : undefined
+      // Sent from /review: its ask and PR on the bubble, and under its words exactly what it attached.
+      const ask = markFor(ctx.kept.reviewAsks, turn.key, turn.at)
+      if (ask) {
+        // A divider before the first of a run of them (about the same PR).
+        const prev = ctx.turns.slice(0, ctx.turns.indexOf(turn)).findLast(t => !t.reaction && !t.deletes && !t.followUp)
+        if (markFor(ctx.kept.reviewAsks, prev?.key ?? '', prev?.at ?? 0)?.url !== ask.url) {
+          const words = ` asked from the review of PR #${ask.pr} `
+          const side = Math.max(2, Math.floor((width - 2 - cells(words)) / 2))
+          out.push([{ text: '─'.repeat(side), style: { fg: C.faint } }, { text: words, style: { fg: C.gray } }, { text: '─'.repeat(Math.max(2, width - 2 - side - cells(words))), style: { fg: C.faint } }], [])
+        }
+        body.push([], ...(ask.attached.length ? [...wrap([{ text: '📎 ' }, ...attachSpans(ask.attached)], meMax), [{ text: 'nothing else from the PR', style: { fg: C.gray, italic: true } }]] : [[{ text: 'no part of the PR attached', style: { fg: C.gray, italic: true } }]]))
+      }
       // Sent from inside an agent's view: its name on the bubble, a click opens that agent again.
       const agent = turn.aboutAgent ? ctx.agentName(turn.aboutAgent) : undefined
       const isPicked = ctx.picked === turn.key
       const tag: Span | undefined = agent
         ? { text: `◇ ${clip(agent, Math.max(8, meMax - 6))}`, style: { fg: C.magenta, bold: true }, action: () => ctx.openAgent(turn.aboutAgent!) }
-        : isPicked ? { text: meMax - 4 >= cells(PICKED_LONG) ? PICKED_LONG : '▸ Alt+→ its reply', style: { fg: C.yellow, bold: true } } : undefined
+        : isPicked ? { text: meMax - 4 >= cells(PICKED_LONG) ? PICKED_LONG : '▸ Alt+→ its reply', style: { fg: C.yellow, bold: true } }
+        : ask ? { text: clip(`${ask.title ? `${ask.title} · ` : ''}PR #${ask.pr}`, Math.max(8, meMax - 4)), style: { fg: C.cyan, bold: true } } : undefined
       const inner = Math.max(snug(body, meMax), ...heads.map(h => Math.min(meMax, lineCells(h))), tag ? Math.min(meMax, cells(tag.text) + 1) : 0)
       const rows = heads.length > 1 ? [...heads.map(h => clipped(h, inner)), [{ text: '─'.repeat(inner), style: { fg: C.faint } }] as Line, ...body] : body
       const left = Math.max(0, width - inner - 4 - 1)

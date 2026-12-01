@@ -5,8 +5,10 @@
 // What people said (review-talk.ts) comes in beside it: the PR's conversation in the overview, each
 // review thread under the line it is on, the few log lines that show why a check failed. Threads and
 // comments fold (c, C, a click on their head) and n / N go from one to the next. Files marked viewed
-// are kept per PR and head commit in ~/.clued/reviews.json. Nothing of the PR goes to Claude: the
-// status line says so.
+// are kept per PR and head commit in ~/.clued/reviews.json. Nothing of the PR goes to Claude until you
+// ask about one part of it (review-ask.ts): a thread, a comment, a failing check, lines you pick, or
+// the whole PR by name; the status line says what Claude has seen. Replies drafted (by Claude aside,
+// or by you) wait in their thread until you post them, after a y; so does resolving a thread.
 
 import { execFile } from 'node:child_process'
 import { mkdirSync, readFileSync } from 'node:fs'
@@ -16,6 +18,8 @@ import { K } from './code.ts'
 import { markdown } from './markdown.ts'
 import { patchLines, parsePatch, SPLIT_AT } from './patch.ts'
 import type { PatchFile, PatchLine } from './patch.ts'
+import { commentPart, diffPart, failureParts, flat, postReply, prRef, resolveThread, threadParts, whoAmI, wholeParts } from './review-ask.ts'
+import type { Ask } from './review-ask.ts'
 import { bodyLines, colourOf, DIM, EDGE, fetchLog, fetchTalk, noteHead, personSpans, RESOLVED, runOf, SEL_BG, shutRow } from './review-talk.ts'
 import type { Log, Note, NoteOpts, Talk, Thread } from './review-talk.ts'
 import { C, cells, charCells, clip, clipLine, clipWords, lineCells, pad } from './text.ts'
@@ -293,20 +297,47 @@ export type View = {
   layout?: Layout
   /** A place to go back to once laid out again (new data, a file folded, another width). */
   restoreTo?: Anchor
+  /** What Claude has seen of this PR in this session, in the order it went (the app keeps it). */
+  seen: string[]
+  /** Replies drafted, by Claude (aside) or by you, by their thread's or comment's key: never posted without your y. */
+  drafts: Map<string, Draft>
+  /** Your reply being written in the input box: for which thread or comment. */
+  writing?: { key: string }
+  /** A question before something goes to GitHub: y does it, n or Esc doesn't. */
+  confirm?: Confirm
+  /** Lines picked in a file (indexes into its diff's lines, see flat()), to ask Claude about. */
+  pick?: { path: string; a: number; b: number }
+  /** Whether the session's folder has the PR's branch checked out (✎ fix it needs it); undefined until known. */
+  onBranch?: boolean
+  /** Who gh is signed in as (asked before the first post). */
+  login?: string
+  /** A line said under a thread or comment (why fix it can't, a post that failed), by its key. */
+  notice?: { key: string; text: string }
+  /** The body's first line (in the layout) as last drawn: what a click on a row is on. */
+  from: number
 }
+
+/**
+ * A reply drafted: by Claude (its side answer streaming in `aside`, then its words) or by you;
+ * posting after your y, or failed (its error said, the draft kept).
+ */
+export type Draft = { by: 'claude' | 'you'; text: string; state: 'drafting' | 'ready' | 'posting' | 'failed'; error?: string; aside?: { answer: string; state: string; error?: string } }
+export type Confirm = { kind: 'post' | 'resolve'; key: string; login?: string; error?: string; busy?: boolean }
 
 /**
  * A comment or thread as laid out: its key (`t:` a thread's id, `c:` a comment's link, `earlier` the
  * row of earlier comments), the line of its head row, the line after its last, and whether it is folded.
  */
 export type Unit = { key: string; from: number; to: number; shut: boolean }
-export type Layout = { key: string; lines: Line[]; bars: number[]; units: Unit[] }
+/** A diff row: its file, its line (an index into flat()), and the gutter's width (a click there picks the line). */
+export type Code = { path: string; idx: number; gw: number }
+export type Layout = { key: string; lines: Line[]; bars: number[]; units: Unit[]; code: Map<number, Code> }
 
 export function newView(ref: Ref, cwd: string): View {
-  return { ref, cwd, isLoading: true, isRefreshing: false, top: 0, width: 0, rows: 20, isDescOpen: true, viewed: new Set(), opened: new Set(), isTalkLoading: false, folds: new Map(), logs: new Map(), version: 0 }
+  return { ref, cwd, isLoading: true, isRefreshing: false, top: 0, width: 0, rows: 20, isDescOpen: true, viewed: new Set(), opened: new Set(), isTalkLoading: false, folds: new Map(), logs: new Map(), version: 0, seen: [], drafts: new Map(), from: 0 }
 }
 
-export type LoadIo = { gh: Gh; viewedPath: string; draw: () => void }
+export type LoadIo = { gh: Gh; viewedPath: string; draw: () => void; /** Whether the folder has the PR's branch checked out. */ onBranch?: (pr: Pr, cwd: string) => Promise<boolean> }
 
 /**
  * Loads (or loads again) the PR: the overview first, drawn as soon as it comes, then the diff, the
@@ -348,6 +379,11 @@ export async function load(v: View, io: LoadIo): Promise<void> {
   io.draw()
   const talk = loadTalk(v, pr, io)
   const logs = loadLogs(v, pr, io)
+  const branch = io.onBranch?.(pr, v.cwd).then(on => {
+    if (v.onBranch !== on) v.version++
+    v.onBranch = on
+    io.draw()
+  })
   const d = await io.gh(['pr', 'diff', pr.url || String(pr.number), '--color=never'], v.cwd)
   if (d.ok) {
     const patches = d.stdout.trim() ? parsePatch(d.stdout) : []
@@ -362,11 +398,11 @@ export async function load(v: View, io: LoadIo): Promise<void> {
   v.version++
   if (keep) restore(v, keep)
   io.draw()
-  await Promise.all([talk, logs])
+  await Promise.all([talk, logs, branch])
 }
 
 /** The comments and threads, in the background; where you are stays where it was when they come. */
-async function loadTalk(v: View, pr: Pr, io: LoadIo): Promise<void> {
+export async function loadTalk(v: View, pr: Pr, io: Pick<LoadIo, 'gh' | 'draw'>): Promise<void> {
   v.isTalkLoading = true
   const got = await fetchTalk(io.gh, pr, v.cwd)
   v.isTalkLoading = false
@@ -439,6 +475,9 @@ const basename = (p: string) => p.slice(p.lastIndexOf('/') + 1)
 
 // ---- Layout: the overview, then every file -------------------------------------------------
 
+/** What an ask is about: a thread or comment (by its key) to explain or fix, a failing check (by its link), the whole PR, the lines picked. */
+export type AskWhat = { kind: 'explain' | 'fix'; key: string } | { kind: 'failure'; url: string } | { kind: 'review' } | { kind: 'lines' }
+
 export type Acts = {
   open: (url: string) => void
   draw: () => void
@@ -448,6 +487,16 @@ export type Acts = {
   goThread: (key: string) => void
   toggleViewed: (i: number) => void
   close: () => void
+  /** Asks Claude about one part of the PR: to the chat, the box ready with the ask (nothing goes before Enter). */
+  ask: (what: AskWhat) => void
+  /** Claude drafts a reply to a thread, aside: it waits in the thread, not posted. */
+  draft: (key: string) => void
+  /** You write a reply to a thread or comment (or edit its draft) in the input box. */
+  write: (key: string) => void
+  /** Posts a draft, or resolves a thread: each asks y / n first. */
+  post: (key: string) => void
+  resolve: (key: string) => void
+  discard: (key: string) => void
 }
 
 export function files(v: View): ReviewFile[] {
@@ -475,7 +524,7 @@ function overviewLines(v: View, w: number, now: number, acts: Acts, spin: string
   const meta = [...who, ...where, sep(), ...size]
   if (lineCells(meta) <= w) out.push(meta)
   else out.push(clipLine([...who, ...where], w), clipLine(size, w))
-  out.push(clipLine([t('Reviews  ', DIM), ...reviewSpans(pr)], w))
+  out.push(row(w, [t('Reviews  ', DIM), ...reviewSpans(pr)], [t('? review this PR', { fg: C.cyan }, () => acts.ask({ kind: 'review' }))]))
   out.push([])
 
   // The description: the PR's body as Markdown, folded with a click on its head.
@@ -512,21 +561,24 @@ function overviewLines(v: View, w: number, now: number, acts: Acts, spin: string
     const failed: Span[] = step ? [t('failed at ', { fg: C.gray }), t(`"${clip(step, Math.max(8, w - nw - 30))}"`, { fg: 250 })] : [t('failed', { fg: C.red })]
     const detail: Span[] = c.state === 'running' ? [t('running…', { fg: C.yellow })] : c.state === 'queued' ? [t('queued', { fg: C.yellow })] : c.state === 'fail' ? failed : c.state === 'pass' ? [] : [t(c.state, DIM)]
     out.push(row(w, [t(' '), t(look.icon, { fg: look.fg, bold: c.state === 'fail' }), t(' '), t(name, { fg: C.white }, open), pad(nw - cells(name)), ...detail], [t(duration(c, now), DIM)]))
-    if (log) out.push(...logRows(log, w, open))
+    if (log) out.push(...logRows(log, w, open, c.url ? () => acts.ask({ kind: 'failure', url: c.url! }) : undefined))
   }
   out.push([])
-  out.push(...conversationLines(v, w, now, acts, units, out.length))
+  out.push(...conversationLines(v, w, now, acts, units, out.length, spin))
   return out
 }
 
-/** A failing check's log lines under it, a faint red rule at their left, then ↗ full log. */
-function logRows(log: Log, w: number, open?: () => void): Line[] {
+/** A failing check's log lines under it, a faint red rule at their left, then `? explain failure · ↗ full log`. */
+function logRows(log: Log, w: number, open?: () => void, ask?: () => void): Line[] {
   const edge = t('│ ', { fg: 88 })
   const lead = [pad(3), edge]
   const room = Math.max(8, w - 5)
   if ('loading' in log) return [[...lead, t('loading the log…', { ...DIM, italic: true })]]
   const said = 'error' in log ? [[...lead, t(clip(log.error, room), { ...DIM, italic: true })]] : log.lines.map(l => [...lead, t(clip(l, room), { fg: 244 })])
-  return [...said, ...(open ? [[...lead, t('↗ full log', { fg: C.cyan }, open)]] : [])]
+  const explain: Span[] = ask && 'lines' in log && log.all ? [t('? explain failure', { fg: C.cyan }, ask), ...(open ? [t(' · ', DIM)] : [])] : []
+  const links: Span[] = [...explain, ...(open ? [t('↗ full log', { fg: C.cyan }, open)] : [])]
+  const note: Span[] = explain.length && lineCells(links) + 30 <= room ? [t('   sends this log to Claude', { ...DIM, italic: true })] : []
+  return [...said, ...(links.length ? [[...lead, ...links, ...note]] : [])]
 }
 
 // ---- Comments and threads, folded or open ------------------------------------------------------
@@ -554,7 +606,7 @@ export function toggleUnit(v: View, key: string) {
  * the left. Selected, its head row on a band, "c fold" or "c unfold" at the right. A click on the head
  * folds or opens it. `units` learns where its head is (`at`: the line its rows start on).
  */
-function unitRows(v: View, key: string, notes: Note[], w: number, o: NoteOpts, opts: { shut: boolean; total?: number; lead?: '▾' | '│'; tags?: Span[]; isResolved?: boolean; gap?: boolean; body: (n: Note, w: number) => Line[]; draw: () => void }, units: Unit[], at: number): Line[] {
+function unitRows(v: View, key: string, notes: Note[], w: number, o: NoteOpts, opts: { shut: boolean; total?: number; lead?: '▾' | '│'; tags?: Span[]; isResolved?: boolean; gap?: boolean; body: (n: Note, w: number) => Line[]; draw: () => void; extra?: (edge: (l: Span[]) => Line) => Line[] }, units: Unit[], at: number): Line[] {
   const isSel = v.sel === key
   const toggle = () => {
     toggleUnit(v, key)
@@ -583,13 +635,102 @@ function unitRows(v: View, key: string, notes: Note[], w: number, o: NoteOpts, o
   })
   const more = (opts.total ?? 0) - notes.length
   if (more > 0) out.push(edge([]), edge([pad(4), t(`${more} more on GitHub`, { ...DIM, italic: true })]))
+  if (opts.extra) out.push(...opts.extra(edge))
   out.push(edge([]))
   units.push({ key, from, to: at + out.length, shut: false })
   return out
 }
 
+/** An action under a thread or comment: cyan, or faint when it can't be done here. */
+const actSpan = (text: string, act: () => void, isOff = false): Span => t(text, { fg: isOff ? C.faint : C.cyan }, act)
+const actRow = (spans: Span[]): Span[] => spans.flatMap((s, i) => (i ? [t(' · ', DIM), s] : [s]))
+
+/** The question before something goes to GitHub, as it shows in the thread and the footer. */
+export function confirmSpans(c: Confirm): Span[] {
+  if (c.error) return [t('✗ ', { fg: C.red, bold: true }), t(c.error, { fg: C.red }), t('  Esc', { fg: C.white, bold: true }), t(' closes', { fg: C.gray })]
+  if (c.busy) return [t(c.kind === 'post' ? 'Posting to GitHub…' : 'Resolving on GitHub…', { fg: C.yellow, italic: true })]
+  if (!c.login) return [t('Asking gh who you are…', { fg: C.gray, italic: true })]
+  const what = c.kind === 'post' ? 'Post this reply to GitHub' : 'Resolve this thread on GitHub'
+  return [t(`${what} as @${c.login}? `, { fg: C.yellow, bold: true }), t('y', { fg: C.white, bold: true }), t(' / ', { fg: C.gray }), t('n', { fg: C.white, bold: true })]
+}
+
+/** A draft's words as they are now: Claude's streaming in, or settled. */
+export function draftText(d: Draft): string {
+  if (d.aside && d.state === 'drafting') {
+    if (d.aside.state === 'answered') {
+      d.text = d.aside.answer
+      d.state = 'ready'
+      delete d.aside
+    } else if (d.aside.state === 'failed') {
+      d.state = 'failed'
+      d.error = d.aside.error || 'No draft came back.'
+      delete d.aside
+    } else return d.aside.answer
+  }
+  return d.text
+}
+
+/**
+ * What goes under a thread's or comment's comments: its draft (Claude's or yours, "not posted", with
+ * ↑ post · ✎ edit · ✕ discard, or the question before posting), a line said about it, and its actions:
+ * a thread's `? explain · ✎ fix it · ↩ draft a reply · ✓ resolve`, a comment's `↩ reply · ? explain`.
+ */
+function talkExtra(v: View, key: string, kind: 'thread' | 'comment', w: number, acts: Acts, opts: { isResolved?: boolean; showActs: boolean; spin: string }): ((edge: (l: Span[]) => Line) => Line[]) | undefined {
+  const d = v.drafts.get(key)
+  const isWriting = v.writing?.key === key
+  const notice = v.notice?.key === key ? v.notice.text : ''
+  const c = v.confirm?.key === key ? v.confirm : undefined
+  if (!d && !isWriting && !notice && !opts.showActs && !c) return undefined
+  return edge => {
+    const out: Line[] = []
+    const bw = Math.max(10, w - 6)
+    if (isWriting) out.push(edge([]), edge([t(' Y ', { bg: C.cyan, fg: 16, bold: true }), t(' you', { fg: C.cyan, bold: true }), t(' · writing a reply in the box below', { fg: C.yellow })]))
+    else if (d) {
+      const text = draftText(d)
+      const who = d.by === 'claude' ? [t(' ✻ ', { bg: C.claude, fg: 231, bold: true }), t(' Claude', { fg: C.claudeName, bold: true })] : [t(' Y ', { bg: C.cyan, fg: 16, bold: true }), t(' you', { fg: C.cyan, bold: true })]
+      const state = d.state === 'drafting' ? t(` · ${opts.spin} drafting a reply aside…`, { fg: C.cyan, italic: true }) : d.state === 'posting' ? t(' · posting…', { fg: C.yellow, italic: true }) : t(d.by === 'claude' ? ' · draft reply · not posted' : ' · draft · not posted', DIM)
+      out.push(edge([]), edge([...who, state]))
+      const body = text.trim() ? bodyLines({ login: '', isBot: false, body: text, at: '', url: '' }, bw) : d.state === 'drafting' ? [] : [[t('(no words)', { ...DIM, italic: true })]]
+      for (const b of body) out.push(edge([pad(4), ...b]))
+      if (d.state === 'failed' && d.error) out.push(edge([pad(4), t('✗ ', { fg: C.red, bold: true }), t(clip(d.error, bw - 2), { fg: C.red })]))
+      if (c?.kind === 'post') out.push(edge([]), edge([pad(4), ...confirmSpans(c)]))
+      else if (d.state === 'ready' || (d.state === 'failed' && text.trim()))
+        out.push(edge([]), edge([pad(4), ...actRow([actSpan('↑ post', () => acts.post(key)), actSpan('✎ edit', () => acts.write(key)), actSpan('✕ discard', () => acts.discard(key))])]))
+      else if (d.state === 'failed') out.push(edge([]), edge([pad(4), ...actRow([actSpan('↩ draft again', () => acts.draft(key)), actSpan('✕ discard', () => acts.discard(key))])]))
+    }
+    if (notice) out.push(edge([]), ...clipWrap(notice, bw).map(l => edge([pad(4), t(l, { fg: C.yellow })])))
+    if (c?.kind === 'resolve') out.push(edge([]), edge([pad(4), ...confirmSpans(c)]))
+    if (opts.showActs) {
+      const ask = (k: 'explain' | 'fix') => () => acts.ask({ kind: k, key })
+      const row: Span[] =
+        kind === 'comment'
+          ? [actSpan('↩ reply', () => acts.write(key)), actSpan('? explain', ask('explain'))]
+          : opts.isResolved
+          ? [actSpan('? explain', ask('explain')), actSpan('↩ draft a reply', () => acts.draft(key))]
+          : [actSpan('? explain', ask('explain')), actSpan('✎ fix it', ask('fix'), v.onBranch === false), actSpan('↩ draft a reply', () => acts.draft(key)), actSpan('✓ resolve', () => acts.resolve(key))]
+      out.push(edge([]), edge([pad(4), ...actRow(row)]))
+    }
+    return out
+  }
+}
+
+/** Plain words wrapped to `w` cells. */
+function clipWrap(text: string, w: number): string[] {
+  const out: string[] = []
+  let cur = ''
+  for (const word of text.split(' ')) {
+    const next = cur ? `${cur} ${word}` : word
+    if (cells(next) > w && cur) {
+      out.push(cur)
+      cur = word
+    } else cur = next
+  }
+  if (cur) out.push(clip(cur, w))
+  return out
+}
+
 /** The conversation: the newest comments open, the earlier ones folded into one row, bots folded. */
-function conversationLines(v: View, w: number, now: number, acts: Acts, units: Unit[], at: number): Line[] {
+function conversationLines(v: View, w: number, now: number, acts: Acts, units: Unit[], at: number, spin: string): Line[] {
   const out: Line[] = []
   const list = v.talk?.comments ?? []
   const head = (right: Span[]) => out.push(row(w, [t('Conversation', { bold: true, fg: C.white })], right))
@@ -625,10 +766,15 @@ function conversationLines(v: View, w: number, now: number, acts: Acts, units: U
     if (!isShut) shown = list
   }
   let prevOpen = false
+  const keyOf = (n: Note) => `c:${n.url || list.indexOf(n)}`
+  const isOpen = (n: Note) => !(v.folds.get(keyOf(n)) ?? n.isBot)
+  // The actions go under the comment selected, else under the newest one open.
+  const actsOn = shown.some(n => keyOf(n) === v.sel && isOpen(n)) ? v.sel : [...shown].reverse().find(isOpen) && keyOf([...shown].reverse().find(isOpen)!)
   for (const n of shown) {
-    const key = `c:${n.url || list.indexOf(n)}`
-    const shut = v.folds.get(key) ?? n.isBot
-    out.push(...unitRows(v, key, [n], w, o, { shut, lead: prevOpen ? '│' : '▾', body: (x, bw) => bodyLines(x, bw), draw }, units, at + out.length))
+    const key = keyOf(n)
+    const shut = !isOpen(n)
+    const extra = talkExtra(v, key, 'comment', w, acts, { showActs: key === actsOn, spin })
+    out.push(...unitRows(v, key, [n], w, o, { shut, lead: prevOpen ? '│' : '▾', body: (x, bw) => bodyLines(x, bw), draw, ...(extra ? { extra } : {}), ...(shut && v.drafts.has(key) ? { tags: [t('  ✎ draft', { fg: C.claude })] } : {}) }, units, at + out.length))
     prevOpen = !shut
   }
   return out
@@ -654,7 +800,7 @@ function replacedBy(th: Thread, p: PatchFile): { from: number; lines: string[] }
 }
 
 /** A thread's rows under its line (or at its file's top when its line isn't in the diff), `indent` in. */
-function threadRows(v: View, th: Thread, w: number, now: number, acts: Acts, units: Unit[], at: number, opts: { indent: number; placed: boolean; patch?: PatchFile; isLost?: boolean }): Line[] {
+function threadRows(v: View, th: Thread, w: number, now: number, acts: Acts, units: Unit[], at: number, opts: { indent: number; placed: boolean; patch?: PatchFile; isLost?: boolean; spin: string }): Line[] {
   const key = `t:${th.id}`
   const shut = v.folds.get(key) ?? (th.isResolved || !opts.placed)
   const where = th.line ?? th.originalLine
@@ -666,10 +812,13 @@ function threadRows(v: View, th: Thread, w: number, now: number, acts: Acts, uni
     ? [t('  outdated', { fg: 180 }), ...(where != null ? [t(` · line ${where}`, DIM)] : [])]
     : [t('  on the file', DIM)]
   const tw = Math.max(20, Math.min(110, w - opts.indent))
+  const extra = talkExtra(v, key, 'thread', tw, acts, { showActs: true, spin: opts.spin, isResolved: th.isResolved })
+  if (shut && v.drafts.has(key)) tags.push(t('  ✎ draft', { fg: C.claude }))
   const lines = unitRows(v, key, th.notes, tw, noteOpts(v, now), {
     shut,
     total: th.total,
     tags,
+    ...(extra ? { extra } : {}),
     isResolved: th.isResolved,
     gap: true,
     body: (n, bw) => bodyLines(n, bw, th.path, opts.patch ? replacedBy(th, opts.patch) : undefined),
@@ -759,9 +908,12 @@ export function overviewBar(v: View, w: number, acts: Acts): Line {
  */
 export function layout(v: View, w: number, now: number, acts: Acts, spin = '⠋'): Layout {
   // The minute is in the key: the times in it ("3h ago", a running check) follow the clock.
-  const key = `${w}|${v.version}|${v.isLoading || (v.pr && !v.files) ? spin : ''}|${Math.floor(now / 60_000)}`
+  // A draft coming in aside is drawn as it comes, its spinner turning.
+  const drafting = [...v.drafts.values()].filter(d => d.state === 'drafting').map(d => `${d.aside?.state}:${d.aside?.answer.length}`).join(',')
+  const key = `${w}|${v.version}|${v.isLoading || (v.pr && !v.files) || drafting ? spin : ''}|${Math.floor(now / 60_000)}|${drafting}`
   if (v.layout?.key === key) return v.layout
   const units: Unit[] = []
+  const code = new Map<number, Code>()
   const lines = overviewLines(v, w, now, acts, spin, units)
   const bars: number[] = []
   const list = files(v)
@@ -782,7 +934,7 @@ export function layout(v: View, w: number, now: number, acts: Acts, spin = '⠋'
       // A thread's rows go in under the code: the gutter's width in, as the code starts.
       const maxNo = Math.max(1, ...(p?.hunks ?? []).flatMap(h => h.lines.map(l => Math.max(l.old ?? 0, l.new ?? 0))))
       const indent = hasLines ? String(maxNo).length + 4 : 2
-      const put = (th: Thread, placed: boolean) => lines.push(...threadRows(v, th, w, now, acts, units, lines.length, { indent, placed, ...(p ? { patch: p } : {}) }))
+      const put = (th: Thread, placed: boolean) => lines.push(...threadRows(v, th, w, now, acts, units, lines.length, { indent, placed, spin, ...(p ? { patch: p } : {}) }))
       // Those whose line isn't in the diff (outdated), folded at the file's top.
       for (const th of threads) if (!isPlaced(th)) put(th, false)
       if (!p) return void lines.push([t('  No changes to show here', { ...DIM, italic: true }), t(v.diffFailed ? '' : ' (GitHub doesn\'t give a diff for it)', DIM)])
@@ -791,14 +943,28 @@ export function layout(v: View, w: number, now: number, acts: Acts, spin = '⠋'
       // The rest under the line they are on: after its last row (a long line wraps).
       const under = new Map<number, Thread[]>()
       const placed = threads.filter(isPlaced)
+      // Each row's diff line (a long one wraps over several rows), for picking lines with the mouse.
+      const idxOf = new Map(flat(p).map((x, i) => [x.l, i]))
+      const rowIdx: number[] = []
       const rows = patchLines(`review:${v.pr?.url}:${f.path}`, [p], w, wide, undefined, false, (l, end) => {
+        while (rowIdx.length < end) rowIdx.push(idxOf.get(l) ?? -1)
         const here = placed.filter(th => isOn(th, l) && ![...under.values()].some(list => list.includes(th)))
         if (here.length) under.set(end, here)
       })
+      const gw = String(maxNo).length + 3
+      const pick = v.pick?.path === f.path ? v.pick : undefined
+      const lo = pick ? Math.min(pick.a, pick.b) : -1
+      const hi = pick ? Math.max(pick.a, pick.b) : -2
+      const lastRow = pick ? rowIdx.lastIndexOf(hi) : -1
       // The diff renderer's own header row is the bar above.
       rows.forEach((l, k) => {
         if (!k) return
-        lines.push(widen(l, w))
+        // A hunk's ⋯ line N ⋯ row comes before its first line's rows.
+        const idx = l[0]?.text.startsWith(' ⋯ line ') ? -1 : rowIdx[k] ?? -1
+        let shown = widen(l, w)
+        if (idx >= lo && idx <= hi) shown = pickMark(shown, k === lastRow ? hi - lo + 1 : 0, w)
+        if (idx >= 0) code.set(lines.length, { path: f.path, idx, gw })
+        lines.push(shown)
         for (const th of under.get(k + 1) ?? []) put(th, true)
       })
     })
@@ -808,9 +974,23 @@ export function layout(v: View, w: number, now: number, acts: Acts, spin = '⠋'
   const known = new Set(list.map(f => f.path))
   const lost = v.files ? threadsInOrder(v).filter(th => !known.has(th.path)) : []
   if (lost.length) lines.push([], [t('  On files no longer in the PR', { ...DIM, italic: true })])
-  for (const th of lost) lines.push(...threadRows(v, th, w, now, acts, units, lines.length, { indent: 2, placed: false, isLost: true }))
-  v.layout = { key, lines, bars, units }
+  for (const th of lost) lines.push(...threadRows(v, th, w, now, acts, units, lines.length, { indent: 2, placed: false, isLost: true, spin }))
+  v.layout = { key, lines, bars, units, code }
   return v.layout
+}
+
+/** A picked line's row: a yellow bar at its left; the last one's end says how many are picked. */
+function pickMark(l: Line, count: number, w: number): Line {
+  const [first, ...rest] = l
+  if (!first) return l
+  let out: Line = [{ ...first, text: '▌' }, { ...first, text: first.text.slice(1) }, ...rest]
+  out[0] = { ...out[0]!, style: { ...first.style, fg: C.yellow, bold: true } }
+  if (count) {
+    const tag = ` ◂ ${count} line${count === 1 ? '' : 's'} picked `
+    const bg = rest.at(-1)?.style?.bg ?? first.style?.bg
+    out = [...clipLine(out, Math.max(0, w - cells(tag))), t(tag, { fg: C.yellow, bold: true, ...(bg != null ? { bg } : {}) })]
+  }
+  return out
 }
 
 // ---- Where you are, and moving ---------------------------------------------------------------
@@ -885,16 +1065,36 @@ function checkSpans(checks: Check[]): Span[] {
 
 /** The footer's key hints for where you are: whole hints drop, from the end, as the room runs out. */
 export function footerLine(v: View, w: number, onFile: boolean): Line {
+  // A question before something goes to GitHub: only it.
+  if (v.confirm) return row(w, confirmSpans(v.confirm))
+  // The keys for what is picked or selected first: they are what you'd do next.
+  const sel = v.sel
+  const th = sel?.startsWith('t:') ? v.talk?.threads.find(x => `t:${x.id}` === sel) : undefined
+  const isComment = !!sel?.startsWith('c:')
+  const d = sel ? v.drafts.get(sel) : undefined
+  // The footer is drawn before the layout: a draft that just came is settled here.
+  if (d) draftText(d)
+  const now: [string, string][] = v.pick
+    ? [['?', 'ask Claude about these lines']]
+    : d && d.state !== 'drafting' && d.state !== 'posting'
+    ? [['p', 'post'], ['e', 'edit'], ['x', 'discard']]
+    : th
+    ? (th.isResolved ? [['?', 'explain'], ['d', 'draft a reply'], ['w', 'reply']] : [['?', 'explain'], ['f', 'fix it'], ['d', 'draft a reply'], ['R', 'resolve'], ['w', 'reply']])
+    : isComment
+    ? [['?', 'explain'], ['w', 'reply']]
+    : []
   // The comments' keys once there are some.
   const talk: [string, string][] = v.talk && (v.talk.comments.length || v.talk.threads.length) ? (onFile ? [['c', 'fold/unfold thread'], ['C', 'all threads'], ['n', 'next comment']] : [['c', w < 80 ? 'fold' : 'fold/unfold'], ['C', 'all'], ['n', 'next comment']]) : []
   const keys: [string, string][] = v.picker
     ? [['↑↓', 'choose'], ['Enter', 'go to it'], ['Esc', 'close']]
     : !v.pr
     ? [['r', 'try again']]
+    : now.length
+    ? [...now, ...talk, ['[ ]', 'prev/next file'], ['o', 'overview'], ['g', 'GitHub'], ['r', 'refresh']]
     : onFile
     ? [['↑↓', 'lines'], ...talk, ['[ ]', 'prev/next file'], ['v', 'viewed'], ['Ctrl+P', 'go to file'], ['o', 'overview'], ['g', 'GitHub'], ['r', 'refresh']]
     : [['↑↓', 'move'], ...talk, [']', w < 80 ? 'files' : 'first file'], ['o', 'overview'], ['Ctrl+P', 'go to'], ['g', 'GitHub'], ['r', 'refresh']]
-  const right = hintSpans([['Esc', 'back']])
+  const right = hintSpans([['Esc', v.pick ? 'clear' : 'back']])
   for (let n = keys.length; n > 0; n--) {
     const left = hintSpans(keys.slice(0, n))
     if (lineCells(left) + lineCells(right) + 2 <= w) return row(w, left, right)
@@ -902,8 +1102,20 @@ export function footerLine(v: View, w: number, onFile: boolean): Line {
   return row(w, [], right)
 }
 
-/** The status line's note: what Claude has of this PR (nothing, in this part). */
-export const unseenSpans = (): Span[] => [t('◌ ', { fg: C.faint }), t('Claude hasn’t seen this PR', { fg: 243, italic: true })]
+/**
+ * The status line's note: what Claude has seen of this PR in this session, each part you sent it,
+ * cut to `max` cells (the review's panel lists them all); or that it has seen none of it.
+ */
+export function seenSpans(seen: string[], max = 80): Span[] {
+  if (!seen.length) return [t('◌ ', { fg: C.faint }), t('Claude hasn’t seen this PR', { fg: 243, italic: true })]
+  const head: Span[] = [t('◉ ', { fg: C.claude }), t('Claude has seen: ', { fg: C.gray })]
+  for (let n = seen.length; n > 0; n--) {
+    const more = seen.length - n
+    const l: Span[] = [...head, t(seen.slice(0, n).join(' · '), { fg: C.white }), ...(more ? [t(` +${more} more`, { fg: C.gray })] : [])]
+    if (lineCells(l) <= max) return l
+  }
+  return clipLine([...head, t(`${seen.length} parts`, { fg: C.white })], max)
+}
 
 /** The panel in the review: the PR, the overview, the files (viewed ones ticked), the review threads, the checks. */
 export function panelRows(v: View, pw: number, h: number, acts: Acts, claude: Span[], now: number): Line[] {
@@ -952,7 +1164,7 @@ export function panelRows(v: View, pw: number, h: number, acts: Acts, claude: Sp
   })
   const filesHead = row(pw, [t('Files', { bold: true })], [t(`${list.filter(f => v.viewed.has(f.path)).length} of ${list.length} viewed`, { fg: C.faint })])
   // The files' box fits what room the rest leaves, the file you are on in it.
-  const fixed = head.length + 2 + 1 + 1 + Math.min(checkRows.length, 6) + 1 + talkRows.length
+  const fixed = head.length + 2 + 1 + 1 + Math.min(checkRows.length, 6) + 1 + talkRows.length + (v.seen.length ? Math.min(v.seen.length, 4) + 2 : 0)
   const room = Math.max(3, h - fixed)
   let shownFiles = fileRows
   if (fileRows.length > room) {
@@ -961,7 +1173,9 @@ export function panelRows(v: View, pw: number, h: number, acts: Acts, claude: Sp
     const more = fileRows.length - from - cut.length
     shownFiles = [...(from ? [[t(`  ↑ ${from} more`, { fg: C.faint })]] : []), ...cut.slice(from ? 1 : 0), ...(more > 0 ? [[t(`  ↓ ${more} more`, { fg: C.faint })]] : [])]
   }
-  return [...head, s < 0 ? onBg(ov, pw, ON_BG) : ov, filesHead, ...(v.files ? shownFiles : [[t('  loading…', { fg: C.faint })]]), ...talkRows, rule(pw), checkHead, ...checkRows]
+  // What Claude has seen of the PR: each part, in the order it went.
+  const seenRows: Line[] = v.seen.length ? [rule(pw), row(pw, [t('Claude has seen', { bold: true })], [t(String(v.seen.length), { fg: C.faint })]), ...v.seen.map(x => row(pw, [t(' ◉ ', { fg: C.claude }), t(x, { fg: C.gray })]))] : []
+  return [...head, s < 0 ? onBg(ov, pw, ON_BG) : ov, filesHead, ...(v.files ? shownFiles : [[t('  loading…', { fg: C.faint })]]), ...talkRows, rule(pw), checkHead, ...checkRows, ...seenRows]
 }
 
 // ---- Ctrl+P: go to a file --------------------------------------------------------------------
@@ -1125,6 +1339,7 @@ export function chatArea(v: View, w: number, rows: number, now: number, acts: Ac
   const s = sectionAt(bars, v.top)
   // On a file's own bar, the pinned one stands for it: the body starts under it.
   const from = bars[s] === v.top ? v.top + 1 : v.top
+  v.from = from
   const pinned = s < 0 ? overviewBar(v, w, acts) : fileBar(v, s, w, acts, { pinned: true })
   const body = lines.slice(from, from + v.rows)
   let out: Line[] = [pinned, ...body, ...Array.from({ length: Math.max(0, v.rows - body.length) }, () => [] as Line)]
@@ -1214,7 +1429,16 @@ export function toggleViewed(v: View, i: number, viewedPath: string): string {
   return ok ? '' : 'Couldn\'t save the viewed files in ~/.clued.'
 }
 
-export type KeyIo = Acts & { toast: (text: string) => void; refresh: () => void; viewedPath: string }
+export type KeyIo = Acts & {
+  toast: (text: string) => void
+  refresh: () => void
+  viewedPath: string
+  /** Your reply in the box: Enter keeps it as a draft, Esc drops it. */
+  saveWriting: () => void
+  cancelWriting: () => void
+  /** The answer to the question before posting or resolving. */
+  answer: (yes: boolean) => void
+}
 
 /**
  * A key in the review. False: not the review's (Ctrl+C, Ctrl+D, Shift+Tab, Claude's permission and
@@ -1222,8 +1446,24 @@ export type KeyIo = Acts & { toast: (text: string) => void; refresh: () => void;
  */
 export function reviewKey(v: View, k: string, io: KeyIo, waiting: { permission: boolean; ask: boolean }): boolean {
   if (k === '\x03' || k === '\x04' || k === '\x1b[Z' || k === '\x07') return false
+  // Writing a reply: the box has the keys, but Enter (kept as a draft) and Esc (dropped).
+  if (v.writing) {
+    if (k === '\r') io.saveWriting()
+    else if (k === '\x1b') io.cancelWriting()
+    else return false
+    io.draw()
+    return true
+  }
   if (waiting.permission && /^[yYnN]$/.test(k)) return false
   if (waiting.ask && (/^[1-9]$/.test(k) || k === '\r')) return false
+  // The question before posting or resolving: only y does it.
+  if (v.confirm) {
+    if (k === 'y' || k === 'Y') io.answer(true)
+    else if (k === 'n' || k === 'N' || k === '\x1b') io.answer(false)
+    else if (!v.confirm.busy) io.toast(v.confirm.error ? 'Esc closes it.' : 'y goes ahead, n or Esc doesn\'t.')
+    io.draw()
+    return true
+  }
   const p = v.picker
   if (p) {
     if (k === '\x1b' || k === '\x10') delete v.picker
@@ -1244,7 +1484,13 @@ export function reviewKey(v: View, k: string, io: KeyIo, waiting: { permission: 
     return true
   }
   if (k === '\x1b') {
-    io.close()
+    // Lines picked, or a line said: Esc clears it first.
+    if (v.pick || v.notice) {
+      delete v.pick
+      delete v.notice
+      v.version++
+      io.draw()
+    } else io.close()
     return true
   }
   const bars = v.layout?.bars ?? []
@@ -1310,5 +1556,182 @@ function letter(v: View, k: string, io: KeyIo) {
   } else if (k === 'r') {
     if (v.isLoading || v.isRefreshing) return io.toast('Already loading.')
     io.refresh()
+  } else if (k === '?') {
+    if (v.pick) return io.ask({ kind: 'lines' })
+    if (v.sel?.startsWith('t:') || v.sel?.startsWith('c:')) return io.ask({ kind: 'explain', key: v.sel })
+    if (s < 0 && v.pr) return io.ask({ kind: 'review' })
+    io.toast(v.pr ? 'Pick lines (click a line number; Shift+click or drag for more) or select a thread (n), then ? asks Claude about it.' : 'The PR is still loading.')
+  } else if ('fdRwpex'.includes(k)) unitKey(v, k, io)
+}
+
+/** f, d, R, w on the selected thread or comment; p, e, x on its draft. */
+function unitKey(v: View, k: string, io: KeyIo) {
+  const key = v.sel
+  const th = key?.startsWith('t:') ? v.talk?.threads.find(x => `t:${x.id}` === key) : undefined
+  const isComment = !!key?.startsWith('c:')
+  if (!key || (!th && !isComment)) return io.toast(v.talk ? 'Select a thread or comment first: n goes to the next one.' : 'The comments are still loading.')
+  const d = v.drafts.get(key)
+  if ('pex'.includes(k)) {
+    if (!d) return io.toast('No draft here: d drafts a reply, w writes one.')
+    if (d.state === 'drafting' || d.state === 'posting') return io.toast(d.state === 'drafting' ? 'Claude is still drafting it.' : 'It is being posted.')
+    return k === 'p' ? io.post(key) : k === 'e' ? io.write(key) : io.discard(key)
   }
+  if (k === 'w') return io.write(key)
+  if (!th) return io.toast(k === 'f' ? 'Fix it is for a review thread; ? explains a comment.' : k === 'd' ? 'Drafting is for a review thread: w writes a reply here.' : 'Only a review thread can be resolved.')
+  if (k === 'f') return io.ask({ kind: 'fix', key })
+  if (k === 'd') return io.draft(key)
+  if (th.isResolved) return io.toast('This thread is resolved already.')
+  io.resolve(key)
+}
+
+// ---- Asking Claude: one part of the PR (review-ask.ts) ---------------------------------------------
+
+/** The diff of a file in the PR. */
+const patchOf = (v: View, path: string) => files(v).find(f => f.path === path)?.patch
+
+/** What `? explain`, `✎ fix it`, `? explain failure`, `? review this PR` or `?` on picked lines asks, with its parts; or why it can't. */
+export async function buildAsk(v: View, what: AskWhat, gh: Gh): Promise<Ask | { error: string }> {
+  const pr = v.pr
+  if (!pr) return { error: 'The PR is still loading.' }
+  const ref = prRef(pr)
+  if (what.kind === 'review') {
+    if (!v.files) return { error: 'The changes are still loading.' }
+    return { title: '? review this PR', prompt: 'Review this PR', parts: wholeParts(pr, files(v)), pr: ref }
+  }
+  if (what.kind === 'lines') {
+    const pick = v.pick
+    const p = pick ? patchOf(v, pick.path) : undefined
+    if (!pick || !p) return { error: 'Pick lines first: click a line number (Shift+click or drag for more).' }
+    const all = flat(p)
+    const lo = Math.min(pick.a, pick.b)
+    const hi = Math.max(pick.a, pick.b)
+    const nums = all.slice(lo, hi + 1).map(x => (x.l.kind === '-' ? x.l.old : x.l.new) ?? 0)
+    const n = hi - lo + 1
+    const picked = nums.length > 1 ? `${nums[0]}–${nums.at(-1)}` : `${nums[0]}`
+    const part = diffPart(pick.path, p, lo, hi, 3, { detail: `picked ${picked}`, about: `the user picked ${n === 1 ? `line ${picked}` : `lines ${picked}`}; the rest are around them` })
+    return { title: '? ask about lines', prompt: n === 1 ? 'Explain this line' : 'Explain these lines', parts: [part], pr: ref }
+  }
+  if (what.kind === 'failure') {
+    const check = pr.checks.find(c => c.url === what.url)
+    const log = v.logs.get(what.url)
+    if (!check || !log || !('lines' in log) || !log.all) return { error: 'The check\'s log isn\'t here: r loads it again.' }
+    const parts = await failureParts(check, { all: log.all, at: log.at ?? 0 }, pr, files(v), gh, v.cwd)
+    return { title: '? explain failure', prompt: `Why does ${check.name} fail?`, parts, pr: ref }
+  }
+  const key = what.key
+  if (key.startsWith('c:')) {
+    const n = v.talk?.comments.find((x, i) => `c:${x.url || i}` === key)
+    if (!n) return { error: 'That comment is gone: r loads the PR again.' }
+    if (what.kind === 'fix') return { error: 'Fix it is for a review thread.' }
+    return { title: '? explain', prompt: 'Explain this comment', parts: [commentPart(n, pr.author)], pr: ref }
+  }
+  const th = v.talk?.threads.find(x => `t:${x.id}` === key)
+  if (!th) return { error: 'That thread is gone: r loads the PR again.' }
+  const parts = threadParts(th, patchOf(v, th.path), pr.author)
+  if (what.kind === 'explain') return { title: '? explain', prompt: 'Explain this thread', parts, pr: ref }
+  if (v.onBranch !== true)
+    return { error: v.onBranch === undefined ? 'Still checking which branch this folder is on: try again in a moment.' : `To have Claude fix it here, check out the PR's branch first: gh pr checkout ${pr.number}. clued never checks it out for you.` }
+  return { title: '✎ fix it', prompt: 'Fix what this thread asks for', parts, pr: ref, fix: true }
+}
+
+// ---- Picking lines with the mouse --------------------------------------------------------------------
+
+/**
+ * A press on the review's chat area, `row` rows under its top (the pinned bar is row 0) and `col`
+ * cells in: on a diff row's line number it picks that line (`start`); Shift+click (`extend`) or a
+ * drag (`drag`) takes the picked lines to the row under the pointer, in the same file. True when it
+ * was a pick (so it doesn't select text).
+ */
+export function pickAt(v: View, row: number, col: number, how: 'start' | 'extend' | 'drag'): boolean {
+  const c = row >= 1 ? v.layout?.code.get(v.from + row - 1) : undefined
+  if (how === 'drag') {
+    if (c && v.pick && c.path === v.pick.path && v.pick.b !== c.idx) {
+      v.pick.b = c.idx
+      v.version++
+    }
+    return true
+  }
+  if (!c || (how === 'start' && col > c.gw)) return false
+  if (how === 'extend' && v.pick?.path === c.path) v.pick.b = c.idx
+  else v.pick = { path: c.path, a: c.idx, b: c.idx }
+  delete v.notice
+  v.version++
+  return true
+}
+
+// ---- To GitHub: a reply posted, a thread resolved, after y -------------------------------------------
+
+export type PostIo = { gh: Gh; draw: () => void; toast: (text: string) => void }
+
+/** Opens the question before posting a draft (`post`) or resolving a thread; asks gh who you are first, once. */
+export async function openConfirm(v: View, kind: 'post' | 'resolve', key: string, io: PostIo): Promise<void> {
+  const pr = v.pr
+  if (!pr) return io.toast('The PR is still loading.')
+  if (kind === 'post') {
+    const d = v.drafts.get(key)
+    if (!d || !draftText(d).trim() || d.state === 'drafting' || d.state === 'posting') return io.toast(d?.state === 'drafting' ? 'Claude is still drafting it.' : 'No draft to post here.')
+  } else {
+    const th = v.talk?.threads.find(x => `t:${x.id}` === key)
+    if (!th) return io.toast('That thread is gone: r loads the PR again.')
+    if (th.isResolved) return io.toast('This thread is resolved already.')
+  }
+  const c: Confirm = { kind, key, ...(v.login ? { login: v.login } : {}) }
+  v.confirm = c
+  v.sel = key
+  v.version++
+  io.draw()
+  if (v.login) return
+  const me = await whoAmI(io.gh, pr.url, v.cwd)
+  if (v.confirm !== c) return
+  if ('login' in me) v.login = c.login = me.login
+  else c.error = `Couldn't ask gh who you are: ${me.error}`
+  v.version++
+  io.draw()
+}
+
+/** y: the draft posted (or the thread resolved), then the comments loaded again; n: nothing goes. A failure keeps the draft, with gh's words. */
+export async function answerConfirm(v: View, yes: boolean, io: PostIo): Promise<void> {
+  const c = v.confirm
+  if (!c || c.busy) return
+  if (!yes || c.error || !c.login || !v.pr) {
+    delete v.confirm
+    v.version++
+    if (!yes) io.toast(c.kind === 'post' ? 'Not posted: the draft stays here.' : 'Not resolved.')
+    return io.draw()
+  }
+  const pr = v.pr
+  c.busy = true
+  v.version++
+  io.draw()
+  let r: { ok: true } | { error: string }
+  const d = v.drafts.get(c.key)
+  if (c.kind === 'post') {
+    if (!d) r = { error: 'The draft is gone.' }
+    else {
+      d.state = 'posting'
+      const body = draftText(d).trim()
+      r = await postReply(io.gh, pr, c.key.startsWith('t:') ? { thread: c.key.slice(2) } : { conversation: true }, body, v.cwd)
+    }
+  } else r = await resolveThread(io.gh, pr.url, c.key.slice(2), v.cwd)
+  delete v.confirm
+  v.version++
+  if ('error' in r) {
+    if (d && c.kind === 'post') {
+      d.state = 'failed'
+      d.error = `Couldn't post it: ${r.error}`
+    } else v.notice = { key: c.key, text: `Couldn't resolve it: ${r.error}` }
+    io.toast(c.kind === 'post' ? 'Not posted: gh said why, under the draft.' : 'Not resolved: gh said why, under the thread.')
+    return io.draw()
+  }
+  if (c.kind === 'post') v.drafts.delete(c.key)
+  io.toast(c.kind === 'post' ? `Posted to GitHub as @${c.login}.` : `Resolved on GitHub as @${c.login}.`)
+  io.draw()
+  await loadTalk(v, pr, io)
+}
+
+/** ✕ discard: the draft goes (nothing was posted). */
+export function discardDraft(v: View, key: string) {
+  if (!v.drafts.delete(key)) return
+  if (v.confirm?.key === key) delete v.confirm
+  v.version++
 }

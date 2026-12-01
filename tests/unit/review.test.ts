@@ -42,7 +42,7 @@ import {
   since,
   tally,
   toggleViewed,
-  unseenSpans,
+  seenSpans,
   viewedKey,
 } from '../../app/review.ts'
 import type { Acts, Gh, KeyIo, Ref, View } from '../../app/review.ts'
@@ -64,6 +64,12 @@ function acts(log: string[] = []): Acts {
     goThread: k => log.push(`thread ${k}`),
     toggleViewed: i => log.push(`viewed ${i}`),
     close: () => log.push('close'),
+    ask: w => log.push(`ask ${JSON.stringify(w)}`),
+    draft: k => log.push(`draft ${k}`),
+    write: k => log.push(`write ${k}`),
+    post: k => log.push(`post ${k}`),
+    resolve: k => log.push(`resolve ${k}`),
+    discard: k => log.push(`discard ${k}`),
   }
 }
 
@@ -204,7 +210,7 @@ describe('the layout', () => {
     assert.equal(bars.length, 5)
     assert.match(text[1]!, /^Add discount codes {2}#152$/)
     assert.match(text[2]!, / A {2}alice {2}author {3}discount-codes → main · ● open · \+75 −3 in 5 files/)
-    assert.match(text[3]!, /^Reviews {2}carol ✓ approved · bob ✎ changes requested$/)
+    assert.match(text[3]!, /^Reviews {2}carol ✓ approved · bob ✎ changes requested +\? review this PR$/)
     assert.ok(text.some(l => /^▾ Description +alice · 3h ago$/.test(l)))
     assert.ok(text.some(l => l.startsWith('│  • stacking two codes on one cart')))
     assert.ok(text.some(l => /^Checks +1 failing · 1 running · 1 passed$/.test(l)))
@@ -283,11 +289,11 @@ describe('the layout', () => {
     const d = ready({ isDraft: true, latestReviews: [{ author: { login: 'dan' }, state: 'COMMENTED' }, { author: { login: 'eve' }, state: 'DISMISSED' }], reviewRequests: [{ login: 'fay' }] })
     const t2 = layout(d, 120, NOW, acts()).lines.map(plain)
     assert.ok(t2.some(l => l.includes('◌ draft')))
-    assert.ok(t2.some(l => l === 'Reviews  dan commented · eve dismissed · waiting on fay'))
+    assert.ok(t2.some(l => /^Reviews {2}dan commented · eve dismissed · waiting on fay +\? review this PR$/.test(l)))
     const c = ready({ state: 'CLOSED', latestReviews: [] })
     const t3 = layout(c, 120, NOW, acts()).lines.map(plain)
     assert.ok(t3.some(l => l.includes('● closed')))
-    assert.ok(t3.some(l => l === 'Reviews  none yet'))
+    assert.ok(t3.some(l => /^Reviews {2}none yet +\? review this PR$/.test(l)))
   })
   test('the description folds with a click on its head; a check opens its page', () => {
     const log: string[] = []
@@ -399,7 +405,7 @@ describe('the header and the footer', () => {
     v.picker = { q: '', at: 0 }
     assert.match(plain(footerLine(v, 120, true)), /^↑↓ choose · Enter go to it · Esc close/)
     assert.match(plain(footerLine(newView({ arg: '' }, '/tmp'), 80, false)), /^r try again +Esc back$/)
-    assert.equal(plain(unseenSpans()), '◌ Claude hasn’t seen this PR')
+    assert.equal(plain(seenSpans([])), '◌ Claude hasn’t seen this PR')
     assert.equal(plain(row(10, [{ text: 'a' }], [{ text: 'b' }])), 'a        b')
   })
 })
@@ -492,6 +498,9 @@ describe('keys', () => {
       goOverview: () => ((v.top = 0), log.push('overview')),
       toast: t => log.push(`toast ${t}`),
       refresh: () => log.push('refresh'),
+      saveWriting: () => log.push('save'),
+      cancelWriting: () => log.push('cancel'),
+      answer: y => log.push(`answer ${y}`),
       viewedPath: '/dev/null/x',
     }
   }
@@ -623,7 +632,12 @@ describe('load: the PR through gh, in the background', () => {
     // Drawn: loading, the overview, the comments, the log, the diff.
     assert.equal(draws, 5)
     assert.equal(v.talk!.threads.length, 4)
-    assert.deepEqual(v.logs.get('https://github.com/acme/shop/actions/runs/2/job/3'), { lines: ['FAIL test/checkout.test.ts › keeps a code through its last day', '  Expected: false   Received: true', '  at test/checkout.test.ts:24:41'], step: 'npm test' })
+    const got = v.logs.get('https://github.com/acme/shop/actions/runs/2/job/3') as { lines: string[]; step: string; all: string[]; at: number }
+    assert.deepEqual(got.lines, ['FAIL test/checkout.test.ts › keeps a code through its last day', '  Expected: false   Received: true', '  at test/checkout.test.ts:24:41'])
+    assert.equal(got.step, 'npm test')
+    // The whole log too (blank lines off), and where its failure starts: for ? explain failure.
+    assert.equal(got.all.length, 8)
+    assert.equal(got.all[got.at], 'FAIL test/checkout.test.ts › keeps a code through its last day')
     assert.deepEqual([...v.viewed], ['src/types.ts'])
     assert.equal(v.files!.length, 5)
     chatArea(v, 100, 20, NOW, acts(), '⠋')

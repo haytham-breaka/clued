@@ -28,6 +28,12 @@ function acts(log: string[] = []): Acts {
     goThread: k => log.push(`thread ${k}`),
     toggleViewed: i => log.push(`viewed ${i}`),
     close: () => log.push('close'),
+    ask: w => log.push(`ask ${JSON.stringify(w)}`),
+    draft: k => log.push(`draft ${k}`),
+    write: k => log.push(`write ${k}`),
+    post: k => log.push(`post ${k}`),
+    resolve: k => log.push(`resolve ${k}`),
+    discard: k => log.push(`discard ${k}`),
   }
 }
 
@@ -128,7 +134,7 @@ describe('a failing check\'s log', () => {
   })
   const lines = (...ls: string[]) => ls.map(text => ({ step: 'test', text }))
   test('the failure: FAIL and what was expected and received, where', () => {
-    assert.deepEqual(failureLines(logLines(RUN_LOG)), { lines: ['FAIL test/checkout.test.ts › keeps a code through its last day', '  Expected: false   Received: true', '  at test/checkout.test.ts:24:41'], step: 'npm test' })
+    assert.deepEqual(failureLines(logLines(RUN_LOG)), { lines: ['FAIL test/checkout.test.ts › keeps a code through its last day', '  Expected: false   Received: true', '  at test/checkout.test.ts:24:41'], step: 'npm test', at: 3 })
   })
   test('TAP\'s not ok, ✗, an AssertionError, a Python traceback; the common indent off', () => {
     assert.deepEqual(failureLines(lines('ok 1 - adds', 'not ok 2 - removes', '  ---', '  expected: 2', '  actual: 3', '  ...', 'ok 3')).lines, ['not ok 2 - removes', '  expected: 2', '  actual: 3'])
@@ -140,7 +146,7 @@ describe('a failing check\'s log', () => {
   })
   test('no sign at all: the last three lines before it gave up; nothing: no lines', () => {
     assert.deepEqual(failureLines(lines('##[group]Run make', 'one', 'two', 'three', 'four', '##[error]Process completed with exit code 2.')).lines, ['two', 'three', 'four'])
-    assert.deepEqual(failureLines([]), { lines: [] })
+    assert.deepEqual(failureLines([]), { lines: [], at: 0 })
   })
   test('fetchLog: the job\'s log through gh; gh failing; not an Actions check; a log with nothing in it', async () => {
     const calls: string[][] = []
@@ -211,12 +217,14 @@ describe('threads in the files', () => {
     // An open one: a blank row, ▾ on its first head, the rule down its left, the replies.
     const i18 = co.findIndex(l => /^ 18 \+/.test(l))
     assert.deepEqual(co.slice(i18 + 1, i18 + 7).map(l => l.trimEnd()), ['', '      ▾  B  bob · 2h ago', '      │     This breaks when the code is expired; we should check validUntil.', '      │', '      │  A  alice  author  · 1h ago', '      │     Good catch. Is validUntil inclusive, or does the code end at midnight?'])
-    assert.match(co[i18 + 8]!, /^ 19 \+ }/)
+    // Then its actions, under a blank row.
+    assert.deepEqual(co.slice(i18 + 7, i18 + 10).map(l => l.trimEnd()), ['      │', '      │     ? explain · ✎ fix it · ↩ draft a reply · ✓ resolve', '      │'])
+    assert.match(co[i18 + 10]!, /^ 19 \+ }/)
     assert.match(sec(co, /^ 45 \+/)[2]!, /▾ {2}B {2}bob · 50m ago/)
     const cart = sec(ls, /◂ src\/cart\.ts/, /◂ src\/types\.ts/)
     const left = cart.findIndex(l => /^ 22 - {3}return/.test(l))
     assert.match(cart[left + 2]!, /▾ {2}C {2}carol · 2h ago/)
-    assert.match(cart[left + 5]!, /^ 22 \+ {3}const items/)
+    assert.match(cart[left + 7]!, /^ 22 \+ {3}const items/)
     const types = sec(ls, /◂ src\/types\.ts/, /◂ src\/discounts\.ts/)
     assert.match(types[1]!, /^ {5}▸ {2}B {2}bob {2}outdated · line 5 {2}Should codeError live on the cart at all\?/)
     assert.match(types[2]!, /⋯ line 4 ⋯/)
@@ -355,7 +363,7 @@ describe('the conversation', () => {
 
 describe('keys: n N c C', () => {
   function io(v: View, log: string[]): KeyIo {
-    return { ...acts(log), toast: t => log.push(`toast ${t}`), refresh: () => log.push('refresh'), viewedPath: '/dev/null/x' }
+    return { ...acts(log), toast: t => log.push(`toast ${t}`), refresh: () => log.push('refresh'), viewedPath: '/dev/null/x', saveWriting: () => log.push('save'), cancelWriting: () => log.push('cancel'), answer: y => log.push(`answer ${y}`) }
   }
   const none = { permission: false, ask: false }
   test('n and N go through them in screen order, each in view; the ends say so', () => {

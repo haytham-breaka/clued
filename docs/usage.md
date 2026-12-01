@@ -133,7 +133,29 @@ A ```` ```diff ```` block that isn't a unified diff, for example a few `-` and `
 - **The panel** shows the PR instead of your messages while the review is open: the overview, the files with their `+/−` and 💬 (the one you are in marked `▸`, the viewed ones `✓`), the review threads (`● checkout.ts:18 bob  open`, the resolved ones last), and the checks. A click goes to one.
 - `[` and `]` go to the previous and next file, `o` to the overview, Ctrl+P opens a picker to go to a file by typing a few letters of its path. `g` opens the PR on GitHub, `r` loads it again (staying where you were), Esc goes back to the chat. `/review` again opens the review you left, where you left it.
 
-Nothing about the PR goes to Claude: not in your messages, not in its instructions. The status line says so (`◌ Claude hasn't seen this PR`).
+### Asking Claude about one part of it
+
+Nothing about the PR goes to Claude until you ask about one part of it, and then only that part. The status line says what Claude has seen so far: `◌ Claude hasn't seen this PR`, then `◉ Claude has seen: test (macos) log · test/checkout.test.ts 12–30` (cut with `+N more` when long; the panel's **Claude has seen** section lists it all). It adds up for that PR, and is kept with the session.
+
+- **Asking** switches to the chat, with the question ready in the box (`Why does test (macos) fail?`), the box's label saying what it is (`? explain failure · PR #152`), and a line over it saying exactly what will go: `📎 will attach test (macos) log, 8 lines · test/checkout.test.ts 12–30 · nothing else from the PR`. Edit the words or keep them: Enter sends. Esc (or `← back to the review`) drops it, nothing sent. The message in the chat keeps that line, under `asked from the review of PR #152`.
+- **What each ask sends:**
+  - `? explain` on a thread: its comments and the diff around its line (6 lines each side, in its hunk).
+  - `? explain` on a comment in the conversation: that comment.
+  - `? explain failure` under a failing check: about 40 lines of its log around the failure, and, when the log names a file:line (`at test/checkout.test.ts:24:41`), that file's lines around it: from the PR's diff, or from GitHub at the PR's head commit (`gh api …/contents`).
+  - `? review this PR`, on the overview's Reviews row: the one ask that sends the whole diff and the description (`📎 whole diff, 5 files · description`). Not the comments.
+  - **Lines:** click a line number in a diff to pick it, Shift+click or drag for more (in one file); they are marked `▌` and `◂ 4 lines picked`. `?` asks about them, with 3 lines around them. Esc clears them.
+  - `✎ fix it` on a thread: the same parts as `? explain`, and Claude is asked to make the change in this folder, with its usual permission mode for edits. Only when the session's folder is the PR's repository with its branch checked out; otherwise a line under the thread says to run `gh pr checkout 152` first. clued never checks anything out.
+- **After an ask**, the chat has `← back to the review` at its top, and the panel still shows the PR (a click goes back to the review, there). Esc with the box empty, or a click on `← back to the review`, opens the review where you were: the same place, folds and selection. What you write in the chat meanwhile goes as about the PR, with no part of it attached, and Claude is told which parts it has seen and not to fetch more of the PR itself.
+
+### Replies, drafts and resolving
+
+Every open thread has `? explain · ✎ fix it · ↩ draft a reply · ✓ resolve` under it; the newest comment in the conversation (or the one selected) has `↩ reply · ? explain`.
+
+- `↩ draft a reply` has Claude draft one aside, as `/btw` does (the thread and its diff go, and count in "Claude has seen"). It shows under the thread as `✻ Claude · draft reply · not posted`, with `↑ post · ✎ edit · ✕ discard`.
+- `↩ reply` (or `w`) is yours: write it in the box (a reply to a comment starts with `@name`), Enter keeps it under the thread or comment as `you · draft · not posted`, Esc drops it. `✎ edit` opens a draft in the box again.
+- `↑ post` and `✓ resolve` always ask first, under the thread and in the footer: `Post this reply to GitHub as @alice? y / n` (who you are comes from `gh api user`). Only `y` goes ahead; `n` or Esc doesn't. A reply to a thread goes with `gh api graphql` (addPullRequestReviewThreadReply), one to the conversation as a PR comment (`gh api …/issues/N/comments`), a resolve with `resolveReviewThread`. Once done, the comments load again; when gh fails, its words show under the draft, and the draft stays.
+
+Nothing is ever posted or resolved without that `y`.
 
 ## Setup: the optional extras
 

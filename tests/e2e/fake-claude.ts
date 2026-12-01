@@ -934,6 +934,12 @@ async function sideAnswer(m: Msg) {
     process.exit(3)
   }
   if (m.text.includes('slowly')) await release('btw')
+  // A reply /review asks Claude to draft: its words, plain, as they would be posted.
+  if (m.text.startsWith('Draft a reply to this review thread')) {
+    const text = m.text.includes('validUntil') ? 'Good catch: I will check validUntil before applying the code, and add a test for the last day.' : 'Thanks, I will take a look.'
+    say(text)
+    return result({ result: text })
+  }
   const file = `${process.env.HOME}/.claude/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${resumed}.jsonl`
   const seen = resumed && existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(l => l.includes('"type":"user"')).length : 0
   const text = resumed ? `Side answer to “${m.text}”: I can see ${seen} messages of ${resumed}.` : `Side answer to “${m.text}”: there is no conversation yet.`

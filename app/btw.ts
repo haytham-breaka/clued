@@ -82,11 +82,13 @@ export class Btw {
   /**
    * Asks `question` aside; `after` is the chat's last message key ('' when there is none). A session
    * Claude Code hasn't written yet has nothing to fork: the question goes to a fresh Claude Code.
+   * `note`: what the side Claude reads with it, instead of /btw's; `hidden`: the answer isn't drawn in the chat.
    */
-  ask(question: string, at: { sessionId: string; model: string; cwd: string; after: string }): Aside {
+  ask(question: string, at: { sessionId: string; model: string; cwd: string; after: string }, opts: { note?: string; hidden?: boolean } = {}): Aside {
     const sessionId = at.sessionId && existsSync(`${projectDir(at.cwd)}/${at.sessionId}.jsonl`) ? at.sessionId : ''
     const a: Aside = { id: this.next++, question, answer: '', state: 'asking', after: at.after, forked: !!sessionId }
-    this.asides.push(a)
+    // Hidden: not drawn in the chat (a reply /review drafts, shown in its thread).
+    if (!opts.hidden) this.asides.push(a)
     let streamed = ''
     let said = ''
     // Claude Code took the question in (its echo). A resumed session can end a turn of its own first,
@@ -138,7 +140,7 @@ export class Btw {
       this.changed()
     })
     this.live.set(a.id, side)
-    side.send(question, BTW_NOTE, [], uuid)
+    side.send(question, opts.note ?? BTW_NOTE, [], uuid)
     this.changed()
     return a
   }

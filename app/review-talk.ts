@@ -141,8 +141,11 @@ export function runOf(url: string | undefined): { run: string; job?: string } | 
   return m ? { run: m[1]!, ...(m[2] ? { job: m[2] } : {}) } : undefined
 }
 
-/** What a failing check's log says: the lines that show the failure, and the step it failed in. */
-export type Log = { lines: string[]; step?: string } | { error: string } | { loading: true }
+/**
+ * What a failing check's log says: the lines that show the failure, and the step it failed in; the
+ * log's lines (`all`, noise taken off) and where in them the failure starts (`at`), for `? explain failure`.
+ */
+export type Log = { lines: string[]; step?: string; all?: string[]; at?: number } | { error: string } | { loading: true }
 
 /** `gh run view --log-failed`'s lines: job, step and time taken off, colours too. */
 export function logLines(text: string, job?: string): { step: string; text: string }[] {
@@ -172,7 +175,7 @@ const DETAIL = /Expected|Received|\bexpected\b|\bactual\b|^\s+at\s|^\s+[-+]\s|as
  * assertion, ✗, not ok, an error…), then the lines after it that say more (Expected, Received, at …).
  * With none of those, the last lines before the step gave up. Indents kept, the common one taken off.
  */
-export function failureLines(lines: { step: string; text: string }[]): { lines: string[]; step?: string } {
+export function failureLines(lines: { step: string; text: string }[]): { lines: string[]; step?: string; at: number } {
   const rows = lines.filter(l => !NOISE.test(l.text))
   const real = rows.filter(l => !EXIT.test(l.text))
   let at = real.findIndex(l => STRONG.test(l.text))
@@ -187,7 +190,7 @@ export function failureLines(lines: { step: string; text: string }[]): { lines: 
   }
   const indent = Math.min(...picked.map(l => l.text.match(/^ */)![0].length))
   const step = (at >= 0 ? real[at]?.step : picked.at(-1)?.step) || undefined
-  return { lines: picked.map(l => clip(l.text.slice(indent), 300)), ...(step ? { step } : {}) }
+  return { lines: picked.map(l => clip(l.text.slice(indent), 300)), ...(step ? { step } : {}), at: Math.max(0, lines.indexOf(picked[0]!)) }
 }
 
 /** The failing lines of a GitHub Actions check (its job's, when the link names it), or why not. */
@@ -197,8 +200,9 @@ export async function fetchLog(gh: Gh, prUrl: string, check: { name: string; url
   if (!run || !repo) return { error: 'Not a GitHub Actions check: no log to show.' }
   const r = await gh(['run', 'view', run.run, '--log-failed', ...(run.job ? ['--job', run.job] : []), '-R', `${repo.host === 'github.com' ? '' : `${repo.host}/`}${repo.owner}/${repo.name}`], cwd)
   if (!r.ok) return { error: `Couldn't fetch the log${r.missing ? '' : `: ${clip(r.stderr.trim().split('\n').find(l => l.trim())?.replace(/^gh: /, '') || 'gh run view failed', 120)}`}` }
-  const found = failureLines(logLines(r.stdout, run.job ? undefined : check.name))
-  return found.lines.length ? found : { error: 'The log has no lines that say what failed.' }
+  const all = logLines(r.stdout, run.job ? undefined : check.name).filter(l => !NOISE.test(l.text))
+  const found = failureLines(all)
+  return found.lines.length ? { ...found, all: all.map(l => l.text) } : { error: 'The log has no lines that say what failed.' }
 }
 
 // ---- Drawing ----------------------------------------------------------------------------------

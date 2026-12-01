@@ -8,6 +8,7 @@ import { eachLine, eachLineBack, MAX_LINE, readText, wholeLine } from './jsonl.t
 import type { LineInfo } from './jsonl.ts'
 import { toolImages } from './tool-images.ts'
 import type { StepImage } from './tool-images.ts'
+import type { AskMark } from './review-ask.ts'
 import { emptyBoard, keyOf, reactionText, stripTag, tagIds } from '../hooks/model.ts'
 import type { Board } from '../types/index.d.ts'
 import type { ToolUse } from './claude.ts'
@@ -182,6 +183,10 @@ export type Kept = {
   effort?: string
   /** The images your messages were sent with, by turn key: `[image N]` in its text is the Nth file. */
   images?: Record<string, string[]>
+  /** Messages sent from /review, by turn key: the ask, its PR and what it attached (review-ask.ts). */
+  reviewAsks?: Record<string, AskMark[]>
+  /** What Claude has seen of each PR (by its link) in this session: the parts sent, in order. */
+  reviewSeen?: Record<string, string[]>
 }
 
 /**

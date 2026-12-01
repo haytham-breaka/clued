@@ -105,7 +105,7 @@ describe('/review: comments and threads', () => {
       let s = await app.waitFor(t => loaded(t) && t.includes('failed at "npm test"'))
       const c = chat(app, s).map(l => l.trimEnd())
       const k = c.findIndex(l => /✗ test \(macos\) {2}failed at "npm test" +3m 02s/.test(l))
-      assert.deepEqual(c.slice(k + 1, k + 5), ['    │ FAIL test/checkout.test.ts › keeps a code through its last day', '    │   Expected: false   Received: true', '    │   at test/checkout.test.ts:24:41', '    │ ↗ full log'])
+      assert.deepEqual(c.slice(k + 1, k + 5), ['    │ FAIL test/checkout.test.ts › keeps a code through its last day', '    │   Expected: false   Received: true', '    │   at test/checkout.test.ts:24:41', '    │ ? explain failure · ↗ full log   sends this log to Claude'])
       const v = c.findIndex(l => /^ Conversation +6 comments$/.test(l))
       assert.ok(v > k, c.join('\n'))
       assert.equal(c[v + 1], ' ▸ 3 earlier comments  carol, bob, alice')

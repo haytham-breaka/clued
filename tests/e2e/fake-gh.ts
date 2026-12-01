@@ -3,7 +3,10 @@
 // dir (pr.json, pr.diff, talk.json and talk-2.json for a second page of threads, run.log), so a test
 // can change them (a refresh) or make gh fail (gh-mode: auth, nopr, notgit, noremote, notfound, bad;
 // gh-talk-fails, gh-log-fails) or wait (gh-hold, gh-hold-diff, gh-hold-talk: until the file goes).
-// Every call is logged to gh.log, one line each. It never reaches GitHub.
+// For what /review sends to GitHub: `gh api user` (alice; gh-user-fails), a reply posted to a thread
+// or the conversation and a thread resolved (gh-post-fails makes them fail), and a file at the head
+// commit (`gh api -H … contents/<path>`, from files/<path>, else a 404). Every call is logged to gh.log,
+// one line each (a newline in it a space), so a test can tell nothing was posted. It never reaches GitHub.
 
 import { chmodSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -222,7 +225,14 @@ export function fakeGh(dir: string, opts: { json?: object; diff?: string; mode?:
     'case "$1 $2" in',
     `  "pr view") cat ${d}/pr.json ;;`,
     `  "pr diff") while [ -f ${d}/gh-hold-diff ]; do sleep 0.05; done; [ -f ${d}/gh-diff-fails ] && { echo 'HTTP 406: Sorry, the diff exceeded the maximum number of files (300).' >&2; exit 1; }; cat ${d}/pr.diff ;;`,
-    `  "api graphql") while [ -f ${d}/gh-hold-talk ]; do sleep 0.05; done; [ -f ${d}/gh-talk-fails ] && { echo 'gh: API rate limit exceeded' >&2; exit 1; }; case "$*" in *threads=P2*) cat ${d}/talk-2.json ;; *) cat ${d}/talk.json ;; esac ;;`,
+    `  "api user") [ -f ${d}/gh-user-fails ] && { echo 'HTTP 401: Bad credentials (https://api.github.com/user)' >&2; exit 1; }; echo '{"login":"alice","id":7}' ;;`,
+    `  "api graphql") case "$*" in`,
+    `      *addPullRequestReviewThreadReply*) [ -f ${d}/gh-post-fails ] && { echo 'GraphQL: Resource not accessible by integration (addPullRequestReviewThreadReply)' >&2; exit 1; }; echo '{"data":{"addPullRequestReviewThreadReply":{"comment":{"url":"https://github.com/acme/shop/pull/152#discussion_r9"}}}}'; exit 0 ;;`,
+    `      *resolveReviewThread*) [ -f ${d}/gh-post-fails ] && { echo 'GraphQL: Resource not accessible by integration (resolveReviewThread)' >&2; exit 1; }; echo '{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}'; exit 0 ;;`,
+    '    esac',
+    `    while [ -f ${d}/gh-hold-talk ]; do sleep 0.05; done; [ -f ${d}/gh-talk-fails ] && { echo 'gh: API rate limit exceeded' >&2; exit 1; }; case "$*" in *threads=P2*) cat ${d}/talk-2.json ;; *) cat ${d}/talk.json ;; esac ;;`,
+    `  "api -X") [ -f ${d}/gh-post-fails ] && { echo 'HTTP 403: Must have admin rights to Repository.' >&2; exit 1; }; echo '{"id":9,"html_url":"https://github.com/acme/shop/pull/152#issuecomment-9"}' ;;`,
+    '  "api -H") p="$*"; p="${p#*/contents/}"; p="${p%%\\?*}"; [ -f ' + d + '/files/"$p" ] && cat ' + d + '/files/"$p" || { echo \'HTTP 404: Not Found\' >&2; exit 1; } ;;',
     `  "run view") [ -f ${d}/gh-log-fails ] && { echo 'HTTP 410: logs have expired' >&2; exit 1; }; cat ${d}/run.log ;;`,
     '  *) echo "fake gh: $*" >&2; exit 1 ;;',
     'esac',

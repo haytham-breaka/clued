@@ -61,6 +61,16 @@ describe('btw', () => {
     assert.deepEqual(sides[1]!.sent, [['q2', BTW_NOTE]])
   })
 
+  test('a hidden aside (a draft reply from the review): its own note, not drawn in the chat, its answer still comes', () => {
+    const { btw, sides } = harness()
+    const a = btw.ask('Draft a reply', { sessionId: '', model: '', cwd: CWD, after: '' }, { note: 'DRAFT NOTE', hidden: true })
+    assert.deepEqual(sides[0]!.sent, [['Draft a reply', 'DRAFT NOTE']])
+    assert.deepEqual(btw.asides, [])
+    sides[0]!.emit({ kind: 'text', text: 'Good catch.' })
+    sides[0]!.emit(result('Good catch.'))
+    assert.deepEqual([a.state, a.answer], ['answered', 'Good catch.'])
+  })
+
   test('the answer streams, then settles; the app\'s markup goes; the Claude Code is closed', () => {
     const { btw, sides, draws } = harness()
     const a = btw.ask('what?', { sessionId: '', model: '', cwd: CWD, after: '' })
