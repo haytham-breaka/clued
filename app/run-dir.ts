@@ -11,7 +11,7 @@
 // /tmp/clued-<uid> instead, checked the same way; its .json says where.
 
 import { randomBytes } from 'node:crypto'
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from 'node:fs'
 import { connect } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -76,8 +76,18 @@ export type Entry = {
   startedAt: number
   attached: boolean
   sessionId?: string
+  /** The session's first message (its first line). */
   title?: string
+  /** working: Claude's turn, agents or background commands run; waiting: on you; done: replies came while no window had it. */
   state?: 'working' | 'waiting' | 'done' | 'idle'
+  /** Since when it is in that state. */
+  stateSince?: number
+  /** What it waits on you for: Claude's question, or what it asks permission for. */
+  waitText?: string
+  /** Replies not read yet. */
+  unread?: number
+  /** What runs, in words ("Claude's turn and 1 running agent"). */
+  busy?: string
   costUsd?: number
   lastChangeAt?: number
   /** The clued commit it runs. */
@@ -122,6 +132,65 @@ export function removeEntry(dir: string, e: Pick<Entry, 'hid' | 'sock'>, keepLog
   for (const p of [entryPath(dir, e.hid), e.sock, ...(keepLog ? [] : [logPath(dir, e.hid)])]) rmSync(p, { force: true })
 }
 
+const endedDir = (dir: string) => join(dir, 'ended')
+
+/**
+ * The entries of holders that ended without stopping (the machine restarted, one was killed), each
+ * once: `clued ls` shows them with how to open their session again. Read, then gone.
+ */
+export function ended(dir: string): Entry[] {
+  let names: string[]
+  try {
+    names = readdirSync(endedDir(dir))
+  } catch {
+    return []
+  }
+  const out: Entry[] = []
+  for (const n of names.filter(n => n.endsWith('.json'))) {
+    const e = readEntry(endedDir(dir), n.slice(0, -5))
+    if (e) out.push(e)
+    rmSync(join(endedDir(dir), n), { force: true })
+  }
+  return out.sort((a, b) => a.startedAt - b.startedAt)
+}
+
+/**
+ * One holder per session: run/by-session/<session id> holds the id of the holder that has it, made
+ * with O_EXCL. True when this holder has it now; a file left by a holder no longer running is taken over.
+ */
+export function claimSession(dir: string, sid: string, hid: string, isMine = (other: string) => other === hid): boolean {
+  if (!/^[\w-]{1,128}$/.test(sid)) return false
+  const d = join(dir, 'by-session')
+  ensureDir(d)
+  const p = join(d, sid)
+  for (let i = 0; i < 2; i++) {
+    try {
+      const fd = openSync(p, 'wx', 0o600)
+      writeSync(fd, hid)
+      closeSync(fd)
+      return true
+    } catch {
+      let other = ''
+      try {
+        other = readFileSync(p, 'utf8').trim()
+      } catch {}
+      if (isMine(other)) return true
+      const e = readEntry(dir, other)
+      if (e && pidAlive(e.pid)) return false
+      rmSync(p, { force: true })
+    }
+  }
+  return false
+}
+
+/** Gives the session up (as its holder stops), if this holder has it. */
+export function releaseSession(dir: string, sid: string, hid: string) {
+  const p = join(dir, 'by-session', sid)
+  try {
+    if (readFileSync(p, 'utf8').trim() === hid) rmSync(p, { force: true })
+  } catch {}
+}
+
 /** Whether a process with this pid is there (one of someone else's counts). */
 export function pidAlive(pid: number): boolean {
   try {
@@ -152,10 +221,23 @@ export async function isLive(e: Entry): Promise<boolean> {
   return pidAlive(e.pid) && (await canConnect(e.sock))
 }
 
-/** The holders that still run; the files of those that don't are removed. */
+/**
+ * The holders that still run. The files of those that don't are removed; one that had a session is
+ * kept as ended (see ended()), for `clued ls` to say once how to open it again.
+ */
 export async function sweep(dir: string): Promise<Entry[]> {
   const all = entries(dir)
   const live = await Promise.all(all.map(isLive))
-  all.forEach((e, i) => live[i] || removeEntry(dir, e))
+  all.forEach((e, i) => {
+    if (live[i]) return
+    if (e.sessionId) {
+      try {
+        ensureDir(endedDir(dir))
+        writeAtomic(join(endedDir(dir), `${e.hid}.json`), JSON.stringify({ ...e, token: '' }), 0o600)
+      } catch {}
+      releaseSession(dir, e.sessionId, e.hid)
+    }
+    removeEntry(dir, e)
+  })
   return all.filter((_, i) => live[i])
 }

@@ -208,9 +208,19 @@ GitHub takes images only by a drop or a paste on its page, so they aren't in the
 
 From the shell, `clued feedback [text]` asks for the same in turn (the description and the images end with an empty line), prints the diagnostics and asks whether they go, prints the preview under the same warning (and asks again for what it flags), and opens the page after a `y`.
 
-## Keeping it running in the background (to try)
+## Keeping it running in the background
 
-Set `CLUED_BACKGROUND=1` before you start clued to try it: the app then runs in a process of its own, and the window shows it. Closing the window (or an SSH connection dropping) leaves the session running, Claude's turn included, and `clued attach <id>` in any window brings it back, drawn for that terminal. The id is in the line clued prints as it leaves a window, and in `~/.clued/run/`. A second window attaching takes the session from the first, which gets its terminal back with a word on where clued went. `/exit` stops the session, as before. It isn't on by default yet; the commands to list and stop sessions running in the background come with it.
+clued runs each session in a process of its own, and the window shows it. Closing the window (or an SSH connection dropping) leaves the session running, Claude's turn, agents and background commands included, and you get a notification when Claude asks you something or wants a permission, as you would with the window open (the system's notification, since there's no terminal to post it).
+
+- **Coming back:** `clued` in the session's folder brings it back, drawn for that terminal, with everything that happened meanwhile. With several sessions running in that folder it asks which one (`1`, `2`…, `n` for a new one, Esc for none); with none it starts a new session, as before. `clued new` always starts a new one. `clued -c` comes back to the folder's last session when it is running, and `clued --resume <id>` to that session; otherwise they open it as before. `clued attach <id>` brings one back from any folder.
+- **Leaving:** `/exit` (or Ctrl+C twice, or Ctrl+D in an empty box) while Claude works shows a card: what is running and on which message, and `Keep running (k)`, `Stop it (s)`, `Cancel (Esc)`. Enter does nothing there, so a stray Enter never chooses for you. When nothing runs, `/exit` stops the session at once, as before. `/detach` leaves the window and keeps the session running, busy or not. Either way the shell says it in three lines: what keeps running, that you'll be notified, and how to come back, list or stop it.
+- **`clued ls`:** the sessions running in the background, one row each: their state (`waiting on you`, with the question under it; `working`; `done`, with how many replies you haven't read; `idle`), for how long, the folder, the title (your first message), the cost, and an id. `in a window` marks one a window shows now. A session that stopped without a word (the machine restarted, say) shows once as `ended`, with the `clued --resume` that opens it again. `clued ls --json` gives the same as JSON.
+- **`clued stop <id>`:** stops one. While Claude works or waits on you it asks first (`[y/N]`); its chat stays, and `clued --resume` opens it again. The id is the one `clued ls` shows, or the start of the session's id.
+- **One window at a time:** a second window bringing a session back takes it from the first, which gets its terminal back with `clued moved to another window: clued here takes it back`. A session runs in one process only: `clued --resume` of one that runs comes back to it rather than opening it twice.
+- **`/reload`** starts the session's process again on the same session, and the window stays on it.
+- `CLUED_BACKGROUND=off` before you start clued runs it in the window, as before: closing the window then stops it.
+
+The sessions running in the background are listed in `~/.clued/run/`, each with its log (errors only, never what you or Claude wrote).
 
 ## Updates
 

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # clued: a chat app on top of a real Claude Code session (run headless underneath).
-#   clued                 new session          clued -c           continue the last one
+#   clued                 this folder's session running in the background, else a new one
+#   clued new             a new session        clued -c           continue the last one
 #   clued --resume [id]   pick or open one     any other flag     passed to claude
+#   clued ls              the sessions running in the background     clued stop <id>  stop one
+#   clued attach <id>     one of them, from any folder
 #   clued setup           install the optional extras (y/N for each)   clued setup --check  only their status
 #   clued feedback [text]  report a bug or suggest an idea: a preview, then GitHub's new-issue page opens for you to submit (clued bug too)
 #   clued update [main|release]  update to the newest release (or every change on main), print what changed
@@ -37,14 +40,25 @@ cache=()
 if [ -z "${NODE_COMPILE_CACHE:-}" ]; then
   cache=(NODE_COMPILE_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/clued/node" CLUED_COMPILE_CACHE=1)
 fi
-# CLUED_BACKGROUND=1 (to try it; not yet the default): the app keeps running in the background, in a
-# process of its own, and this window attaches to it (app/attach.ts); closing the window leaves it
-# running, and `clued attach <id>` brings it back. Exit 76: it couldn't start there, so it runs here.
-if [ "${CLUED_BACKGROUND:-}" = 1 ]; then
-  env ${cache[@]+"${cache[@]}"} node --no-warnings "$here/app/attach.ts" ${args[@]+"${args[@]}"}
-  code=$?
-  [ "$code" -eq 76 ] || exit "$code"
-fi
+# Sessions keep running in the background (CLUED_BACKGROUND=off: not): the app runs in a process of
+# its own, and this window attaches to it (app/attach.ts). Closing the window, or /detach, leaves it
+# running; `clued` in its folder brings it back. Exit 76: it couldn't start there, so it runs here.
+# clued ls, stop and attach work either way, for the sessions running in the background.
+case "${1:-}" in
+  ls|stop|attach) exec env ${cache[@]+"${cache[@]}"} node --no-warnings "$here/app/attach.ts" "$@" ;;
+esac
+case "${CLUED_BACKGROUND:-on}" in
+  off|0|no|false)
+    # `clued new`: a new session, as plain `clued` is here.
+    case "${1:-}" in new|-n) args=("${args[@]:1}") ;; esac
+    ;;
+  *)
+    env ${cache[@]+"${cache[@]}"} node --no-warnings "$here/app/attach.ts" ${args[@]+"${args[@]}"}
+    code=$?
+    [ "$code" -eq 76 ] || exit "$code"
+    case "${1:-}" in new|-n) args=("${args[@]:1}") ;; esac
+    ;;
+esac
 while true; do
   env ${cache[@]+"${cache[@]}"} node --no-warnings "$here/app/main.ts" ${args[@]+"${args[@]}"}
   code=$?

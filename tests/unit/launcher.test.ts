@@ -44,7 +44,7 @@ function sandbox() {
     symlinkSync(join('..', 'real', name), join(dir, 'links', name))
   }
   const run = (name: string, args: string[] = [], env: Record<string, string> = {}) => {
-    const r = spawnSync(join(dir, 'links', name), args, { encoding: 'utf8', cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, ...env } })
+    const r = spawnSync(join(dir, 'links', name), args, { encoding: 'utf8', cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, CLUED_BACKGROUND: 'off', ...env } })
     const calls = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []
     rmSync(log, { force: true })
     return { status: r.status, stderr: r.stderr, calls }
@@ -85,6 +85,27 @@ describe(`launchers (${execFileSync(BASH, ['-c', 'echo "bash $BASH_VERSION"'], {
       s.run('clued', [], { XDG_CACHE_HOME: '/tmp/xdg' })
       s.run('clued', [], { NODE_COMPILE_CACHE: '/tmp/mine' })
       assert.deepEqual(s.envs(), ['/tmp/xdg/clued/node|1', '/tmp/mine|'])
+    } finally {
+      s.done()
+    }
+  })
+
+  test('by default clued runs the background client; CLUED_BACKGROUND=off runs the app; ls, stop and attach go to the client either way', () => {
+    const s = sandbox()
+    try {
+      const ATTACH = `node [--no-warnings] [${REPO}/app/attach.ts]`
+      // The tests' sandbox sets it off: '' is the default.
+      let r = s.run('clued', [], { CLUED_BACKGROUND: '' })
+      assert.deepEqual(r.calls, [ATTACH])
+      for (const off of ['off', '0']) assert.deepEqual(s.run('clued', ['new', '--model', 'opus'], { CLUED_BACKGROUND: off }).calls, [`${MAIN} [--model] [opus]`])
+      for (const cmd of [['ls', '--json'], ['stop', 'abcd'], ['attach', 'abcd']]) {
+        r = s.run('clued', cmd, { FAKE_ATTACH_EXIT: '3' })
+        assert.equal(r.status, 3)
+        assert.deepEqual(r.calls, [`${ATTACH} ${cmd.map(c => `[${c}]`).join(' ')}`])
+      }
+      // `clued new` that can't run in the background: a new session in the window.
+      r = s.run('clued', ['new'], { CLUED_BACKGROUND: '', FAKE_ATTACH_EXIT: '76' })
+      assert.deepEqual(r.calls, [`${ATTACH} [new]`, MAIN])
     } finally {
       s.done()
     }

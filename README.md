@@ -46,11 +46,15 @@ Optionally, last: `clued setup` installs the extras clued can use, each after a 
 
 ```bash
 cd ~/code/my-project
-clued                  # new session in this folder
+clued                  # this folder's session running in the background, else a new one
+clued new              # a new session in this folder
 clued -c               # continue this folder's last session
 clued --resume         # pick a session
 clued --model opus     # any other flag goes to claude
+clued ls               # the sessions running in the background
 ```
+
+Closing the window leaves the session running in the background, Claude's work included: `clued` in the same folder brings it back. `/exit` while Claude works asks first: `k` keeps it running, `s` stops it ([details](docs/usage.md#keeping-it-running-in-the-background)).
 
 ### Try it in 30 seconds
 
@@ -112,7 +116,7 @@ The method, every table and the earlier results are in [eval/RESULTS.md](eval/RE
 
 **Where is my data?** The conversation stays in Claude Code's session files, as it always does. clued keeps its own files in `~/.clued/`: per session, the links between messages and replies, read marks, reactions and saved messages; your panel settings; `sent.log`, a log of every message you send, with its hidden note, kept for 7 days and at most 5 MB; and the images you paste. A pasted image is deleted once it is 30 days old and no message was sent with it; one a message was sent with stays, so its `[image N]` still opens it. In Windows Terminal, clued also sets up a small click handler for your Windows user, so a click opens the right tab (`/notify uninstall` removes it). `/setup` installs nothing until you say yes, and says first what it writes: the diagram tool through npm, the diagram-design skill in `~/.claude/skills` (a pinned copy, checked) with its profiles in `~/.diagram-design`, and Playwright in a venv of its own when no Python has it, and in Windows Terminal a font for your Windows user and its font face in Windows Terminal's settings (backed up first). There's no telemetry. Notifications show Claude's question, so `/notify off` if your screen is shared. Details in [docs/architecture.md](docs/architecture.md#what-clued-keeps-in-clued).
 
-**What happens to agents, background commands and scheduled jobs on exit or `/reload`?** They run inside Claude Code, so they stop with it. A background agent that was cut off shows ■ stopped, with ▶ continue to have Claude resume it. Background commands show as stopped, with ↻ run again. Scheduled jobs that live only in memory end; durable ones and cloud routines may still run. Messages still in queue are held again when you open the session.
+**What happens to agents, background commands and scheduled jobs when I close the window, exit or `/reload`?** Closing the window, `/detach`, or `k` on the card `/exit` shows while Claude works, keeps the session running in the background, Claude Code with it: agents, background commands and in-memory jobs go on, and `clued` in the folder brings it back. Stopping the session (`s` on that card, `/exit` when nothing runs, `clued stop <id>`) or a `/reload` stops Claude Code, and they run inside it, so they stop with it. A background agent that was cut off shows ■ stopped, with ▶ continue to have Claude resume it. Background commands show as stopped, with ↻ run again. Scheduled jobs that live only in memory end; durable ones and cloud routines may still run. Messages still in queue are held again when you open the session.
 
 **Can I write in Arabic or Hebrew?** Yes. clued puts right-to-left text in reading order, since most terminals (Windows Terminal among them) don't, and puts such paragraphs on the right. Arabic letters are joined by clued, or in Windows Terminal by its font (it needs Cascadia Mono NF, as the Cascadia built into Windows has no Arabic, and for لا to join, the font face `Cascadia Mono NF, Simplified Arabic Fixed`: `/setup` installs the font and sets the face). `CLUED_BIDI=terminal` leaves the order to a terminal that does it ([details](docs/usage.md#arabic-hebrew-and-other-right-to-left-text)).
 

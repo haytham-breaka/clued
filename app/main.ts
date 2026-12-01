@@ -12,9 +12,11 @@
 import './migrate.ts'
 import { randomUUID } from 'node:crypto'
 import { execFile, spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync, writeSync } from 'node:fs'
+import { appendFileSync, closeSync, copyFileSync, openSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { homedir, release, userInfo } from 'node:os'
 import { basename, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { Server } from 'node:net'
 import {
   CHAIN_FAR,
   chainNote,
@@ -102,7 +104,8 @@ import type { Hint, Line, Span } from './text.ts'
 import { KeyProtocol, SHIFT_ENTER, keysMode, normalizeKey } from './keys.ts'
 import { serve, TtyTerm } from './term.ts'
 import type { SocketTerm, Term } from './term.ts'
-import { ensureDir, HID, logPath, newToken, removeEntry, runDir, sockPath, writeEntry } from './run-dir.ts'
+import { claimSession, ensureDir, entries, HID, logPath, newToken, releaseSession, removeEntry, runDir, sockPath, writeEntry } from './run-dir.ts'
+import { COLOURS, detachText } from './background.ts'
 import type { Entry } from './run-dir.ts'
 import { VERSION as WIRE_VERSION } from './wire.ts'
 import type { Bye } from './wire.ts'
@@ -121,6 +124,16 @@ const argv = process.argv.slice(2)
  * holder, whose terminal is whichever window is attached (app/term.ts), if any.
  */
 const SERVE = argv[0] === '--serve' ? argv.splice(0, 2)[1] : undefined
+/** The fd app/attach.ts reads "ready" from (none: started some other way); not passed on to Claude Code. */
+const READY_FD = Number(process.env.CLUED_READY_FD) || 0
+delete process.env.CLUED_READY_FD
+/** The flags it started with (--serve aside): a /reload starts it again with them, on the same session. */
+const startArgs = [...argv]
+/** This holder's entry in the run folder (run-dir.ts); written as it changes (saveEntry). */
+let entry: Entry | undefined
+let entryTimer: ReturnType<typeof setTimeout> | undefined
+/** The session this holder has claimed (run/by-session), so that no other holder opens it too. */
+let claimed = ''
 if (SERVE !== undefined && !HID.test(SERVE)) {
   console.error(`clued: --serve takes a holder id, not ${JSON.stringify(SERVE)}`)
   process.exit(2)
@@ -225,6 +238,8 @@ const S = {
   rate: {} as Record<string, { used_percentage: number; resets_at?: number }>,
   statusRows: [] as string[],
   quitArmed: false,
+  /** Quitting while Claude still works, kept running in the background: the card asking whether to keep it running. */
+  isQuitCard: false,
   spinAt: 0,
   // last frame
   anchors: {} as Record<string, number>,
@@ -331,7 +346,7 @@ const S = {
 }
 
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-const OUR_COMMANDS = ['clear', 'resume', 'model', 'effort', 'reload', 'update', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'feedback', 'review', 'hold', 'queue', 'demo', 'btw', 'game', 'login', 'logout']
+const OUR_COMMANDS = ['clear', 'resume', 'model', 'effort', 'reload', 'update', 'detach', 'exit', 'results', 'panel', 'work', 'notify', 'setup', 'feedback', 'review', 'hold', 'queue', 'demo', 'btw', 'game', 'login', 'logout']
 /** /btw side questions: their own Claude Code each, their answers asides in the chat. */
 const btw = new Btw(() => draw())
 /** clued's own /help, /status, /plan, /diff, /copy and /export (headless Claude Code refuses them): cards in the chat. */
@@ -4322,6 +4337,7 @@ function isCommand(name: string): boolean {
 
 function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: number }; textRow?: number; first?: number; count?: number; inner?: number } {
   const L: Line[] = []
+  if (S.isQuitCard) L.push(...quitCardLines(w))
   // Permission prompt
   const perm = S.permissions[0]
   if (perm) {
@@ -4526,6 +4542,7 @@ function turnSpins(line: Line, spin: string): Line {
 let chatEpoch = 0
 const turnSegs: TurnCache['segs'] = new WeakMap()
 function draw() {
+  saveEntry()
   chatEpoch++
   spinOnly = false
   if (drawQueued) return
@@ -4580,9 +4597,37 @@ function lineText(line: Line, w: number, row: number, x: number): string {
   return s + sgr() + ' '.repeat(Math.max(0, w - used))
 }
 
+/**
+ * Where your messages and Claude's replies stand (the inbox), and what comes of a change in it: a
+ * notification for a new question, the tab's mark. Each full frame; with no window attached, each
+ * draw, so a session running in the background still notifies.
+ */
+function refreshBox() {
+  // Agents and background commands at work, and ones that just ended (Claude follows up on them next).
+  const busy = busyFor(S.agents.values(), S.shells.list, Date.now(), settledFrom)
+  const reacted = new Set(Object.entries(S.kept.reactions).filter(([, l]) => l.some(r => r.by === 'claude')).map(([k]) => k))
+  S.box = inbox(S.turns, S.kept.board, S.read, { isWorking: S.isWorking, busy, now: Date.now(), reacted })
+  // Messages waiting for Claude's turn to end are in queue too, after those Claude Code has (a click goes to them).
+  const inQueue = S.held.filter(waitsForClaude).map(h => ({ turn: { ...newTurn(h.text, h.at), key: heldKey(h), queued: true }, state: 'claude' as const, queued: true, updatedAt: h.at, event: 'sent' as const }))
+  if (inQueue.length) S.box.messages.splice(S.box.messages.findLastIndex(m => m.active || m.queued) + 1, 0, ...inQueue)
+  notifyNewQuestions()
+  markTab()
+  // Sorted by what moved last, but never reordered under the pointer or during a search: the new
+  // order shows once you leave the panel. A message not in the old order goes on top.
+  if ((S.isOnPanel || S.search) && S.recentOrder.length) {
+    const at = new Map(S.recentOrder.map((k, i) => [k, i]))
+    const rank = (k: string) => at.get(k) ?? -1
+    S.box.messages.sort((a, b) => rank(a.turn.key) - rank(b.turn.key))
+  } else S.recentOrder = S.box.messages.map(m => m.turn.key)
+  checkChains()
+}
+
 function paint() {
   drawQueued = false
-  if (quitting || !term) return
+  if (quitting) return
+  // No window attached: nothing drawn, but what notifies and what `clued ls` says still follows (a
+  // frame that only moves the spinner changes neither).
+  if (!term) return void (spinOnly || refreshBox())
   paintedAt = performance.now()
   // A full frame shows the streamed words too (a spinner-only one keeps the last chat layout).
   if (streamTimer && !spinOnly) {
@@ -4610,25 +4655,7 @@ function paint() {
   const isPickGrown = !!S.picked && (!S.text || !!S.search)
   const panelKey = `${W}|${H}|${pw}|${sysJobs.version}|${S.isSysTab}|${isSysAll()}|${S.panelGrow}|${isPickGrown ? S.picked : ''}`
   const keepPanel = spinOnly && !S.setupView && !S.review && !reviewBehind() && panelCache?.key === panelKey && Date.now() - panelCache.at < 1000
-  if (!keepPanel) {
-    // Agents and background commands at work, and ones that just ended (Claude follows up on them next).
-    const busy = busyFor(S.agents.values(), S.shells.list, Date.now(), settledFrom)
-    const reacted = new Set(Object.entries(S.kept.reactions).filter(([, l]) => l.some(r => r.by === 'claude')).map(([k]) => k))
-    S.box = inbox(S.turns, S.kept.board, S.read, { isWorking: S.isWorking, busy, now: Date.now(), reacted })
-    // Messages waiting for Claude's turn to end are in queue too, after those Claude Code has (a click goes to them).
-    const inQueue = S.held.filter(waitsForClaude).map(h => ({ turn: { ...newTurn(h.text, h.at), key: heldKey(h), queued: true }, state: 'claude' as const, queued: true, updatedAt: h.at, event: 'sent' as const }))
-    if (inQueue.length) S.box.messages.splice(S.box.messages.findLastIndex(m => m.active || m.queued) + 1, 0, ...inQueue)
-    notifyNewQuestions()
-    markTab()
-    // Sorted by what moved last, but never reordered under the pointer or during a search: the new
-    // order shows once you leave the panel. A message not in the old order goes on top.
-    if ((S.isOnPanel || S.search) && S.recentOrder.length) {
-      const at = new Map(S.recentOrder.map((k, i) => [k, i]))
-      const rank = (k: string) => at.get(k) ?? -1
-      S.box.messages.sort((a, b) => rank(a.turn.key) - rank(b.turn.key))
-    } else S.recentOrder = S.box.messages.map(m => m.turn.key)
-    checkChains()
-  }
+  if (!keepPanel) refreshBox()
   const lostTurns = new Set(S.box.messages.filter(m => m.state === 'lost').map(m => m.turn))
   const replyByTurn = new Map(S.box.messages.filter(m => m.replyId).map(m => [m.turn, m.replyId!]))
 
@@ -5364,10 +5391,15 @@ function runCommand(text: string): boolean {
   switch (cmd) {
     case 'exit':
     case 'quit':
-      quit()
+      askQuit()
+      return true
+    case 'detach':
+      if (term?.isLocal) toast('clued runs in this window (CLUED_BACKGROUND=off, or it couldn\'t start in the background): nothing to detach from.')
+      else detach()
       return true
     case 'reload':
-      // bin/clued starts the app again on this session when it exits with 75.
+      // bin/clued starts the app again on this session when it exits with 75 (kept running in the
+      // background, the holder starts its own successor: see quit).
       quit(75)
       return true
     case 'update':
@@ -5578,6 +5610,8 @@ function keyIn(k: string) {
   // Shift+Enter, where the terminal sends it apart from Enter (keys.ts): a new line where you type, as
   // Alt+Enter is; Enter, as it always was, where Enter picks or starts something rather than sends.
   if (k === SHIFT_ENTER) k = isEnterAPick() ? '\r' : '\x1b\r'
+  // Quitting while Claude works: the card takes every key until you choose (askQuit).
+  if (S.isQuitCard && quitCardKey(k)) return
   // /login's and /logout's steps take the keys: a sign-in code never reaches the input box's text.
   if (auth.flow && auth.key(k)) return
   if (S.isGameOpen && !S.picker && gameKey(k)) return
@@ -5862,14 +5896,14 @@ function keyIn(k: string) {
       } else if (S.isWorking) {
         S.claude?.interrupt()
         toast('Interrupted.')
-      } else if (S.quitArmed) return quit()
+      } else if (S.quitArmed) return askQuit()
       else {
         S.quitArmed = true
         toast('Press Ctrl+C again to quit.')
       }
       break
     case '\x04':
-      if (!S.text) return quit()
+      if (!S.text) return askQuit()
       break
     default:
       if (k >= ' ' || k.length > 1) {
@@ -6141,7 +6175,93 @@ function quit(code = 0) {
     mkdirSync(`${homedir()}/.clued`, { recursive: true })
     writeAtomic(`${homedir()}/.clued/reload`, 'new')
   }
-  leave(() => finish({ reason: 'stopped', print: S.sessionId && !reload ? `Resume this conversation with: clued --resume ${S.sessionId}\n` : '', code: SERVE ? 0 : code }, 300))
+  leave(() => (SERVE && code === 75 ? startSuccessor() : finish({ reason: 'stopped', print: S.sessionId && !reload ? `Resume this conversation with: clued --resume ${S.sessionId}\n` : '', code: SERVE ? 0 : code }, 300)))
+}
+
+/**
+ * Quitting as you asked (/exit, Ctrl+D, Ctrl+C twice): kept running in the background with Claude
+ * still at work (its turn, agents, background commands, jobs kept in memory), a card asks first
+ * whether to keep it running (k) or stop it (s); else it stops at once.
+ */
+function askQuit() {
+  S.quitArmed = false
+  if (SERVE && term && !term.isLocal && busyWords()) {
+    S.isQuitCard = true
+    return draw()
+  }
+  quit()
+}
+
+/** The quit card's keys: k keeps it running, s stops it, Esc (or Ctrl+C) goes back; Enter does neither. Every other key waits. */
+function quitCardKey(k: string): boolean {
+  if (k === 'k' || k === 'K') detach()
+  else if (k === 's' || k === 'S') {
+    S.isQuitCard = false
+    quit()
+  } else if (k === '\x1b' || k === '\x03') {
+    S.isQuitCard = false
+    draw()
+  } else if (k === '\r') toast('k keeps it running in the background, s stops it (Esc: neither).')
+  return true
+}
+
+/** The quit card (see askQuit), `w` cells wide. */
+function quitCardLines(w: number): Line[] {
+  const edge = { fg: C.cyan }
+  const bar: Span = { text: '│ ', style: edge }
+  const busy = busyWords() || 'nothing now'
+  const on = S.box.messages.filter(m => m.active).at(-1)?.turn.text
+  const L: Line[] = [[{ text: '╭─ ', style: edge }, { text: 'Claude is still working', style: { fg: C.cyan, bold: true } }, { text: ' · you are quitting clued', style: { fg: C.gray } }]]
+  const what: Span[] = [{ text: `Running: ${busy}${on ? `, on “${clip(firstLine(on), 50)}”` : ''}. ` }, { text: `Keep ${busy.includes(' and ') ? 'them' : 'it'} running in the background?`, style: { bold: true } }]
+  for (const l of wrap(what, w - 4)) L.push([bar, ...l])
+  const note: Span[] = [{ text: 'You still get a notification when Claude asks you something. Run ', style: { fg: C.gray } }, { text: 'clued', style: { fg: C.cyan } }, { text: ' in this folder to come back to it, with everything it did meanwhile.', style: { fg: C.gray } }]
+  for (const l of wrap(note, w - 4)) L.push([bar, ...l])
+  L.push([
+    { text: '╰─ ', style: edge },
+    { text: ' Keep running (k) ', style: { bg: C.green, fg: 16, bold: true }, action: () => detach() },
+    pad(2),
+    { text: ' Stop it (s) ', style: { bg: C.faint, fg: C.white }, action: () => quitCardKey('s') },
+    pad(2),
+    { text: ' Cancel (Esc) ', style: { bg: C.faint, fg: C.white }, action: () => quitCardKey('\x1b') },
+  ])
+  return L
+}
+
+/** The holder was handed over to its successor (/reload): its files are the successor's now. */
+let handedOver = false
+/** The socket windows attach through. */
+let server: Server | undefined
+
+/**
+ * /reload kept running in the background: the same holder id starts again, on the code as it is now
+ * and on the same session, with the flags it started with; the window attached comes back to it
+ * (app/attach.ts waits for it). Its socket and entry go first, for the successor to make again.
+ */
+function startSuccessor() {
+  const dir = runDir()
+  handedOver = true
+  server?.close()
+  if (entry) removeEntry(dir, entry, true)
+  const keep: string[] = []
+  for (let i = 0; i < startArgs.length; i++) {
+    const a = startArgs[i]!
+    if (a === '-c' || a === '--continue') continue
+    if (a === '-r' || a === '--resume') {
+      if (startArgs[i + 1] && !startArgs[i + 1]!.startsWith('-')) i++
+      continue
+    }
+    keep.push(a)
+  }
+  try {
+    const log = openSync(logPath(dir, SERVE!), 'w', 0o600)
+    const child = spawn(process.execPath, ['--no-warnings', fileURLToPath(import.meta.url), '--serve', SERVE!, ...keep, ...(S.sessionId ? ['--resume', S.sessionId] : [])], { cwd, env: process.env, detached: true, stdio: ['ignore', log, log] })
+    child.on('error', () => {})
+    child.unref()
+    closeSync(log)
+    finish({ reason: 'reload' }, 300)
+  } catch (err) {
+    finish({ reason: 'crashed', print: `clued couldn't start again: ${(err as Error).message}${S.sessionId ? `\nResume this conversation with: clued --resume ${S.sessionId}` : ''}\n`, code: 1 }, 300)
+  }
 }
 
 /** The terminal modes the app turns on as it takes a terminal: the alternate screen, the mouse, paste, focus. */
@@ -6176,7 +6296,8 @@ function giveBack(): string {
  */
 function leave(then: () => void) {
   afterLeave.push(then)
-  if (swallow) return
+  // A leave under way waits for its terminal's answer; with no window attached (one left before), none is.
+  if (swallow && term) return
   const restore = () => {
     pendingRestore = undefined
     if (isTerminalOurs) {
@@ -6299,23 +6420,52 @@ function resized() {
 // A holder (main.ts --serve <hid>, started by app/attach.ts) has no terminal of its own: windows
 // attach through its socket, one at a time, and leave it running when they go.
 
-/** This holder's entry in the run folder (run-dir.ts). */
-let entry: Entry | undefined
 /** A window has attached since the holder started. */
 let everAttached = false
 /** An error that stopped the holder before any window attached: told to the first one. */
 let lastWords: Bye | undefined
-/** What a window prints as it is left with the session still running. */
-const detachedNote = () => `clued keeps running in the background: clued attach ${SERVE} brings it back here.\n`
+/** What a window prints as it is left with the session still running (background.ts detachText). */
+function detachedNote(): string {
+  // With other sessions running in this folder, `clued` there would ask which: the id says.
+  const many = entries(runDir()).some(e => e.hid !== SERVE && e.cwd === cwd)
+  return detachText({ busy: busyWords(), hid: SERVE!, many }, COLOURS)
+}
 
-/** The entry with what changed, written whole (at most once a second). */
-let entryTimer: ReturnType<typeof setTimeout> | undefined
+/** Scheduled jobs that live only in this Claude Code's memory: they end with it. */
+const inMemoryJobs = () => S.jobs.list.filter(j => j.state === 'scheduled' && j.kind !== 'remote' && !j.durable).length
+
+/** What would stop with Claude Code, in words ('' for nothing): its turn, agents, background commands, jobs kept in memory. */
+function busyWords(): string {
+  const r = runningNow()
+  const jobs = inMemoryJobs()
+  const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
+  const parts = [...(r.working ? ["Claude's turn"] : []), ...(r.agents ? [many(r.agents, 'running agent')] : []), ...(r.shells ? [many(r.shells, 'background command')] : []), ...(jobs ? [many(jobs, 'scheduled job') + ' kept in memory'] : [])]
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] ?? ''
+}
+
+/** What `clued ls` says about this session: its state, since when, what it waits on, unread replies, what runs, the cost. */
+function entryState(was: Entry): Partial<Entry> {
+  const waits = S.box.waiting.length + S.permissions.length + S.asks.length
+  const busy = busyWords()
+  const state: Entry['state'] = waits ? 'waiting' : busy ? 'working' : !term && S.box.unread.length ? 'done' : 'idle'
+  const ask = S.asks[0]
+  const waitText = S.permissions[0] ? `Claude wants to use ${S.permissions[0].tool}` : ask ? ask.questions[ask.at]?.question : S.box.waiting[0]?.question
+  const title = S.turns.find(t => t.text.trim())?.text.trim().split('\n')[0]!.slice(0, 80)
+  return { ...(updater.startHead ? { commit: updater.startHead } : {}), state, stateSince: state === was.state ? was.stateSince ?? Date.now() : Date.now(), unread: S.box.unread.length, costUsd: S.costUsd, ...(busy ? { busy } : { busy: undefined }), ...(waitText ? { waitText: waitText.split('\n')[0]!.slice(0, 200) } : { waitText: undefined }), ...(title ? { title } : {}) }
+}
+
+/** The entry with what changed, written whole (at most once a second); this holder claims its session. */
 function saveEntry(now = false) {
   if (!entry) return
   const write = () => {
     entryTimer = undefined
     if (!entry || quitting) return
-    const next: Entry = { ...entry, attached: !!term, ...(S.sessionId ? { sessionId: S.sessionId } : {}) }
+    if (S.sessionId && S.sessionId !== claimed) {
+      if (claimed) releaseSession(runDir(), claimed, SERVE!)
+      if (!claimSession(runDir(), S.sessionId, SERVE!)) process.stderr.write(`another clued has session ${S.sessionId} open too\n`)
+      claimed = S.sessionId
+    }
+    const next: Entry = JSON.parse(JSON.stringify({ ...entry, attached: !!term, ...(S.sessionId ? { sessionId: S.sessionId } : {}), ...entryState(entry) }))
     if (JSON.stringify(next) === JSON.stringify(entry)) return
     entry = { ...next, lastChangeAt: Date.now() }
     try {
@@ -6350,7 +6500,7 @@ function attachWindow(t: SocketTerm) {
     out.write(giveBack())
     isTerminalOurs = false
     was.close()
-    was.end({ reason: 'taken', print: 'clued moved to another window: clued attach ' + SERVE + ' here takes it back.\n' })
+    was.end({ reason: 'taken', print: `clued moved to another window: ${COLOURS.cyan('clued')} here takes it back.\n` })
   }
   everAttached = true
   t.onDetach = detach
@@ -6365,10 +6515,12 @@ function attachWindow(t: SocketTerm) {
 /** Leaves the window attached, the session running: the terminal given back, with a word on how to come back. */
 function detach() {
   const t = term
+  S.isQuitCard = false
   if (!t || t.isLocal || quitting || swallow) return
+  const note = detachedNote()
   lookedAway()
   leave(() => {
-    t.end({ reason: 'detached', print: detachedNote() })
+    t.end({ reason: 'detached', print: note })
     if (term === t) term = null
     saveEntry(true)
   })
@@ -6394,15 +6546,22 @@ async function startServing(hid: string) {
   const sock = sockPath(dir, hid)
   rmSync(sock, { force: true })
   const token = newToken()
-  await serve({ sock, token, panic: panicFor, attach: attachWindow })
+  server = await serve({ sock, token, panic: panicFor, attach: attachWindow })
   entry = { hid, pid: process.pid, cwd, sock, token, v: WIRE_VERSION, startedAt: Date.now(), attached: false }
   writeEntry(dir, entry)
-  // Its files go with it; its log stays after an error, for the bug report.
-  process.on('exit', code => removeEntry(dir, entry!, code !== 0))
-  try {
-    writeSync(3, 'ready\n')
-    closeSync(3)
-  } catch {}
+  saveEntry()
+  // Its files go with it (unless handed over to its successor); its log stays after an error, for the bug report.
+  process.on('exit', code => {
+    if (handedOver) return
+    removeEntry(dir, entry!, code !== 0)
+    if (claimed) releaseSession(dir, claimed, hid)
+  })
+  if (READY_FD) {
+    try {
+      writeSync(READY_FD, 'ready\n')
+      closeSync(READY_FD)
+    } catch {}
+  }
 }
 
 if (SERVE) {

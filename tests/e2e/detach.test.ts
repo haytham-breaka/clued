@@ -74,7 +74,7 @@ test('a second window takes the session from the first, which is given back with
     await app.waitIdle('Echo: first window')
     // The first window: its terminal given back, and where clued went.
     app.look(0)
-    await app.waitOutput(/\x1b\[\?1049l[^]*clued moved to another window: clued attach [a-z2-7]{8} here takes it back/)
+    await app.waitOutput(/\x1b\[\?1049l[^]*clued moved to another window: \S*clued\S* here takes it back/)
     assert.equal(await app.waitExit(), 0)
     // Quitting in the second one stops the session: its files go, the window says how to resume it.
     app.look(1)
@@ -85,7 +85,9 @@ test('a second window takes the session from the first, which is given back with
     const until = Date.now() + 10_000
     while (alive(h!.pid) && Date.now() < until) await sleep(50)
     assert.ok(!alive(h!.pid))
-    assert.deepEqual(readdirSync(runDir(app.home)).filter(f => !f.startsWith('.')), [])
+    assert.deepEqual(readdirSync(runDir(app.home)).filter(f => !f.startsWith('.')), ['by-session'])
+    // Its session is free again for another holder.
+    assert.deepEqual(readdirSync(join(runDir(app.home), 'by-session')), [])
   })
 })
 
@@ -93,7 +95,7 @@ test('kill on the window leaves the session running and the terminal as it was',
   await withApp({ served: true }, async app => {
     const [h] = await app.waitHolders(1)
     process.kill(app.pid, 'SIGTERM')
-    await app.waitOutput(new RegExp(`\\x1b\\[\\?1049l[^]*clued attach ${h!.hid} brings it back`))
+    await app.waitOutput(new RegExp(`\\x1b\\[\\?1049l[^]*This session keeps running in the background[^]*clued stop ${h!.hid}`))
     assert.equal(await app.waitExit(), 0)
     assert.ok(alive(h!.pid))
   })
@@ -137,7 +139,7 @@ test('attach: an id that isn\'t running says so; a connection without the token 
     await app.send('still here')
     await app.waitIdle('Echo: still here')
     app.reattach({ args: ['attach', 'zzzzzzzz'] })
-    await app.waitOutput(/No clued zzzzzzzz is running\./)
+    await app.waitOutput(/No clued session zzzzzzzz is running \(clued ls lists them\)\./)
     assert.equal(await app.waitExit(), 1)
     assert.ok(existsSync(join(runDir(app.home), `${h!.hid}.sock`)))
   })

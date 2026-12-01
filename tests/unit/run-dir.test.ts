@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, st
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { canConnect, ensureDir, entries, HID, isLive, logPath, MAX_SOCK, newHid, newToken, pidAlive, readEntry, removeEntry, runDir, sockPath, sweep, writeEntry } from '../../app/run-dir.ts'
+import { canConnect, claimSession, ended, ensureDir, entries, HID, isLive, logPath, MAX_SOCK, newHid, newToken, pidAlive, readEntry, releaseSession, removeEntry, runDir, sockPath, sweep, writeEntry } from '../../app/run-dir.ts'
 import type { Entry } from '../../app/run-dir.ts'
 
 const temp = () => realpathSync(mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'clued-run-')))
@@ -98,6 +98,56 @@ test('a holder is live when its pid is and its socket answers; sweep removes the
     assert.deepEqual(entries(t).map(e => e.hid), ['aaaaaaaa'])
   } finally {
     server.close()
+    rmSync(t, { recursive: true, force: true })
+  }
+})
+
+test('sweep: a holder gone with a session leaves an ended record, shown once, and frees its session', async () => {
+  const t = temp()
+  try {
+    const gone = entry(t, 'dddddddd', { pid: 2 ** 22 + 12346, sessionId: 'sid-1', title: 'Backfill' })
+    const quiet = entry(t, 'eeeeeeee', { pid: 2 ** 22 + 12347 })
+    for (const e of [gone, quiet]) writeEntry(t, e)
+    assert.ok(claimSession(t, 'sid-1', gone.hid))
+    assert.deepEqual(await sweep(t), [])
+    // Only the one with a session to open again: its token not kept.
+    const [e, ...more] = ended(t)
+    assert.equal(more.length, 0)
+    assert.equal(e!.hid, gone.hid)
+    assert.equal(e!.title, 'Backfill')
+    assert.equal(e!.token, '')
+    assert.deepEqual(ended(t), [])
+    assert.ok(!existsSync(join(t, 'by-session', 'sid-1')))
+  } finally {
+    rmSync(t, { recursive: true, force: true })
+  }
+})
+
+test('one holder per session: claimed by the first, refused to a second while it runs, taken over once it has gone', () => {
+  const t = temp()
+  try {
+    const a = entry(t, 'aaaaaaaa')
+    writeEntry(t, a)
+    assert.ok(claimSession(t, 'sid-1', a.hid))
+    assert.ok(claimSession(t, 'sid-1', a.hid), 'again: still its own')
+    assert.equal(statSync(join(t, 'by-session', 'sid-1')).mode & 0o777, 0o600)
+    assert.ok(!claimSession(t, 'sid-1', 'bbbbbbbb'))
+    // A second holder's release doesn't free the first's.
+    releaseSession(t, 'sid-1', 'bbbbbbbb')
+    assert.ok(!claimSession(t, 'sid-1', 'bbbbbbbb'))
+    releaseSession(t, 'sid-1', a.hid)
+    assert.ok(claimSession(t, 'sid-1', 'bbbbbbbb'))
+    // Its holder gone (no entry, or a pid that is no more): taken over.
+    writeEntry(t, entry(t, 'bbbbbbbb', { pid: 2 ** 22 + 12348 }))
+    assert.ok(claimSession(t, 'sid-1', 'cccccccc'))
+    writeFileSync(join(t, 'by-session', 'sid-2'), 'nobody00')
+    assert.ok(claimSession(t, 'sid-2', 'cccccccc'))
+    // Not a session id: never a path.
+    assert.ok(!claimSession(t, '../x', 'cccccccc'))
+    assert.ok(!claimSession(t, '', 'cccccccc'))
+    releaseSession(t, 'no-such', 'cccccccc')
+    assert.deepEqual(ended(join(t, 'none')), [])
+  } finally {
     rmSync(t, { recursive: true, force: true })
   }
 })

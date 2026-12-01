@@ -51,7 +51,8 @@ Type `/` and a menu lists the commands that match what you typed, each with a fe
 | `/panel` | fold the panel |
 | `/reload` | restart on this session |
 | `/update [main \| release \| cancel]` | the newest clued release from GitHub: the commits that would come in, then on `↓ update` a fast-forward of the clone to it (never a merge) and a `/reload`, at once when nothing runs, or when it all finishes or now, as you choose. `main` follows every change on main from then on instead (remembered), `release` goes back to releases. `cancel` calls off a reload that waits ([details](usage.md#updates)) |
-| `/exit` | quit |
+| `/detach` | leave this window, the session running in the background: `clued` in this folder brings it back ([details](usage.md#keeping-it-running-in-the-background)) |
+| `/exit` | quit. While Claude works it asks first: `k` keeps the session running in the background, `s` stops it, Esc neither (Enter does nothing) |
 
 Every other slash command goes to Claude Code as usual.
 
