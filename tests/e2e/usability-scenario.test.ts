@@ -77,9 +77,10 @@ describe('the usability scenario', { concurrency: true }, () => {
     const { app } = await prepare({ width: 100, height: 35, variant: 'idle' })
     try {
       const kept = () => keptOf(app.home)
-      // One question open, the box empty: it says what you type answers it, cut whole to the box.
-      let s = await app.waitFor('Answer Claude: “Before I start')
-      assert.match(rowOf(s, 'Answer Claude:'), /│ Answer Claude: “Before I start: should the cache be per…”/)
+      // One question open, the box empty: it says what you type answers it, cut whole to the box. It was
+      // asked several replies up, so the box says so (else it reads as the reply just above asking it).
+      let s = await app.waitFor('Answer the earlier question: “Before I start')
+      assert.match(rowOf(s, 'Answer the earlier'), /│ Answer the earlier question: “Before I start: should the cache be …” │/)
       // The question's line: ↩ answer between the wait and ✕ dismiss.
       s = await app.scrollTo('✋ waiting for your answer')
       assert.match(rowOf(s, '✋ waiting for your answer'), /✋ waiting for your answer   ↩ answer +✕ dismiss/)
@@ -96,7 +97,7 @@ describe('the usability scenario', { concurrency: true }, () => {
       assert.match(sent.note, /The user is replying to your message:\n\(your reply to T\d+\)\n> Before I start: should the cache be \*\*per user\*\*/)
       await app.waitFor('Per user it is')
       await app.waitFor(() => kept().board.topics.find((t: any) => /^Set up caching/.test(t.title))?.status === 'claude')
-      await app.waitGone('Answer Claude:')
+      await app.waitFor(t => !t.includes('Answer Claude') && !t.includes('Answer the earlier'))
     } finally {
       await app.stop()
     }
@@ -111,7 +112,7 @@ describe('the usability scenario', { concurrency: true }, () => {
       assert.match(s, /↩ Answering Claude Before I start: should the cache be per user or global\?/)
       // Esc cancels the answer; the box says again that a plain message answers it.
       app.keys('Escape')
-      await app.waitFor('Answer Claude: “Before I start')
+      await app.waitFor('Answer the earlier question: “Before I start')
     } finally {
       await app.stop()
     }

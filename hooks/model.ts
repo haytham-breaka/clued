@@ -500,6 +500,9 @@ export const QUOTES_BUDGET = 2400
 /** At most this many quotes are written out; the rest are counted. */
 export const QUOTES_SHOWN = 8
 
+/** The note's line when a question still waits on the user: it is already shown to them, so not asked again. */
+export const ASKED_LINE = 'The app keeps showing the user each question that waits on them: don\'t ask it again in a reply about something else.'
+
 /** The app's note on a message: its topic, what it replies to, and the topics still open. */
 export function flatBrief(board: Board, topicId: string, quotes: { who: 'me' | 'claude'; text: string; topics?: string[] }[] = []): string {
   const lines = [`[clued] This message is topic ${topicId}.`]
@@ -514,6 +517,10 @@ export function flatBrief(board: Board, topicId: string, quotes: { who: 'me' | '
     lines.push(`The user is answering ${quotes.length} of these messages at once; answer each where it belongs:\n${quotes.slice(0, QUOTES_SHOWN).map(quoted).join('\n\n')}${quotes.length > QUOTES_SHOWN ? `\n\n(and ${quotes.length - QUOTES_SHOWN} more, not quoted here)` : ''}`)
   const open = board.topics.filter(t => t.id !== topicId && t.status !== 'done').slice(-8)
   if (open.length) lines.push(`Still open: ${open.map(t => `${t.id} "${t.title}" (${WAITS[t.status]})`).join('; ')}.`)
+  // Told only that a question still waits, Claude asked it again at the end of the reply to whatever
+  // came next (63 of 413 reply parts in the 2026-12-01 live eval, plain Claude Code 0 of 328): under
+  // that message's ↩ it read as that message waiting on you, though the app had it ✓ done.
+  if (open.some(t => t.status === 'me')) lines.push(ASKED_LINE)
   return lines.join('\n')
 }
 

@@ -90,6 +90,23 @@ describe('app', () => {
       assert.deepEqual(app.claudeLog().filter(e => e.type === 'control_response')[1].response.response, { behavior: 'deny', message: 'The user denied this.' })
     }))
 
+  test('a question left open: Claude is told it shows already, and the box says it was asked earlier', () =>
+    withApp({}, async app => {
+      await app.send('notify-case ask Should I fix the discount?')
+      let s = await app.waitFor('Answer Claude: “Should I fix the discount?”')
+      // A message about something else (a question, so it isn't taken as the answer): its note says the
+      // open question is shown, so Claude doesn't end this reply asking it again.
+      await app.send('notify-case done There are 7. How many customers are there?')
+      await app.waitFor(() => app.sent().some(m => m.text.includes('How many customers')))
+      const note = app.sent().find(m => m.text.includes('How many customers'))!.note
+      assert.match(note, /Still open: T1 "[^"]*" \(on user\)\.\nThe app keeps showing the user each question that waits on them: don't ask it again in a reply about something else\./)
+      // The reply above the box is that message's: the box says the question was asked earlier, so it
+      // doesn't read as that reply asking it.
+      s = await app.waitFor("Answer the earlier question: “Should I fix the discount?”")
+      assert.match(rowOf(s, 'There are 7.'), /There are 7\./)
+      assert.ok(!app.sent()[0]!.note.includes("don't ask it again"))
+    }))
+
   test('AskUserQuestion: a card of questions; a number, a click or your own words answer it, Esc dismisses it', () =>
     withApp({ height: 44 }, async app => {
       await app.send('offer choices please')

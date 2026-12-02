@@ -105,6 +105,12 @@ describe('your recent messages', () => {
     assert.equal(lines.filter(l => l.includes('→ ')).length, 10)
     panelLines(p, 40).lines.find(l => l.map(s => s.text).join('').includes('→ 100.'))!.find(s => s.action)!.action!()
     assert.equal(opened, 'r0')
+    // A reply that asked, answered since: the reply that finished it, and a click opens that one.
+    const settled = ctx([ref('Add needs_reorder.', { state: 'done', replyId: 'ask', replyText: 'Which threshold should it use?', settledBy: { id: 'did', text: 'Added it with a threshold of 8.' } })], { openPart: id => (opened = id) })
+    assert.ok(text(settled).some(l => /→ Added it with a threshold of 8\./.test(l)))
+    assert.ok(!text(settled).some(l => l.includes('Which threshold')))
+    panelLines(settled, 40).lines.find(l => l.map(s => s.text).join('').includes('→ Added it'))!.find(s => s.action)!.action!()
+    assert.equal(opened, 'did')
     // A lost reply, or no reply, has none.
     assert.ok(!text(ctx([ref('gone', { state: 'lost', replyId: 'x', replyText: 'Lost words.' }), ref('fresh', { state: 'claude' })])).some(l => l.includes('→')))
     // A short panel: your messages first, the answers only in the rows left over (none here).

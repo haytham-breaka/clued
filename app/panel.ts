@@ -1012,11 +1012,14 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
         if (isPicked) picks.add(line)
         return line
       }),
-      // Under the newest answered messages, the answer's gist (→ 8137); a click opens the reply.
+      // Under the newest answered messages, the answer's gist (→ 8137); a click opens the reply. A reply
+      // that asked you something, answered since, gives way to the reply that finished it: under a ✓,
+      // "→ I haven't written needs_reorder yet…" read as still waiting.
       extra: lazyList(found, m => {
         if (!m.replyId || !m.replyText || m.state === 'lost') return undefined
-        const go = () => p.openPart(m.replyId!)
-        return row(iw, [{ text: '   → ', style: { fg: C.faint }, action: go }, { text: answerGist(m.turn.text, m.replyText, iw - 6), style: { fg: C.gray }, action: go }])
+        const shown = m.settledBy ?? { id: m.replyId, text: m.replyText }
+        const go = () => p.openPart(shown.id)
+        return row(iw, [{ text: '   → ', style: { fg: C.faint }, action: go }, { text: answerGist(m.turn.text, shown.text, iw - 6), style: { fg: C.gray }, action: go }])
       }),
     })
 

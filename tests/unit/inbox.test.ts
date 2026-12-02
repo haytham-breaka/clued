@@ -360,6 +360,33 @@ describe('a follow-up merged into a topic that waits on you', () => {
     assert.deepEqual(state([first, follow('There are two hosts. Which one do you mean?')]), { 'Add a': 'me', Meanw: 'me' })
   })
 
+  test('a reply that asked, answered by a later message linked to it: the reply that finished it is the gist', () => {
+    // "Add needs_reorder" asked for the threshold; "8." (Claude's tag: about T1) was the answer, and its
+    // reply did the work. Under the ✓, "→ I haven't written it yet…" read as still waiting (2026-12-01).
+    const ask = 'I have not written it yet: which threshold should it use?'
+    const first = turn('Add a function needs_reorder.', { topicId: 'T1', answer: ask, parts: [{ to: ['T1'], text: ask, id: 'p1' }] })
+    const other = turn('How many customers?', { topicId: 'T2', answer: 'Seven.', parts: [{ to: ['T2'], text: 'Seven.', id: 'p2' }] })
+    const eight = turn('8.', { topicId: 'T3', answer: 'Added needs_reorder with a threshold of 8.', parts: [{ to: ['T3'], text: 'Added needs_reorder with a threshold of 8.', id: 'p3' }] })
+    const turns = [first, other, eight]
+    const board = (s1: Topic['status']) => boardOf(topic('T1', [first.key], s1), topic('T2', [other.key], 'done'), topic('T3', [eight.key], 'done'))
+    const mine = { [eight.key]: { key: first.key, who: 'me' as const } }
+    const of = (b: Board, links = {}) => inbox(turns, b, new Set(), undefined, links).messages.find(m => m.turn === first)!
+    assert.deepEqual(of(board('done'), mine).settledBy, { id: 'p3', text: 'Added needs_reorder with a threshold of 8.' })
+    // The reply it links to stays the one that asked (a click on the message goes there).
+    assert.equal(of(board('done'), mine).replyId, 'p1')
+    // ↩ reply on Claude's question part links it the same way.
+    assert.equal(of(board('done'), { [eight.key]: { key: first.key, who: 'claude' as const, anchor: 'part:p1' } }).settledBy?.id, 'p3')
+    // Still waiting on you, no link, or a reply that asked nothing: the reply itself.
+    assert.equal(of(board('me'), mine).settledBy, undefined)
+    assert.equal(of(board('done')).settledBy, undefined)
+    assert.equal(of(board('done'), { [other.key]: { key: first.key, who: 'claude' as const, anchor: 'claude:x' } }).settledBy, undefined)
+    const told = turn('Add a function needs_reorder.', { topicId: 'T1', answer: 'Added it.', parts: [{ to: ['T1'], text: 'Added it.', id: 'p1' }] })
+    assert.equal(inbox([told, other, eight], board('done'), new Set(), undefined, mine).messages.find(m => m.turn === told)!.settledBy, undefined)
+    // A link from an earlier message to a later one is no answer to it.
+    const back = inbox([eight, first], board('done'), new Set(), undefined, { [eight.key]: { key: first.key, who: 'me' as const } })
+    assert.equal(back.messages.find(m => m.turn === first)!.settledBy, undefined)
+  })
+
   test('askedBy names the messages whose reply asked, whatever the replies say', () => {
     const first = turn('Add a discount function.', { topicId: 'T1', answer: 'Done. Should I fix member_price?', parts: [{ to: ['T1'], text: 'Done. Should I fix member_price?' }] })
     // The follow-up's reply asks the same question again: it is still the first message's question.

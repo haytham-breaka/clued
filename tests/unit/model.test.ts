@@ -16,6 +16,7 @@ import {
   describeThread,
   emptyBoard,
   firstLine,
+  ASKED_LINE,
   flatBrief,
   QUOTE_MAX,
   QUOTE_MIN,
@@ -308,6 +309,18 @@ describe('notes for Claude', () => {
     const two = flatBrief(emptyBoard(), 'T1', [{ who: 'me', text: 'a', topics: ['T3'] }, { who: 'claude', text: 'b' }])
     assert.match(two, /answering 2 of these messages at once/)
     assert.match(two, /\(your reply to T3\)\n> a/)
+  })
+  test('flatBrief: with a question waiting on the user, Claude is told not to ask it again elsewhere', () => {
+    // Without that line Claude ended the reply to the next message with the same question, which then
+    // read as that message waiting on you (2026-12-01 live eval).
+    const b = raised('Add needs_reorder.', 'How many customers?')
+    const asked = { ...b, topics: b.topics.map(t => (t.id === 'T1' ? { ...t, status: 'me' as const } : t)) }
+    assert.equal(flatBrief(asked, 'T2'), `[clued] This message is topic T2.\nStill open: T1 "Add needs_reorder." (on user).\n${ASKED_LINE}`)
+    assert.match(ASKED_LINE, /don't ask it again in a reply about something else/)
+    // Only work still on Claude: no such line.
+    assert.ok(!flatBrief(b, 'T2').includes(ASKED_LINE))
+    // The message's own topic waiting is not "another" question.
+    assert.ok(!flatBrief(asked, 'T1').includes(ASKED_LINE))
   })
   test('flatBrief keeps many long quotes short: one shared budget, at most 8 written out', () => {
     const one = flatBrief(emptyBoard(), 'T1', [{ who: 'claude', text: 'x'.repeat(700) }])

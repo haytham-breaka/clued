@@ -4926,6 +4926,10 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
   const asked = S.kept.board.topics.filter(t => t.status === 'me')
   const answering = !!S.replyTo?.quotes.some(q => q.topics?.some(id => asked.some(t => t.id === id)))
   const open = !S.replyTo && asked.length === 1 && S.box.waiting.length === 1 ? preview(S.box.waiting[0]!.question, 200) : ''
+  // Asked in an earlier reply, not the one just above the box: "Answer Claude: …" under another
+  // message's reply read as that reply asking it (2026-12-01 live eval).
+  const lastAnswer = open ? S.turns.findLast(t => t.parts?.length) : undefined
+  const earlier = !!lastAnswer && S.box.waiting[0]!.id !== partId(lastAnswer, lastAnswer.parts!.length - 1)
   const placeholder = fitHint(
     S.bugView ? bugPlaceholder(S.bugView)
     : S.setupView ? { lead: [{ text: 'Setup: ↑↓ choose', keep: 9 }, { text: ' · Enter install', keep: 5 }, { text: ' · Esc back to chat', keep: 8 }], tips: [] }
@@ -4943,7 +4947,7 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
     : S.isWorking ? { ...h('Claude is working…', ' you can still send messages', ['Esc interrupts', 8], ['Ctrl+G to play', 7]), gap: ' ' }
     : answering ? h('Type your answer to Claude', '', ['Enter sends', 5], ['Esc cancels it', 6])
     // One question open: what you type answers it (see submit), and the box says so.
-    : open ? { lead: [{ text: `Answer Claude: “${clip(open, 40)}”`, keep: 9 }, { text: ', or write something new', keep: 4 }], tips: [{ text: '/ commands', keep: 2 }] }
+    : open ? { lead: [{ text: earlier ? `Answer the earlier question: “${clip(open, Math.max(12, Math.min(40, inner - 31)))}”` : `Answer Claude: “${clip(open, 40)}”`, keep: 9 }, { text: ', or write something new', keep: 4 }], tips: [{ text: '/ commands', keep: 2 }] }
     : h('Message Claude', '', ['/ commands', 5], ['Alt+Enter new line', 3], ['Esc cancels a reply', 4]),
     inner,
   )
@@ -5084,7 +5088,7 @@ function refreshBox() {
   // Agents and background commands at work, and ones that just ended (Claude follows up on them next).
   const busy = busyFor(S.agents.values(), S.shells.list, Date.now(), settledFrom)
   const reacted = new Set(Object.entries(S.kept.reactions).filter(([, l]) => l.some(r => r.by === 'claude')).map(([k]) => k))
-  S.box = inbox(S.turns, S.kept.board, S.read, { isWorking: S.isWorking, busy, now: Date.now(), reacted })
+  S.box = inbox(S.turns, S.kept.board, S.read, { isWorking: S.isWorking, busy, now: Date.now(), reacted }, S.kept.links)
   // Messages waiting for Claude's turn to end are in queue too, after those Claude Code has (a click goes to them).
   const inQueue = S.held.filter(waitsForClaude).map(h => ({ turn: { ...newTurn(h.text, h.at), key: heldKey(h), queued: true }, state: 'claude' as const, queued: true, updatedAt: h.at, event: 'sent' as const }))
   if (inQueue.length) S.box.messages.splice(S.box.messages.findLastIndex(m => m.active || m.queued) + 1, 0, ...inQueue)
