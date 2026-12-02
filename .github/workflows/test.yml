@@ -104,8 +104,12 @@ jobs:
   # macOS arm64 runners, and a job no runner takes within about 15 minutes is cancelled ("not acquired
   # by Runner of type hosted"). On 2026-12-01 a second or third macOS shard was cancelled that way in
   # every run (4 of 4), where a single job was taken. Its check is "test (macos)": keep the name.
+  # Pull requests only: a pull request merges only once it is on the newest main and both checks have
+  # passed, so the commit pushed to main has already run here. On a push to main the job is skipped
+  # (shown as skipped, not failed), so a macOS job that gets no runner can't turn main red.
   test-macos:
     name: test (macos)
+    if: github.event_name == 'pull_request'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
