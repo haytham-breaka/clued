@@ -24,6 +24,8 @@ import type { Ask, AskWhere, Checkout, Git, LineAt, Part } from './review-ask.ts
 import { convKey, convRows, inputRows } from './review-inline.ts'
 import type { Conv, Input, Qa, QaState, ReviewNote } from './review-inline.ts'
 import { noteInputRows, noteKey, noteRows, notesCount, notesParts, SEND_KEY, sendRows } from './review-notes.ts'
+import { chapterLabel, chapterRows, GUIDE_TITLE, groupFiles, guideParts, guideRow, isBig } from './review-guide.ts'
+import type { Group, Guide } from './review-guide.ts'
 import { bodyLines, colourOf, DIM, EDGE, fetchLog, fetchTalk, noteHead, personSpans, RESOLVED, runOf, SEL_BG, shutRow } from './review-talk.ts'
 import type { Log, Note, NoteOpts, Talk, Thread } from './review-talk.ts'
 import { C, cells, charCells, clip, clipLine, clipWords, lineCells, pad, wrap } from './text.ts'
@@ -336,6 +338,8 @@ export type View = {
   typing?: { id: string; ask?: Ask; note?: { label: string; parts: Part[]; isEdit: boolean }; send?: NotesSend }
   /** Notes not sent yet, each under its part (review-notes.ts); S sends them together. */
   notes: ReviewNote[]
+  /** The chapters Claude sorted the files into (review-guide.ts), and whether the files are in their order: set by the app. */
+  guide?: Guide
   /** Keeps the conversations (a fold, a question sent): set by the app. */
   persist?: () => void
   /**
@@ -507,7 +511,7 @@ const basename = (p: string) => p.slice(p.lastIndexOf('/') + 1)
 // ---- Layout: the overview, then every file -------------------------------------------------
 
 /** What an ask is about: a thread or comment (by its key) to explain or fix, a failing check (by its link), the whole PR, the lines picked. */
-export type AskWhat = { kind: 'explain' | 'fix'; key: string } | { kind: 'failure'; url: string } | { kind: 'review' } | { kind: 'lines' }
+export type AskWhat = { kind: 'explain' | 'fix'; key: string } | { kind: 'failure'; url: string } | { kind: 'review' } | { kind: 'lines' } | { kind: 'guide' }
 
 export type Acts = {
   open: (url: string) => void
@@ -547,6 +551,8 @@ export type Acts = {
   removeNote?: (id: string) => void
   /** S, or `send ▸`: the send box, with every note and what goes with them. */
   sendNotes?: () => void
+  /** The files in chapter order, or back in their usual order (G, once there are chapters). */
+  guideOrder?: () => void
 }
 
 /** What a note is on: the lines picked, or a thread or comment by its unit's key. */
@@ -554,10 +560,52 @@ export type NoteOn = { kind: 'lines' } | { kind: 'unit'; key: string }
 /** The notes about to be sent: the parts that go (each once), and whether Claude may edit files here. */
 export type NotesSend = { parts: Part[]; on: string[][]; fix: boolean; checkout?: Checkout }
 
-export function files(v: View): ReviewFile[] {
-  return v.files ?? (v.pr ? mergeFiles(v.pr.files, undefined) : [])
+/** The PR's files in their usual order (GitHub's). */
+const baseFiles = (v: View): ReviewFile[] => v.files ?? (v.pr ? mergeFiles(v.pr.files, undefined) : [])
+
+/** Worked out once per files and guide (both are replaced, never changed in place). */
+const grouped = new WeakMap<View, { files: ReviewFile[]; guide: Guide; groups?: Group[]; ordered?: ReviewFile[] }>()
+function groupsMemo(v: View) {
+  const g = v.guide
+  if (!g?.chapters || !v.files) return undefined
+  const known = grouped.get(v)
+  if (known && known.files === v.files && known.guide === g) return known
+  const groups = groupFiles(g.chapters, v.files.map(f => f.path))
+  const byPath = new Map(v.files.map(f => [f.path, f]))
+  const memo = { files: v.files, guide: g, ...(groups ? { groups, ordered: groups.flatMap(x => x.paths.map(p => byPath.get(p)!)) } : {}) }
+  grouped.set(v, memo)
+  return memo
 }
-const isFolded = (v: View, f: ReviewFile) => v.viewed.has(f.path) && !v.opened.has(f.path)
+/** The chapters, checked against the PR's files (review-guide.ts); undefined when there are none to show. */
+export const groupsOf = (v: View): Group[] | undefined => groupsMemo(v)?.groups
+/** Whether the files are shown by chapter. */
+export const isChaptered = (v: View) => !!v.guide?.on && !!groupsOf(v)
+
+/** The PR's files as the review shows them: in chapter order when Claude sorted them and you keep it so, else GitHub's. */
+export function files(v: View): ReviewFile[] {
+  if (v.guide?.on) {
+    const m = groupsMemo(v)
+    if (m?.ordered) return m.ordered
+  }
+  return baseFiles(v)
+}
+/** A chapter's fold key. */
+const chapterKey = (n: number) => `ch:${n}`
+/** Whether a file's chapter is folded (its files show only their bars). */
+function chapterShut(v: View, f: ReviewFile): boolean {
+  if (!isChaptered(v)) return false
+  const n = groupsOf(v)!.findIndex(g => g.paths.includes(f.path))
+  return n >= 0 && v.folds.get(chapterKey(n)) === true
+}
+/** A chapter's heading clicked (or its name in a file's bar): its files folded to their bars, or open again. */
+function toggleChapter(v: View, n: number, acts: Acts) {
+  const key = chapterKey(n)
+  v.folds.set(key, !(v.folds.get(key) ?? false))
+  for (const p of groupsOf(v)?.[n]?.paths ?? []) v.opened.delete(p)
+  v.version++
+  acts.draw()
+}
+const isFolded = (v: View, f: ReviewFile) => (v.viewed.has(f.path) || chapterShut(v, f)) && !v.opened.has(f.path)
 
 /** The overview's lines: title, who and where, reviews, the description, the checks, the conversation. */
 function overviewLines(v: View, w: number, now: number, acts: Acts, spin: string, units: Unit[], spots: Map<string, number>, cv: Place): Line[] {
@@ -579,6 +627,9 @@ function overviewLines(v: View, w: number, now: number, acts: Acts, spin: string
   const meta = [...who, ...where, sep(), ...size]
   if (lineCells(meta) <= w) out.push(meta)
   else out.push(clipLine([...who, ...where], w), clipLine(size, w))
+  // A big PR: ≡ guide me, what it sends; once sorted, the chapters and the way back to the usual order.
+  const asking = v.typing?.ask?.guide === true
+  out.push(...guideRow({ w, big: isBig(pr, baseFiles(v)), files: Math.max(pr.changedFiles, baseFiles(v).length), lines: pr.additions + pr.deletions, ...(v.files && groupsOf(v) ? { groups: groupsOf(v)! } : {}), on: isChaptered(v), ...(v.guide?.failed ? { failed: v.guide.failed } : {}), asking, ask: () => acts.ask({ kind: 'guide' }), toggle: () => acts.guideOrder?.() }))
   out.push(row(w, [t('Reviews  ', DIM), ...reviewSpans(pr)], [t('? review this PR', { fg: C.cyan }, () => acts.ask({ kind: 'review' }))]))
   // The notes about to be sent, with what goes with them: the send box.
   if (v.typing?.send && acts.input) {
@@ -988,7 +1039,7 @@ export function fileBar(v: View, i: number, w: number, acts: Acts, opts: { pinne
   const folded = isFolded(v, f)
   const bg = opts.pinned ? PINNED_BG : K.headBg
   const isViewed = v.viewed.has(f.path)
-  const unfold = isViewed
+  const unfold = isViewed || chapterShut(v, f)
     ? () => {
         if (v.opened.has(f.path)) v.opened.delete(f.path)
         else v.opened.add(f.path)
@@ -997,7 +1048,13 @@ export function fileBar(v: View, i: number, w: number, acts: Acts, opts: { pinne
       }
     : undefined
   const talk = threadsOf(v, f.path).length
-  const tail: Span[] = [t(` · ${i + 1} of ${list.length} · `, { fg: C.gray, bg }), ...counts(f.additions, f.deletions, bg), ...(talk ? [t(' · ', { fg: C.gray, bg }), t(`💬${talk}`, { fg: C.cyan, bg })] : []), ...(folded ? [t(' · folded', { fg: 243, bg })] : []), ...(opts.pinned && v.isRefreshing ? [t(' · refreshing…', { fg: C.gray, bg })] : [])]
+  const pos: Span[] = [t(` · ${i + 1} of ${list.length} · `, { fg: C.gray, bg }), ...counts(f.additions, f.deletions, bg)]
+  const rest: Span[] = [...(talk ? [t(' · ', { fg: C.gray, bg }), t(`💬${talk}`, { fg: C.cyan, bg })] : []), ...(folded ? [t(' · folded', { fg: 243, bg })] : []), ...(opts.pinned && v.isRefreshing ? [t(' · refreshing…', { fg: C.gray, bg })] : [])]
+  // By chapter: the file's chapter too (a click folds it), when there is room beside the path.
+  const n = isChaptered(v) ? groupsOf(v)!.findIndex(g => g.paths.includes(f.path)) : -1
+  const chapter: Span[] = n >= 0 ? [t(' · ', { fg: C.gray, bg }), t(chapterLabel(groupsOf(v)![n]!, n + 1), { fg: C.magenta, bg }, () => toggleChapter(v, n, acts))] : []
+  const fits = w - 16 - lineCells([...pos, ...chapter, ...rest]) >= Math.min(cells(f.path), 24)
+  const tail: Span[] = [...pos, ...(fits ? chapter : []), ...rest]
   const right: Span[] = [
     isViewed ? t('✓ viewed', { fg: C.green, bg }, () => acts.toggleViewed(i)) : t('☐ viewed', { fg: 244, bg }, () => acts.toggleViewed(i)),
     t(' ▸ ', { fg: i < list.length - 1 ? C.cyan : 242, bold: true, bg }, () => i < list.length - 1 && acts.goFile(i + 1)),
@@ -1054,7 +1111,12 @@ export function layout(v: View, w: number, now: number, acts: Acts, spin = '⠋'
   if (v.files) {
     // Unified, never side by side: the review is read down the page.
     const wide = Math.min(w, SPLIT_AT - 1)
+    // By chapter: each chapter's heading before its first file; a click folds its files to their bars.
+    const groups = isChaptered(v) ? groupsOf(v)! : undefined
+    const firstOf = new Map(groups?.map((g, n) => [g.paths[0]!, n]) ?? [])
     list.forEach((f, i) => {
+      const n = firstOf.get(f.path)
+      if (groups && n != null) lines.push(...chapterRows(groups[n]!, n + 1, w, { shut: v.folds.get(chapterKey(n)) === true, toggle: () => toggleChapter(v, n, acts) }))
       lines.push([])
       bars.push(lines.length)
       lines.push(fileBar(v, i, w, acts))
@@ -1187,7 +1249,7 @@ function convPlacer(v: View, w: number, now: number, acts: Acts, spin: string, u
       // A new one, its first question being written: only the input.
       if (!c.msgs.length) {
         if (!input) continue
-        const rows: Line[] = [[], ...inputRows(input, tw, `${c.title} · ${c.label}`, typing!.ask?.parts)]
+        const rows: Line[] = [[], ...inputRows(input, tw, `${c.title} · ${c.label}`, typing!.ask?.parts, typing!.ask?.guide ? { tail: 'no code, nothing else from the PR' } : {})]
         units.push({ key, from: from + out.length + 1, to: from + out.length + rows.length, shut: false })
         out.push(...rows.map(shift))
         continue
@@ -1404,6 +1466,9 @@ export function footerLine(v: View, w: number, onFile: boolean): Line {
   // Notes waiting: S sends them, right after what you'd do here.
   const k = pendingNotes(v).length
   const send: [string, string][] = k ? [['S', `send ${notesCount(k)}`]] : []
+  // A big PR: G guides; once sorted, G switches the order.
+  const sorted = v.files ? groupsOf(v) : undefined
+  const guide: [string, string][] = sorted ? [['G', isChaptered(v) ? 'usual order' : 'chapter order']] : v.pr && v.files && isBig(v.pr, v.files) && !onFile ? [['G', 'guide me']] : []
   const keys: [string, string][] = v.picker
     ? [['↑↓', 'choose'], ['Enter', 'go to it'], ['Esc', 'close']]
     : !v.pr
@@ -1411,8 +1476,8 @@ export function footerLine(v: View, w: number, onFile: boolean): Line {
     : now.length
     ? [...now, ...send, ...talk, ['[ ]', 'prev/next file'], ['o', 'overview'], ['g', 'GitHub'], ...(isConv ? [] : ([['r', 'refresh']] as [string, string][]))]
     : onFile
-    ? [...send, ['↑↓', 'lines'], ...talk, ['[ ]', 'prev/next file'], ['v', 'viewed'], ['Ctrl+P', 'go to file'], ['o', 'overview'], ['g', 'GitHub'], ['r', 'refresh']]
-    : [...start, ...send, ['↑↓', 'move'], ...talk, [']', w < 80 ? 'files' : 'first file'], ['o', 'overview'], ['Ctrl+P', 'go to'], ['g', 'GitHub'], ['r', 'refresh']]
+    ? [...send, ['↑↓', 'lines'], ...talk, ['[ ]', 'prev/next file'], ['v', 'viewed'], ...guide, ['Ctrl+P', 'go to file'], ['o', 'overview'], ['g', 'GitHub'], ['r', 'refresh']]
+    : [...start, ...send, ...guide, ['↑↓', 'move'], ...talk, [']', w < 80 ? 'files' : 'first file'], ['o', 'overview'], ['Ctrl+P', 'go to'], ['g', 'GitHub'], ['r', 'refresh']]
   const right = hintSpans([['Esc', v.pick ? 'clear' : 'back']])
   for (let n = keys.length; n > 0; n--) {
     const left = hintSpans(keys.slice(0, n))
@@ -1449,7 +1514,7 @@ export function panelRows(v: View, pw: number, h: number, acts: Acts, claude: Sp
   for (const th of threads) talkOf.set(th.path, (talkOf.get(th.path) ?? 0) + 1)
   // In a wide panel the counts line up, a file's 💬 or not.
   const lineUp = pw >= 30 && talkOf.size > 0
-  const fileRows: Line[] = list.map((f, i) => {
+  const fileLines: Line[] = list.map((f, i) => {
     const isOn = i === s
     const isViewed = v.viewed.has(f.path)
     const name = pw < 30 ? basename(f.path) : f.path
@@ -1457,6 +1522,17 @@ export function panelRows(v: View, pw: number, h: number, acts: Acts, claude: Sp
     const n = talkOf.get(f.path) ?? 0
     const l = row(pw, [lead, t(name, isOn ? { bold: true, fg: C.white } : isViewed ? { fg: C.gray } : {}, () => acts.goFile(i))], [...counts(f.additions, f.deletions), ...(n ? [t(` 💬${n}`, { fg: C.cyan })] : lineUp ? [t('    ')] : [])])
     return isOn ? onBg(l, pw, ON_BG) : l
+  })
+  // By chapter: each chapter's title (numbered, dim) before its first file. `at`: each file's row.
+  const groups = isChaptered(v) ? groupsOf(v)! : undefined
+  const firstOf = new Map(groups?.map((g, n) => [g.paths[0]!, n]) ?? [])
+  const fileRows: Line[] = []
+  const rowOfFile: number[] = []
+  list.forEach((f, i) => {
+    const n = firstOf.get(f.path)
+    if (groups && n != null) fileRows.push([t(clip(`${groups[n]!.isOther ? '' : `${n + 1} · `}${groups[n]!.title}`, pw), { fg: C.magenta, bold: true })])
+    rowOfFile.push(fileRows.length)
+    fileRows.push(fileLines[i]!)
   })
   // The review threads: where, who, open or resolved (those last); a click goes to one.
   const threadRows: Line[] = [...threads.filter(th => !th.isResolved), ...threads.filter(th => th.isResolved)].map(th => {
@@ -1499,7 +1575,7 @@ export function panelRows(v: View, pw: number, h: number, acts: Acts, claude: Sp
   const room = Math.max(3, h - fixed)
   let shownFiles = fileRows
   if (fileRows.length > room) {
-    const from = Math.max(0, Math.min(Math.max(0, s) - Math.floor(room / 2), fileRows.length - room + 1))
+    const from = Math.max(0, Math.min(Math.max(0, rowOfFile[s] ?? 0) - Math.floor(room / 2), fileRows.length - room + 1))
     const cut = fileRows.slice(from, from + room - 1)
     const more = fileRows.length - from - cut.length
     shownFiles = [...(from ? [[t(`  ↑ ${from} more`, { fg: C.faint })]] : []), ...cut.slice(from ? 1 : 0), ...(more > 0 ? [[t(`  ↓ ${more} more`, { fg: C.faint })]] : [])]
@@ -2019,6 +2095,11 @@ function letter(v: View, k: string, io: KeyIo) {
     io.toast(v.pr ? 'Pick lines (click a line number; Shift+click or drag for more) or select a thread or comment (n), then a adds a note.' : 'The PR is still loading.')
   } else if (k === 'S') {
     io.sendNotes?.()
+  } else if (k === 'G') {
+    if (!v.pr || !v.files) return io.toast(v.pr ? 'The changes are still loading.' : 'The PR is still loading.')
+    if (groupsOf(v)) return io.guideOrder?.()
+    if (!isBig(v.pr, v.files)) return io.toast(`This PR is small (${v.files.length} files, ${v.pr.additions + v.pr.deletions} lines): its files are read in their order. ≡ guide me is for big ones.`)
+    io.ask({ kind: 'guide' })
   } else if (v.sel?.startsWith('note:') && 'ex?'.includes(k)) {
     const id = v.sel.slice(5)
     if (k === 'e') io.editNote?.(id)
@@ -2081,7 +2162,11 @@ async function askOf(v: View, what: AskWhat, gh: Gh): Promise<Ask | { error: str
   const sha = pr.headSha ? { sha: pr.headSha } : {}
   if (what.kind === 'review') {
     if (!v.files) return { error: 'The changes are still loading.' }
-    return { title: '? review this PR', prompt: 'Review this PR', parts: wholeParts(pr, files(v)), pr: ref, where: { kind: 'review' }, ...sha }
+    return { title: '? review this PR', prompt: 'Review this PR', parts: wholeParts(pr, baseFiles(v)), pr: ref, where: { kind: 'review' }, ...sha }
+  }
+  if (what.kind === 'guide') {
+    if (!v.files) return { error: 'The changes are still loading.' }
+    return { title: GUIDE_TITLE, prompt: 'Sort the files into chapters', parts: guideParts(pr, baseFiles(v)), pr: ref, where: { kind: 'review' }, guide: true, ...sha }
   }
   if (what.kind === 'lines') {
     const pick = v.pick
@@ -2130,7 +2215,7 @@ export function newConv(v: View, a: Ask, id: string, now: number): Conv {
   const where: AskWhere = a.where ?? { kind: 'review' }
   let label = a.parts[0]?.label ?? 'the PR'
   let lines: string[] | undefined
-  if (where.kind === 'review') label = 'the whole PR'
+  if (where.kind === 'review') label = a.guide ? 'the file list' : 'the whole PR'
   else if (where.kind === 'failure') label = where.name
   else if (where.kind === 'lines') {
     const p = patchOf(v, where.path)

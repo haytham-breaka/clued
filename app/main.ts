@@ -63,7 +63,9 @@ import { addSeen, askNote, checkoutOf, conversationPart, DRAFT_COMMENT_NOTE, DRA
 import type { Ask as ReviewAsk, AskMark, PrRef, Sent } from './review-ask.ts'
 import { hintFor, PrFinder, sameUrl } from './review-hint.ts'
 import type { ReviewHint } from './review-hint.ts'
-import { convKey, loadConvs, loadNotes, NOTE_TITLE, prKey, saveConvs, sameWhere } from './review-inline.ts'
+import { convKey, loadConvs, loadGuide, loadNotes, NOTE_TITLE, prKey, saveConvs, sameWhere } from './review-inline.ts'
+import { chaptersIn, GUIDE_TITLE, groupFiles } from './review-guide.ts'
+import type { Guide } from './review-guide.ts'
 import type { Conv, Qa, QaState, ReviewNote } from './review-inline.ts'
 import { noteKey, notesCount, notesMessage, SEND_KEY } from './review-notes.ts'
 import { checksOf, loadReviewing, markDone, noteReview, parseStatus, refreshStatus as refreshPrStatus, reposOf, rowName, STALE_MS, STATUS_FIELDS } from './reviewing.ts'
@@ -1539,6 +1541,7 @@ const reviewActs: ReviewActs = {
   editNote: id => editNote(id),
   removeNote: id => removeNote(id),
   sendNotes: () => void openSend(),
+  guideOrder: () => guideOrder(),
   qa: m => qaState(m),
   input: () => ({ text: S.text, cursor: S.cursor, ...(S.sel?.area === 'input' ? { sel: [Math.min(S.sel.a, S.sel.b), Math.max(S.sel.a, S.sel.b)] as [number, number] } : {}) }),
   reply: id => replyInline(id),
@@ -1860,11 +1863,17 @@ const notesOf = (key: string): ReviewNote[] => {
   if (!list) notesMem.set(key, (list = loadNotes(REVIEW_ASKS, key)))
   return list
 }
-/** Keeps a PR's conversations and notes; once a moment, however many changes came in it. */
+/** Each PR's guide (its chapters), as loaded; undefined: never asked. */
+const guideMem = new Map<string, Guide | undefined>()
+const guideOf = (key: string): Guide | undefined => {
+  if (!guideMem.has(key)) guideMem.set(key, loadGuide(REVIEW_ASKS, key))
+  return guideMem.get(key)
+}
+/** Keeps a PR's conversations, notes and guide; once a moment, however many changes came in it. */
 const toSave = new Set<string>()
 function saveConvsSoon(key: string) {
   if (!toSave.size) setImmediate(() => {
-    for (const k of toSave) if (!saveConvs(REVIEW_ASKS, k, convsOf(k), Date.now(), notesOf(k))) toast('Couldn\'t save the review\'s questions and notes in ~/.clued.')
+    for (const k of toSave) if (!saveConvs(REVIEW_ASKS, k, convsOf(k), Date.now(), notesOf(k), guideOf(k))) toast('Couldn\'t save the review\'s questions and notes in ~/.clued.')
     toSave.clear()
   })
   toSave.add(key)
@@ -1875,6 +1884,8 @@ function attachConvs(v: ReviewView) {
   const key = prKey(v.pr)
   v.convs = convsOf(key)
   v.notes = notesOf(key)
+  const g = guideOf(key)
+  if (g) v.guide = g
   v.persist = () => saveConvsSoon(key)
   v.version++
 }
@@ -1911,7 +1922,7 @@ async function askInline(what: AskWhat) {
   }
   if (what.kind === 'failure') S.toast = ''
   attachConvs(v)
-  const there = v.convs.find(c => c.msgs.length && c.title === a.title && sameWhere(c.where, a.where ?? { kind: 'review' }) && !placeOf(v, c)?.outdated)
+  const there = a.guide ? undefined : v.convs.find(c => c.msgs.length && c.title === a.title && sameWhere(c.where, a.where ?? { kind: 'review' }) && !placeOf(v, c)?.outdated)
   if (there) return replyInline(there.id, a.prompt)
   const c = newConv(v, a, randomUUID().slice(0, 8), Date.now())
   v.convs.push(c)
@@ -1965,6 +1976,47 @@ function endTyping(v: ReviewView) {
   }
   if (v.sel === SEND_KEY) delete v.sel
   v.version++
+}
+
+// ---- ≡ guide me: the files in chapters (review-guide.ts) ------------------------------------------
+
+/** G (or ⇅ usual order / ≡ chapter order): the files by chapter, or in their usual order; kept. */
+function guideOrder() {
+  const v = S.review
+  const g = v?.guide
+  if (!v?.pr || !g?.chapters) return
+  v.guide = { ...g, on: !g.on }
+  guideMem.set(prKey(v.pr), v.guide)
+  v.version++
+  v.restoreTo = { path: null, offset: 0 }
+  saveConvsSoon(prKey(v.pr))
+  toast(v.guide.on ? 'The files are in chapter order: G goes back to their usual order.' : 'The files are in their usual order: G shows them by chapter again.')
+  draw()
+}
+
+/**
+ * A turn ended: if it answers a ≡ guide me ask (or a follow-up on one), the chapters in Claude's tag
+ * become the PR's guide, the files shown by them; an answer with none to read says so, the files left
+ * in their order. `raw`: the answer with its tags.
+ */
+function guideAnswered(ended: Turn[], raw: string) {
+  const keys = new Set(ended.map(t => t.key))
+  for (const [key, list] of convMem) {
+    const c = list.findLast(x => x.title === GUIDE_TITLE && x.msgs.some(m => m.key && keys.has(m.key)))
+    if (!c) continue
+    const chapters = chaptersIn(raw)
+    const v = S.review?.pr && prKey(S.review.pr) === key ? S.review : undefined
+    const paths = v?.files?.map(f => f.path)
+    const ok = !!chapters && (!paths || !!groupFiles(chapters, paths))
+    const g: Guide = ok ? { at: Date.now(), chapters: chapters!, on: true } : { ...(guideOf(key) ?? {}), at: Date.now(), failed: chapters ? 'none of the chapters Claude gave name a file of this PR' : 'Claude\'s answer had no chapters to read' }
+    guideMem.set(key, g)
+    saveConvsSoon(key)
+    if (v) {
+      v.guide = g
+      v.version++
+      toast(ok ? `Sorted into ${groupFiles(chapters!, paths ?? chapters!.flatMap(x => x.files))!.filter(x => !x.isOther).length} chapters: the files are in that order now (G: their usual order).` : g.chapters ? 'No new chapters came back: the ones from before stay.' : 'No chapters came back: the files stay in their usual order.')
+    }
+  }
 }
 
 // ---- Notes: kept here, sent to Claude together (review-notes.ts) ----------------------------------
@@ -2110,6 +2162,7 @@ function sendInline() {
     parts: first ? ty.ask!.parts : [],
     ...(first && ty.ask!.fix ? { fix: true } : {}),
     ...(first && ty.ask!.checkout ? { checkout: ty.ask!.checkout } : {}),
+    ...(first && ty.ask!.guide ? { guide: true } : {}),
     where: c.where,
     ...(c.sha ? { sha: c.sha } : {}),
     inline: { pr: key, id: c.id, n },
@@ -2275,7 +2328,7 @@ async function askInlineAgain(id: string, n: number) {
 /** What a follow-up says it follows up on: the question, or the note (by its own id, T5.2), and its part. */
 function followUpOf(c: Conv, prev: Qa): NonNullable<Sent['followUp']> {
   const topic = prev.topic ? (prev.sub != null ? `${prev.topic}.${prev.sub}` : prev.topic) : undefined
-  return { q: prev.q, label: c.label, ...(topic ? { topic } : {}), ...(c.title === NOTE_TITLE ? { isNote: true } : {}) }
+  return { q: prev.q, label: c.label, ...(topic ? { topic } : {}), ...(c.title === NOTE_TITLE ? { isNote: true } : {}), ...(c.title === GUIDE_TITLE ? { isGuide: true } : {}) }
 }
 
 /** ← back to the review (or Esc with the box empty): it opens where it was, folds and selection kept. */
@@ -3776,6 +3829,7 @@ function finishTurn(resultText: string, isError: boolean, durationMs: number) {
   S.isWorking = S.turns.some(t => !t.isDone)
   if (SERVE && !term && last && !S.isWorking) finished = { key: last.key, text: stripTag(raw).trim().split('\n').find(l => l.trim() && !/^\s*<<.*>>\s*$/.test(l)) ?? '' }
   if (!raw) return
+  if (convMem.size) guideAnswered(open, raw)
   const settled = settleTurn(S.kept.board, raw, Date.now(), { flat: true })
   S.kept.board = settled.board
   // Split into replies now the topics are known; new parts start unread (the inbox lists what waits on you).

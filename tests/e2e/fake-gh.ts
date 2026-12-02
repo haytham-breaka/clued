@@ -242,3 +242,15 @@ export function fakeGh(dir: string, opts: { json?: object; diff?: string; mode?:
   writeFileSync(join(dir, 'bin', 'gh'), `#!/usr/bin/env bash\n${body}\n`)
   chmodSync(join(dir, 'bin', 'gh'), 0o755)
 }
+
+/**
+ * A big PR (ten files, over GUIDE_FILES) for /review's ≡ guide me: its pr.json fields and its diff, each
+ * file one hunk whose header names a function (the code under it says CODE-LINE, so a test can tell no
+ * code went).
+ */
+export const BIG_FILES = ['src/api/codes.ts', 'src/api/cart.ts', 'src/ui/CodeInput.tsx', 'src/ui/Total.tsx', 'src/db/migrate.ts', 'src/db/schema.ts', 'test/api.test.ts', 'test/ui.test.ts', 'docs/discounts.md', 'package.json']
+export function bigPr(now = Date.now()) {
+  const json = prJson(now, { number: 153, title: 'Discount codes, end to end', url: 'https://github.com/acme/shop/pull/153', additions: 120, deletions: 10, changedFiles: BIG_FILES.length, files: BIG_FILES.map(path => ({ path, additions: 12, deletions: 1 })) })
+  const diff = BIG_FILES.map((path, i) => [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, `@@ -${i + 1},3 +${i + 1},14 @@ function part${i}()`, ` keep ${i}`, `-CODE-LINE old ${i}`, ...Array.from({ length: 12 }, (_, k) => `+CODE-LINE ${i}.${k}`), ` keep ${i} end`].join('\n')).join('\n') + '\n'
+  return { json, diff }
+}

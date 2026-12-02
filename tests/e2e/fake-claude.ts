@@ -290,6 +290,18 @@ async function scenario(m: Msg) {
   }
   if (usability)
     return usability.usability(m, { dir, cwd, sessionId, out, say, tool, toolResult, result: () => result(), tag, release, topics, textOf })
+  // /review's ≡ guide me (review-guide.test.ts): the chapters in the tag (one file it doesn't have, two
+  // left out: "Other"); "badly", none at all.
+  if (t.startsWith('sort the files into chapters')) {
+    if (t.includes('badly')) return finish(m, 'I would read the API first, then the UI.')
+    const chapters = [
+      { title: 'The API', why: 'where codes are checked and applied', files: ['src/api/codes.ts', 'src/api/cart.ts', 'src/ghost.ts'] },
+      { title: 'The screens', why: 'what the shopper sees', files: ['src/ui/CodeInput.tsx', 'src/ui/Total.tsx'] },
+      { title: 'Storage', why: 'the new table', files: ['src/db/schema.ts', 'src/db/migrate.ts'] },
+      { title: 'Tests', why: 'cover both sides', files: ['test/api.test.ts', 'test/ui.test.ts'] },
+    ]
+    return finish(m, 'Four chapters: the API first, then the screens, storage and the tests.', 'done', { chapters })
+  }
   // Notes sent together from /review (review-notes.test.ts): a part for each note, marked with its own
   // id (T5.2); asked for "one answer", one part for the whole message instead.
   if (/^(act on th(ese notes|is note)|one answer)/.test(t) && /\n1\. /.test(m.text)) {

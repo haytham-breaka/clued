@@ -7,6 +7,7 @@
 // (prLooks). Here too what goes to GitHub, always after your y: a reply posted (gh api), a thread resolved.
 
 import { execFile } from 'node:child_process'
+import { GUIDE_AGAIN, GUIDE_NOTE } from './review-guide.ts'
 import { repoOf } from './review-talk.ts'
 import type { Note, Thread } from './review-talk.ts'
 import type { Hunk, PatchFile, PatchLine } from './patch.ts'
@@ -33,14 +34,14 @@ export type AskWhere = { kind: 'review' } | { kind: 'unit'; key: string } | { ki
  * parts that go with it. `fix`: Claude is to make the change in the checkout here. `where`: what it
  * is about, and `sha` the PR's head commit when it was asked.
  */
-export type Ask = { title: string; prompt: string; parts: Part[]; pr: PrRef; fix?: boolean; where?: AskWhere; sha?: string; checkout?: Checkout }
+export type Ask = { title: string; prompt: string; parts: Part[]; pr: PrRef; fix?: boolean; where?: AskWhere; sha?: string; checkout?: Checkout; /** ≡ guide me: Claude sorts the files into chapters (review-guide.ts). */ guide?: boolean }
 /**
  * What a message sent from the review (or about it, from the chat) carries: an ask, or none (a
  * follow-up). `inline`: a question asked under a part (review-inline.ts), its PR's key, conversation and
  * place in it, to find its answer; `followUp`: the question it follows up on there. `checkout`: how the
  * folder here stands to the PR when it was asked (checkoutOf).
  */
-export type Sent = { pr: PrRef; title: string; parts: Part[]; fix?: boolean; where?: AskWhere; sha?: string; checkout?: Checkout; inline?: { pr: string; id: string; n: number }; followUp?: { q: string; label: string; topic?: string; isNote?: boolean }; notes?: SentNotes }
+export type Sent = { pr: PrRef; title: string; parts: Part[]; fix?: boolean; where?: AskWhere; sha?: string; checkout?: Checkout; inline?: { pr: string; id: string; n: number }; followUp?: { q: string; label: string; topic?: string; isNote?: boolean; isGuide?: boolean }; notes?: SentNotes; guide?: boolean }
 /**
  * Notes sent together (review-notes.ts): the PR's key, and each note's conversation id, its words and
  * the labels of the parts it is on (each part goes once in `parts`, however many notes are on it).
@@ -278,7 +279,7 @@ export function askNote(s: Sent, seen: string[], topic = 'T0'): string {
   const tail = here ? `${here} ${stay}` : stay
   if (!s.parts.length && s.followUp) {
     const f = s.followUp
-    return `The user follows up, from clued's review of ${pr}, on their ${f.isNote ? 'note' : 'question'}${f.topic ? ` ${f.topic}` : ''} "${f.q.replace(/\s+/g, ' ').slice(0, 120)}" about ${f.label}: answer in that context. ${hasSeen} ${tail}`
+    return `The user follows up, from clued's review of ${pr}, on their ${f.isNote ? 'note' : 'question'}${f.topic ? ` ${f.topic}` : ''} "${f.q.replace(/\s+/g, ' ').slice(0, 120)}" about ${f.label}: answer in that context.${f.isGuide ? ` ${GUIDE_AGAIN}` : ''} ${hasSeen} ${tail}`
   }
   if (s.notes) return notesNote(s, s.notes, pr, topic, tail)
   if (!s.parts.length) return `The user writes this from clued's review of ${pr}, as part of it. ${hasSeen} ${tail}`
@@ -286,6 +287,8 @@ export function askNote(s: Sent, seen: string[], topic = 'T0'): string {
   const body = partBlocks(s.parts)
   const fix = s.fix
     ? `\nMake the change this thread asks for in the working tree here, where the PR's branch ${s.pr.head} is checked out: read and edit the files it needs. Don't commit, push, or post anything on GitHub.`
+    : s.guide
+    ? `\n${GUIDE_NOTE}`
     : ''
   return `${head}\n${body}${fix}\n${tail}`
 }

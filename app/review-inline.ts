@@ -13,6 +13,8 @@ import { writeAtomic } from './atomic.ts'
 import { markdown } from './markdown.ts'
 import { attachSpans } from './review-ask.ts'
 import type { AskWhere, LineAt } from './review-ask.ts'
+import { chaptersOf } from './review-guide.ts'
+import type { Guide } from './review-guide.ts'
 import { C, cells, charCells, clip, lineCells, pad, wrap } from './text.ts'
 import type { Line, Span, Style } from './text.ts'
 
@@ -37,7 +39,7 @@ export type Conv = { id: string; where: AskWhere; sha?: string; title: string; l
  */
 export type ReviewNote = { id: string; where: AskWhere; sha?: string; label: string; lines?: string[]; text: string; at: number }
 
-type Store = { prs: Record<string, { at: number; convs: Conv[]; notes?: ReviewNote[] }> }
+type Store = { prs: Record<string, { at: number; convs: Conv[]; notes?: ReviewNote[]; guide?: Guide }> }
 /** How many PRs' conversations the store keeps (those used last). */
 const KEEP_PRS = 200
 
@@ -121,6 +123,14 @@ export function loadConvs(path: string, key: string): Conv[] {
   return Array.isArray(e?.convs) ? e.convs.map(convOf).filter((c): c is Conv => !!c).sort((a, b) => a.at - b.at) : []
 }
 
+/** A PR's guide (review-guide.ts): its chapters, or why the last answer had none; undefined when never asked. */
+export function loadGuide(path: string, key: string): Guide | undefined {
+  const g: any = readStore(path).prs[key]?.guide
+  if (!g || typeof g !== 'object' || !isNum(g.at)) return undefined
+  const chapters = chaptersOf(g.chapters)
+  return { at: g.at, ...(chapters ? { chapters } : {}), ...(g.on === true && chapters ? { on: true } : {}), ...(isStr(g.failed) ? { failed: g.failed } : {}) }
+}
+
 /** A PR's notes not sent yet, oldest first. */
 export function loadNotes(path: string, key: string): ReviewNote[] {
   const e = readStore(path).prs[key]
@@ -132,12 +142,12 @@ export function loadNotes(path: string, key: string): ReviewNote[] {
  * sent yet (those with words), whole or not at all (atomic.ts); the other PRs' as the file has them now
  * (another window may have written them). False when it couldn't.
  */
-export function saveConvs(path: string, key: string, convs: Conv[], now = Date.now(), notes: ReviewNote[] = []): boolean {
+export function saveConvs(path: string, key: string, convs: Conv[], now = Date.now(), notes: ReviewNote[] = [], guide?: Guide): boolean {
   const s = readStore(path)
   const keep = convs.filter(c => c.msgs.length)
   const kept = notes.filter(n => n.text.trim())
   delete s.prs[key]
-  if (keep.length || kept.length) s.prs[key] = { at: now, convs: keep, ...(kept.length ? { notes: kept } : {}) }
+  if (keep.length || kept.length || guide) s.prs[key] = { at: now, convs: keep, ...(kept.length ? { notes: kept } : {}), ...(guide ? { guide } : {}) }
   const keys = Object.keys(s.prs).sort((a, b) => (s.prs[a]?.at ?? 0) - (s.prs[b]?.at ?? 0))
   for (const k of keys.slice(0, Math.max(0, keys.length - KEEP_PRS))) delete s.prs[k]
   try {
@@ -208,7 +218,7 @@ function rowsOf(text: string, w: number): { ch: string; i: number }[][] {
  * cursor and the selected part on a band (at most `max` rows, the cursor's in sight); under it what
  * Enter will attach (`parts`: none for a follow-up), and the keys.
  */
-export function inputRows(input: Input, w: number, title: string, parts: { label: string; detail?: string }[] | undefined, opts: { placeholder?: string; max?: number; /** Said instead of what Enter attaches (a note: nothing goes yet). */ said?: Span[]; enter?: string; color?: number } = {}): Line[] {
+export function inputRows(input: Input, w: number, title: string, parts: { label: string; detail?: string }[] | undefined, opts: { placeholder?: string; max?: number; /** Said instead of what Enter attaches (a note: nothing goes yet). */ said?: Span[]; enter?: string; color?: number; /** After what Enter attaches, instead of "nothing else from the PR". */ tail?: string } = {}): Line[] {
   const border: Style = { fg: opts.color ?? C.cyan }
   const inner = Math.max(8, w - 4)
   const head = clip(` ${title} `, Math.max(4, w - 4))
@@ -241,7 +251,7 @@ export function inputRows(input: Input, w: number, title: string, parts: { label
   const said: Span[] = opts.said
     ? opts.said
     : parts?.length
-    ? [t('📎 '), t('will attach ', { fg: C.gray }), ...attachSpans(parts), t(' · ', { fg: C.faint }), t('nothing else from the PR', { fg: C.gray, italic: true })]
+    ? [t('📎 '), t('will attach ', { fg: C.gray }), ...attachSpans(parts), t(' · ', { fg: C.faint }), t(opts.tail ?? 'nothing else from the PR', { fg: C.gray, italic: true })]
     : [t('↩ ', { fg: C.gray }), t('a follow-up: nothing more of the PR goes with it', { fg: C.gray, italic: true })]
   const one: Span[] = [t(' '), ...said]
   const end = (l: Span[]): Line => (lineCells(l) + lineCells(keys) + 3 <= w ? [...l, pad(w - lineCells(l) - lineCells(keys) - 1), ...keys] : l)
@@ -250,7 +260,7 @@ export function inputRows(input: Input, w: number, title: string, parts: { label
   else if (!parts?.length || opts.said) out.push(...wrap(said, Math.max(10, w - 1)).map(l => [t(' '), ...l]), [t(' '), ...keys])
   else {
     // What goes on its rows; "nothing else from the PR" whole on the next, the keys after it.
-    const rest: Span[] = [t('    '), t('nothing else from the PR', { fg: C.gray, italic: true })]
+    const rest: Span[] = [t('    '), t(opts.tail ?? 'nothing else from the PR', { fg: C.gray, italic: true })]
     // Whole parts to a row ("src/checkout.ts 12–20, diff" never split), one too long for a row wrapped.
     const room = Math.max(10, w - 1)
     let row: Span[] = [t('📎 '), t('will attach ', { fg: C.gray })]
