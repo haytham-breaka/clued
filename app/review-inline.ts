@@ -22,7 +22,7 @@ import type { Line, Span, Style } from './text.ts'
  * One question and its answer: your words, when you sent them; the message it went as (its topic id,
  * its turn key and time, the session), once it went; and the answer, kept once it has come.
  */
-export type Qa = { q: string; at: number; topic?: string; key?: string; sentAt?: number; session?: string; a?: string; aAt?: number }
+export type Qa = { q: string; at: number; topic?: string; key?: string; sentAt?: number; session?: string; a?: string; aAt?: number; /** A note sent with others in one message: its number there (T5.2 is the second), to find its own answer. */ sub?: number }
 /**
  * A conversation under one part of the PR: where (as a message from the review says it), the PR's
  * head commit then, what it is about in a few words (`label`), the text of the lines picked (to know
@@ -30,7 +30,14 @@ export type Qa = { q: string; at: number; topic?: string; key?: string; sentAt?:
  */
 export type Conv = { id: string; where: AskWhere; sha?: string; title: string; label: string; lines?: string[]; at: number; folded?: boolean; msgs: Qa[] }
 
-type Store = { prs: Record<string, { at: number; convs: Conv[] }> }
+/**
+ * A note on lines picked, a thread or a comment (review-notes.ts), not sent yet: where (as a conversation's
+ * `where`), the PR's head then, the part in a few words, the lines' text (to know them again at a new
+ * head), and your words. Sent, it becomes a conversation, its words the question.
+ */
+export type ReviewNote = { id: string; where: AskWhere; sha?: string; label: string; lines?: string[]; text: string; at: number }
+
+type Store = { prs: Record<string, { at: number; convs: Conv[]; notes?: ReviewNote[] }> }
 /** How many PRs' conversations the store keeps (those used last). */
 const KEEP_PRS = 200
 
@@ -68,7 +75,7 @@ function convOf(x: any): Conv | undefined {
     if (!isStr(m?.q) || !isNum(m.at)) return []
     const qa: Qa = { q: m.q, at: m.at }
     for (const k of ['topic', 'key', 'session', 'a'] as const) if (isStr(m[k])) qa[k] = m[k]
-    for (const k of ['sentAt', 'aAt'] as const) if (isNum(m[k])) qa[k] = m[k]
+    for (const k of ['sentAt', 'aAt', 'sub'] as const) if (isNum(m[k])) qa[k] = m[k]
     return [qa]
   })
   if (!msgs.length) return undefined
@@ -82,6 +89,21 @@ function convOf(x: any): Conv | undefined {
     at: isNum(x.at) ? x.at : msgs[0]!.at,
     ...(x.folded === true ? { folded: true } : {}),
     msgs,
+  }
+}
+
+/** A note read back: what doesn't look like one (or has no words) is left out. */
+function noteOf(x: any): ReviewNote | undefined {
+  const where = whereOf(x?.where)
+  if (!where || where.kind === 'review' || where.kind === 'failure' || !isStr(x.id) || !isStr(x.text) || !x.text.trim()) return undefined
+  return {
+    id: x.id,
+    where,
+    ...(isStr(x.sha) ? { sha: x.sha } : {}),
+    label: isStr(x.label) ? x.label : '',
+    ...(Array.isArray(x.lines) && x.lines.every(isStr) ? { lines: x.lines } : {}),
+    text: x.text,
+    at: isNum(x.at) ? x.at : 0,
   }
 }
 
@@ -99,16 +121,23 @@ export function loadConvs(path: string, key: string): Conv[] {
   return Array.isArray(e?.convs) ? e.convs.map(convOf).filter((c): c is Conv => !!c).sort((a, b) => a.at - b.at) : []
 }
 
+/** A PR's notes not sent yet, oldest first. */
+export function loadNotes(path: string, key: string): ReviewNote[] {
+  const e = readStore(path).prs[key]
+  return Array.isArray(e?.notes) ? e.notes.map(noteOf).filter((n): n is ReviewNote => !!n).sort((a, b) => a.at - b.at) : []
+}
+
 /**
- * Writes a PR's conversations (those with a question: one being written isn't kept), whole or not at
- * all (atomic.ts); the other PRs' as the file has them now (another window may have written them).
- * False when it couldn't.
+ * Writes a PR's conversations (those with a question: one being written isn't kept) and its notes not
+ * sent yet (those with words), whole or not at all (atomic.ts); the other PRs' as the file has them now
+ * (another window may have written them). False when it couldn't.
  */
-export function saveConvs(path: string, key: string, convs: Conv[], now = Date.now()): boolean {
+export function saveConvs(path: string, key: string, convs: Conv[], now = Date.now(), notes: ReviewNote[] = []): boolean {
   const s = readStore(path)
   const keep = convs.filter(c => c.msgs.length)
+  const kept = notes.filter(n => n.text.trim())
   delete s.prs[key]
-  if (keep.length) s.prs[key] = { at: now, convs: keep }
+  if (keep.length || kept.length) s.prs[key] = { at: now, convs: keep, ...(kept.length ? { notes: kept } : {}) }
   const keys = Object.keys(s.prs).sort((a, b) => (s.prs[a]?.at ?? 0) - (s.prs[b]?.at ?? 0))
   for (const k of keys.slice(0, Math.max(0, keys.length - KEEP_PRS))) delete s.prs[k]
   try {
@@ -133,6 +162,9 @@ export const sameWhere = (a: AskWhere, b: AskWhere) => JSON.stringify(a) === JSO
  * reply went missing, or the message never went).
  */
 export type QaState = { kind: 'sending' | 'queue' | 'streaming' | 'answered' | 'lost'; text: string }
+
+/** A sent note's conversation title (and the mark its rows have). */
+export const NOTE_TITLE = '◆ note'
 
 /** The input under a conversation: its words, the cursor, the selected part. */
 export type Input = { text: string; cursor: number; sel?: [number, number] }
@@ -176,11 +208,11 @@ function rowsOf(text: string, w: number): { ch: string; i: number }[][] {
  * cursor and the selected part on a band (at most `max` rows, the cursor's in sight); under it what
  * Enter will attach (`parts`: none for a follow-up), and the keys.
  */
-export function inputRows(input: Input, w: number, title: string, parts: { label: string; detail?: string }[] | undefined, opts: { placeholder?: string; max?: number } = {}): Line[] {
-  const border: Style = { fg: C.cyan }
+export function inputRows(input: Input, w: number, title: string, parts: { label: string; detail?: string }[] | undefined, opts: { placeholder?: string; max?: number; /** Said instead of what Enter attaches (a note: nothing goes yet). */ said?: Span[]; enter?: string; color?: number } = {}): Line[] {
+  const border: Style = { fg: opts.color ?? C.cyan }
   const inner = Math.max(8, w - 4)
   const head = clip(` ${title} `, Math.max(4, w - 4))
-  const out: Line[] = [[t('╭─', border), t(head, { fg: C.cyan, bold: true }), t('─'.repeat(Math.max(0, w - 3 - cells(head))) + '╮', border)]]
+  const out: Line[] = [[t('╭─', border), t(head, { fg: opts.color ?? C.cyan, bold: true }), t('─'.repeat(Math.max(0, w - 3 - cells(head))) + '╮', border)]]
   const rows = rowsOf(input.text, inner)
   const sel = input.sel && input.sel[1] > input.sel[0] ? input.sel : undefined
   // The cursor's row: the one its index is in (or, at the very end, the last).
@@ -205,15 +237,17 @@ export function inputRows(input: Input, w: number, title: string, parts: { label
   })
   out.push([t('╰' + '─'.repeat(Math.max(0, w - 2)) + '╯', border)])
   // What goes with it, and nothing else of the PR; the keys at the end when there is room.
-  const keys: Span[] = [t('Enter', { fg: C.white, bold: true }), t(' send · ', { fg: C.gray }), t('Esc', { fg: C.white, bold: true }), t(' cancel', { fg: C.gray })]
-  const said: Span[] = parts?.length
+  const keys: Span[] = [t('Enter', { fg: C.white, bold: true }), t(` ${opts.enter ?? 'send'} · `, { fg: C.gray }), t('Esc', { fg: C.white, bold: true }), t(' cancel', { fg: C.gray })]
+  const said: Span[] = opts.said
+    ? opts.said
+    : parts?.length
     ? [t('📎 '), t('will attach ', { fg: C.gray }), ...attachSpans(parts), t(' · ', { fg: C.faint }), t('nothing else from the PR', { fg: C.gray, italic: true })]
     : [t('↩ ', { fg: C.gray }), t('a follow-up: nothing more of the PR goes with it', { fg: C.gray, italic: true })]
   const one: Span[] = [t(' '), ...said]
   const end = (l: Span[]): Line => (lineCells(l) + lineCells(keys) + 3 <= w ? [...l, pad(w - lineCells(l) - lineCells(keys) - 1), ...keys] : l)
   if (lineCells(one) + lineCells(keys) + 3 <= w) out.push(end(one))
   else if (lineCells(one) <= w) out.push(one, [t(' '), ...keys])
-  else if (!parts?.length) out.push(...wrap(said, Math.max(10, w - 1)).map(l => [t(' '), ...l]), [t(' '), ...keys])
+  else if (!parts?.length || opts.said) out.push(...wrap(said, Math.max(10, w - 1)).map(l => [t(' '), ...l]), [t(' '), ...keys])
   else {
     // What goes on its rows; "nothing else from the PR" whole on the next, the keys after it.
     const rest: Span[] = [t('    '), t('nothing else from the PR', { fg: C.gray, italic: true })]
@@ -299,6 +333,8 @@ function stateSpans(s: QaState, m: Qa, now: number, spin: string): Span[] {
  */
 export function convRows(c: Conv, o: ConvOpts): { lines: Line[]; head: number } {
   const w = o.w
+  // A note sent with others: its own mark, and Claude "answered" it.
+  const isNote = c.title === NOTE_TITLE
   const band = (l: Line): Line => (o.isSel ? fitBand(l, w) : l)
   const hint = (word: string): Span[] => (o.isSel ? [t(`c ${word}`, { fg: C.gray }), t(' ')] : [])
   const outdated: Span[] = o.outdated != null ? [t('  outdated', { fg: 180 }), ...(o.outdated ? [t(` · ${o.outdated}`, DIM)] : [])] : []
@@ -311,7 +347,7 @@ export function convRows(c: Conv, o: ConvOpts): { lines: Line[]; head: number } 
     const more = c.msgs.length - 1
     const lead: Span[] = [t('▸ ', DIM), ...claudeBadge()]
     const first = c.msgs[states.indexOf(answered!)]
-    const what: Span[] = answered ? [t(' explained', { fg: C.claudeName }), t(` · ${ago(first?.aAt ?? first?.at ?? o.now, o.now)}`, DIM)] : stateSpans(last, c.msgs.at(-1)!, o.now, o.spin)
+    const what: Span[] = answered ? [t(isNote ? ' answered' : ' explained', { fg: C.claudeName }), t(` · ${ago(first?.aAt ?? first?.at ?? o.now, o.now)}`, DIM)] : stateSpans(last, c.msgs.at(-1)!, o.now, o.spin)
     const tail: Span[] = [...(more ? [t(` · +${more} follow-up${more > 1 ? 's' : ''}`, DIM)] : []), ...outdated]
     // "c unfold" only when the first words keep room enough beside it (the footer says it too).
     const base = w - lineCells([...lead, ...what, t(' · '), ...tail])
@@ -329,7 +365,7 @@ export function convRows(c: Conv, o: ConvOpts): { lines: Line[]; head: number } 
   c.msgs.forEach((m, n) => {
     const s = states[n]!
     // The question.
-    const you: Span[] = [...youBadge(), t(` · ${ago(m.at, o.now)}`, DIM), ...(n ? [] : [t(` · ${c.label}`, { fg: C.gray })]), ...(n ? [] : outdated)]
+    const you: Span[] = [...youBadge(), t(` · ${ago(m.at, o.now)}`, DIM), ...(n ? [] : [t(` · ${c.label}`, { fg: C.gray }), ...(isNote ? [t('  ◆ note', { fg: C.yellow, bold: true })] : [])]), ...(n ? [] : outdated)]
     if (n) out.push(edge([]), edge(you))
     else {
       const lead = t('▾ ', o.isSel ? { fg: C.cyan } : DIM)
@@ -343,6 +379,8 @@ export function convRows(c: Conv, o: ConvOpts): { lines: Line[]; head: number } 
     const chat: Span[] = m.key || s.kind === 'streaming' || s.kind === 'answered' ? [t('↗ in chat', { fg: C.cyan }, () => o.acts.inChat(n))] : []
     const who: Span[] = [...claudeBadge(), ...stateSpans(s, m, o.now, o.spin)]
     out.push(chat.length && lineCells(who) + lineCells(chat) + 4 <= w ? edge([...who, pad(w - 2 - lineCells(who) - lineCells(chat)), ...chat]) : edge(clipTo(who, w - 2)))
+    // Answered, but in no part of its own (notes sent together, answered as one): in the chat only.
+    if (s.kind === 'answered' && !s.text.trim()) out.push(edge([pad(4), t('Claude answered the notes together, not one by one: ↗ in chat has it', { ...DIM, italic: true })]))
     if (s.text.trim()) {
       const body = markdown(s.text, bw, undefined, undefined, s.kind === 'streaming')
       if (s.kind === 'streaming') {

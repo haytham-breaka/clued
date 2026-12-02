@@ -7,8 +7,9 @@
 // comments fold (c, C, a click on their head) and n / N go from one to the next. Files marked viewed
 // are kept per PR and head commit in ~/.clued/reviews.json. Nothing of the PR goes to Claude until you
 // ask about one part of it (review-ask.ts): a thread, a comment, a failing check, lines you pick, or
-// the whole PR by name; the status line says what Claude has seen. Replies drafted (by Claude aside,
-// or by you) wait in their thread until you post them, after a y; so does resolving a thread.
+// the whole PR by name; the status line says what Claude has seen. Notes (review-notes.ts) collect on
+// lines, threads and comments and go to Claude together, only when you send them. Replies drafted (by
+// Claude aside, or by you) wait in their thread until you post them, after a y; so does resolving a thread.
 
 import { execFile } from 'node:child_process'
 import { mkdirSync, readFileSync } from 'node:fs'
@@ -19,9 +20,10 @@ import { markdown } from './markdown.ts'
 import { patchLines, parsePatch, SPLIT_AT } from './patch.ts'
 import type { PatchFile, PatchLine } from './patch.ts'
 import { attachSpans, checkoutOf, commentPart, diffPart, failureParts, findLine, flat, lineAt, postReply, prRef, resolveThread, threadParts, whoAmI, wholeParts } from './review-ask.ts'
-import type { Ask, AskWhere, Git, LineAt } from './review-ask.ts'
+import type { Ask, AskWhere, Checkout, Git, LineAt, Part } from './review-ask.ts'
 import { convKey, convRows, inputRows } from './review-inline.ts'
-import type { Conv, Input, Qa, QaState } from './review-inline.ts'
+import type { Conv, Input, Qa, QaState, ReviewNote } from './review-inline.ts'
+import { noteInputRows, noteKey, noteRows, notesCount, notesParts, SEND_KEY, sendRows } from './review-notes.ts'
 import { bodyLines, colourOf, DIM, EDGE, fetchLog, fetchTalk, noteHead, personSpans, RESOLVED, runOf, SEL_BG, shutRow } from './review-talk.ts'
 import type { Log, Note, NoteOpts, Talk, Thread } from './review-talk.ts'
 import { C, cells, charCells, clip, clipLine, clipWords, lineCells, pad, wrap } from './text.ts'
@@ -326,8 +328,14 @@ export type View = {
   mark?: string
   /** The questions asked here and their answers, each under the part it is about (review-inline.ts). */
   convs: Conv[]
-  /** The input open under a conversation (`id`): a new one has no question yet, and `ask` has its parts. */
-  typing?: { id: string; ask?: Ask }
+  /**
+   * The input open under a conversation (`id`): a new one has no question yet, and `ask` has its parts.
+   * Or under a note (`note`: its part, and what it will attach once sent), or the send box (`send`: the
+   * parts that go, and whether Claude may edit files here).
+   */
+  typing?: { id: string; ask?: Ask; note?: { label: string; parts: Part[]; isEdit: boolean }; send?: NotesSend }
+  /** Notes not sent yet, each under its part (review-notes.ts); S sends them together. */
+  notes: ReviewNote[]
   /** Keeps the conversations (a fold, a question sent): set by the app. */
   persist?: () => void
   /**
@@ -357,7 +365,7 @@ export type Code = { path: string; idx: number; gw: number }
 export type Layout = { key: string; lines: Line[]; bars: number[]; units: Unit[]; code: Map<number, Code>; spots: Map<string, number>; /** Where each question stood when laid out (see layout). */ asks?: string }
 
 export function newView(ref: Ref, cwd: string): View {
-  return { ref, cwd, isLoading: true, isRefreshing: false, top: 0, width: 0, rows: 20, isDescOpen: true, viewed: new Set(), opened: new Set(), isTalkLoading: false, folds: new Map(), logs: new Map(), version: 0, seen: [], drafts: new Map(), from: 0, convs: [] }
+  return { ref, cwd, isLoading: true, isRefreshing: false, top: 0, width: 0, rows: 20, isDescOpen: true, viewed: new Set(), opened: new Set(), isTalkLoading: false, folds: new Map(), logs: new Map(), version: 0, seen: [], drafts: new Map(), from: 0, convs: [], notes: [] }
 }
 
 export type LoadIo = { gh: Gh; viewedPath: string; draw: () => void; /** Whether the folder has the PR's branch checked out. */ onBranch?: (pr: Pr, cwd: string) => Promise<boolean> }
@@ -532,7 +540,19 @@ export type Acts = {
   inChat?: (id: string, n: number) => void
   /** ↻ ask again: question `n` of conversation `id`, whose reply never came. */
   again?: (id: string, n: number) => void
+  /** A note on the lines picked, or on a thread or comment (by its key): its input under it. */
+  note?: (on: NoteOn) => void
+  /** ✎ edit, ✕ remove a note not sent yet. */
+  editNote?: (id: string) => void
+  removeNote?: (id: string) => void
+  /** S, or `send ▸`: the send box, with every note and what goes with them. */
+  sendNotes?: () => void
 }
+
+/** What a note is on: the lines picked, or a thread or comment by its unit's key. */
+export type NoteOn = { kind: 'lines' } | { kind: 'unit'; key: string }
+/** The notes about to be sent: the parts that go (each once), and whether Claude may edit files here. */
+export type NotesSend = { parts: Part[]; on: string[][]; fix: boolean; checkout?: Checkout }
 
 export function files(v: View): ReviewFile[] {
   return v.files ?? (v.pr ? mergeFiles(v.pr.files, undefined) : [])
@@ -560,6 +580,13 @@ function overviewLines(v: View, w: number, now: number, acts: Acts, spin: string
   if (lineCells(meta) <= w) out.push(meta)
   else out.push(clipLine([...who, ...where], w), clipLine(size, w))
   out.push(row(w, [t('Reviews  ', DIM), ...reviewSpans(pr)], [t('? review this PR', { fg: C.cyan }, () => acts.ask({ kind: 'review' }))]))
+  // The notes about to be sent, with what goes with them: the send box.
+  if (v.typing?.send && acts.input) {
+    const send = v.typing.send
+    const rows = sendRows(pendingNotes(v), acts.input(), Math.max(24, Math.min(110, w - 2)), { parts: send.parts, fix: send.fix, number: pr.number, go: id => acts.goThread(noteKey({ id })) })
+    units.push({ key: SEND_KEY, from: out.length + 1, to: out.length + rows.length, shut: false })
+    out.push(...rows.map(l => (l.length ? [pad(2), ...l] : l)))
+  }
   // Questions about the whole PR, then those whose part is gone (outdated).
   for (const place of ['review', 'gone']) out.push(...cv(place, 2, out.length))
   out.push([])
@@ -754,12 +781,14 @@ function talkExtra(v: View, key: string, kind: 'thread' | 'comment', w: number, 
     if (c?.kind === 'resolve') out.push(edge([]), edge([pad(4), ...confirmSpans(c)]))
     if (opts.showActs) {
       const ask = (k: 'explain' | 'fix') => () => acts.ask({ kind: k, key })
+      // A note on it, kept here until you send your notes (not on a new comment of yours).
+      const note: Span[] = acts.note && key !== NEW ? [actSpan('◆ note', () => acts.note?.({ kind: 'unit', key }))] : []
       const row: Span[] =
         kind === 'comment'
-          ? [actSpan('↩ reply', () => acts.write(key)), actSpan('? explain', ask('explain'))]
+          ? [actSpan('↩ reply', () => acts.write(key)), actSpan('? explain', ask('explain')), ...note]
           : opts.isResolved
-          ? [actSpan('? explain', ask('explain')), actSpan('↩ draft a reply', () => acts.draft(key))]
-          : [actSpan('? explain', ask('explain')), actSpan('✎ fix it', ask('fix'), v.onBranch === false), actSpan('↩ draft a reply', () => acts.draft(key)), actSpan('✓ resolve', () => acts.resolve(key))]
+          ? [actSpan('? explain', ask('explain')), ...note, actSpan('↩ draft a reply', () => acts.draft(key))]
+          : [actSpan('? explain', ask('explain')), actSpan('✎ fix it', ask('fix'), v.onBranch === false), ...note, actSpan('↩ draft a reply', () => acts.draft(key)), actSpan('✓ resolve', () => acts.resolve(key))]
       out.push(edge([]), edge([pad(4), ...actRow(row)]))
     }
     return out
@@ -1101,7 +1130,7 @@ type Place = (place: string, indent: number, at: number) => Line[]
  * part is gone, outdated, at its file's top (`top:<path>`: the lines aren't there, or read differently
  * at the new head) or the overview's (`gone`). Undefined while what it needs is still loading.
  */
-export function placeOf(v: View, c: Conv): { at: string; outdated?: string } | undefined {
+export function placeOf(v: View, c: Pick<Conv, 'where' | 'sha' | 'lines'>): { at: string; outdated?: string } | undefined {
   const w = c.where
   if (w.kind === 'review') return { at: 'review' }
   if (w.kind === 'unit') {
@@ -1136,10 +1165,18 @@ function convPlacer(v: View, w: number, now: number, acts: Acts, spin: string, u
     const p = placeOf(v, c)
     if (p) at.set(p.at, [...(at.get(p.at) ?? []), { c, ...(p.outdated ? { outdated: p.outdated } : {}) }])
   }
+  // The notes not sent yet: after the conversations at the same place.
+  const noted = new Map<string, { n: ReviewNote; outdated?: string }[]>()
+  for (const n of v.notes) {
+    const p = placeOf(v, n)
+    if (p) noted.set(p.at, [...(noted.get(p.at) ?? []), { n, ...(p.outdated ? { outdated: p.outdated } : {}) }])
+  }
   return (place, indent, from) => {
-    const list = at.get(place)
-    if (!list) return []
+    const list = at.get(place) ?? []
+    const notes = noted.get(place) ?? []
+    if (!list.length && !notes.length) return []
     at.delete(place)
+    noted.delete(place)
     const out: Line[] = []
     const tw = Math.max(24, Math.min(110, w - indent))
     const shift = (l: Line): Line => (l.length ? [pad(indent), ...l] : l)
@@ -1176,6 +1213,26 @@ function convPlacer(v: View, w: number, now: number, acts: Acts, spin: string, u
         ...(outdated != null ? { outdated } : {}),
       })
       units.push({ key, from: from + out.length + r.head, to: from + out.length + r.lines.length, shut: shut && !input })
+      out.push(...r.lines.map(shift))
+    }
+    for (const { n, outdated } of notes) {
+      const key = noteKey(n)
+      const typing = v.typing?.id === n.id && v.typing.note ? v.typing.note : undefined
+      const input = typing && acts.input ? acts.input() : undefined
+      if (typing && input) {
+        const rows: Line[] = [[], ...noteInputRows(input, tw, n.label, typing.parts, typing.isEdit)]
+        units.push({ key, from: from + out.length + 1, to: from + out.length + rows.length, shut: false })
+        out.push(...rows.map(shift))
+        continue
+      }
+      if (!n.text.trim()) continue
+      const select = () => {
+        v.sel = key
+        v.version++
+        acts.draw()
+      }
+      const r = noteRows(n, { w: tw, isSel: v.sel === key, ...(outdated != null ? { outdated } : {}), acts: { edit: () => acts.editNote?.(n.id), remove: () => acts.removeNote?.(n.id), select } })
+      units.push({ key, from: from + out.length + r.head, to: from + out.length + r.lines.length, shut: false })
       out.push(...r.lines.map(shift))
     }
     return out
@@ -1275,12 +1332,15 @@ export function bannerLine(v: View, w: number, acts: Acts): Line {
   const n = v.talk?.threads.length ?? 0
   const first = threadsInOrder(v)[0]
   const talk: Span[] = n ? [t(' · ', { fg: C.faint }), t(`${n} review thread${n === 1 ? '' : 's'}`, { fg: C.cyan }, first ? () => acts.goThread(`t:${first.id}`) : undefined)] : []
-  const base = [back, t(' '), chip(pr.title)]
+  // The notes not sent yet, counted, and send ▸: kept as long as anything after the title is.
+  const k = pendingNotes(v).length
+  const notes: Span[] = k ? [t('  '), t(`◆ ${notesCount(k)}`, { fg: C.yellow, bold: true }, acts.sendNotes), t(' · ', { fg: C.faint }), t('send ▸', { fg: C.cyan, bold: true }, acts.sendNotes)] : []
+  const base = [back, t(' '), chip(pr.title), ...notes]
   for (const l of [[...base, ...branch, ...rest, ...talk], [...base, ...branch, ...rest], [...base, ...(checks.length ? [t('  '), ...checks] : [])], [...base, ...branch], base]) if (lineCells(l) <= w) return l
   // Even the title doesn't fit: cut at a word.
-  const room = w - lineCells([back, t(' ')]) - cells(` ${head} · `) - 1
+  const room = w - lineCells([back, t(' '), ...notes]) - cells(` ${head} · `) - 1
   const title = clipWords(pr.title, room)
-  return clipLine([back, t(' '), chip(title)], w)
+  return clipLine([back, t(' '), chip(title), ...notes], w)
 }
 
 /** The checks in a few words: each by name when there are few, else counted. */
@@ -1307,7 +1367,7 @@ export function footerLine(v: View, w: number, onFile: boolean): Line {
   if (v.confirm) return row(w, confirmSpans(v.confirm))
   // Asking under a part: its keys only.
   if (v.typing) {
-    const keys: [string, string][] = [['Enter', 'send to Claude'], ['Alt+Enter', 'new line'], ['Esc', 'cancel']]
+    const keys: [string, string][] = [['Enter', v.typing.note ? 'keep the note (nothing is sent)' : 'send to Claude'], ['Alt+Enter', 'new line'], ['Esc', 'cancel']]
     for (let n = keys.length; n > 0; n--) if (lineCells(hintSpans(keys.slice(0, n))) <= w) return row(w, hintSpans(keys.slice(0, n)))
     return row(w, [])
   }
@@ -1320,16 +1380,19 @@ export function footerLine(v: View, w: number, onFile: boolean): Line {
   // The footer is drawn before the layout: a draft that just came is settled here.
   if (d) draftText(d)
   const isConv = !!sel?.startsWith('q:')
+  const isNote = !!sel?.startsWith('note:')
   const now: [string, string][] = v.pick
-    ? [['?', 'ask Claude about these lines']]
+    ? [['?', 'ask Claude about these lines'], ['a', 'add a note']]
+    : isNote
+    ? [['e', 'edit note'], ['x', 'remove']]
     : isConv
     ? [['r', 'follow up']]
     : d && d.state !== 'drafting' && d.state !== 'posting'
     ? [['p', 'post'], ['e', 'edit'], ['x', 'discard']]
     : th
-    ? (th.isResolved ? [['?', 'explain'], ['d', 'draft a reply'], ['w', 'reply']] : [['?', 'explain'], ['f', 'fix it'], ['d', 'draft a reply'], ['R', 'resolve'], ['w', 'reply']])
+    ? (th.isResolved ? [['?', 'explain'], ['d', 'draft a reply'], ['w', 'reply'], ['a', 'note']] : [['?', 'explain'], ['f', 'fix it'], ['d', 'draft a reply'], ['R', 'resolve'], ['w', 'reply'], ['a', 'note']])
     : isComment
-    ? [['?', 'explain'], ['w', 'reply']]
+    ? [['?', 'explain'], ['w', 'reply'], ['a', 'note']]
     : isNew
     ? [['w', 'write a comment'], ['d', 'Claude drafts one']]
     : []
@@ -1338,15 +1401,18 @@ export function footerLine(v: View, w: number, onFile: boolean): Line {
   const start: [string, string][] = !onFile && !sel && !v.pick && v.talk ? [...(hasComments ? ([['n', 'select a comment'], ['?', 'explain']] as [string, string][]) : []), ['w', 'comment on the PR']] : []
   // The comments' keys once there are some.
   const talk: [string, string][] = isConv ? [['c', 'fold/unfold'], ['n', 'next']] : v.talk && (v.talk.comments.length || v.talk.threads.length) ? (onFile ? [['c', 'fold/unfold thread'], ['C', 'all threads'], ['n', 'next comment']] : [['c', w < 80 ? 'fold' : 'fold/unfold'], ['C', 'all'], ...(hasComments && start.length ? [] : ([['n', 'next comment']] as [string, string][]))]) : []
+  // Notes waiting: S sends them, right after what you'd do here.
+  const k = pendingNotes(v).length
+  const send: [string, string][] = k ? [['S', `send ${notesCount(k)}`]] : []
   const keys: [string, string][] = v.picker
     ? [['↑↓', 'choose'], ['Enter', 'go to it'], ['Esc', 'close']]
     : !v.pr
     ? [['r', 'try again']]
     : now.length
-    ? [...now, ...talk, ['[ ]', 'prev/next file'], ['o', 'overview'], ['g', 'GitHub'], ...(isConv ? [] : ([['r', 'refresh']] as [string, string][]))]
+    ? [...now, ...send, ...talk, ['[ ]', 'prev/next file'], ['o', 'overview'], ['g', 'GitHub'], ...(isConv ? [] : ([['r', 'refresh']] as [string, string][]))]
     : onFile
-    ? [['↑↓', 'lines'], ...talk, ['[ ]', 'prev/next file'], ['v', 'viewed'], ['Ctrl+P', 'go to file'], ['o', 'overview'], ['g', 'GitHub'], ['r', 'refresh']]
-    : [...start, ['↑↓', 'move'], ...talk, [']', w < 80 ? 'files' : 'first file'], ['o', 'overview'], ['Ctrl+P', 'go to'], ['g', 'GitHub'], ['r', 'refresh']]
+    ? [...send, ['↑↓', 'lines'], ...talk, ['[ ]', 'prev/next file'], ['v', 'viewed'], ['Ctrl+P', 'go to file'], ['o', 'overview'], ['g', 'GitHub'], ['r', 'refresh']]
+    : [...start, ...send, ['↑↓', 'move'], ...talk, [']', w < 80 ? 'files' : 'first file'], ['o', 'overview'], ['Ctrl+P', 'go to'], ['g', 'GitHub'], ['r', 'refresh']]
   const right = hintSpans([['Esc', v.pick ? 'clear' : 'back']])
   for (let n = keys.length; n > 0; n--) {
     const left = hintSpans(keys.slice(0, n))
@@ -1418,8 +1484,18 @@ export function panelRows(v: View, pw: number, h: number, acts: Acts, claude: Sp
     return row(pw, [t(` ${look.icon} `, { fg: look.fg }), t(c.name, {}, c.url ? () => acts.open(c.url!) : undefined)], [time])
   })
   const filesHead = row(pw, [t('Files', { bold: true })], [t(`${list.filter(f => v.viewed.has(f.path)).length} of ${list.length} viewed`, { fg: C.faint })])
+  // The notes not sent yet: where each is (a click goes to it), and send ▸.
+  const pend = pendingNotes(v)
+  const MAX_NOTES = 4
+  const noteList: Line[] = pend.slice(0, pend.length > MAX_NOTES ? MAX_NOTES - 1 : MAX_NOTES).map(n => {
+    const go = () => acts.goThread(noteKey(n))
+    const l = row(pw, [t(' ◆ ', { fg: C.yellow }, go), t(n.label, { fg: C.gray }, go)])
+    return v.sel === noteKey(n) ? onBg(l, pw, ON_BG) : l
+  })
+  if (pend.length > MAX_NOTES) noteList.push([t(`  ↓ ${pend.length - MAX_NOTES + 1} more: n goes through them`, { fg: C.faint })])
+  const notesRows: Line[] = pend.length ? [rule(pw), row(pw, [t('Notes', { bold: true }), t(` ${pend.length}`, { fg: C.faint })], [t('send ▸', { fg: C.cyan, bold: true }, acts.sendNotes)]), ...noteList] : []
   // The files' box fits what room the rest leaves, the file you are on in it.
-  const fixed = head.length + 2 + 1 + 1 + Math.min(checkRows.length, 6) + 1 + talkRows.length + (v.seen.length ? Math.min(v.seen.length, 4) + 2 : 0)
+  const fixed = head.length + 2 + 1 + 1 + Math.min(checkRows.length, 6) + 1 + talkRows.length + notesRows.length + (v.seen.length ? Math.min(v.seen.length, 4) + 2 : 0)
   const room = Math.max(3, h - fixed)
   let shownFiles = fileRows
   if (fileRows.length > room) {
@@ -1430,7 +1506,7 @@ export function panelRows(v: View, pw: number, h: number, acts: Acts, claude: Sp
   }
   // What Claude has seen of the PR: each part, in the order it went.
   const seenRows: Line[] = v.seen.length ? [rule(pw), row(pw, [t('Claude has seen', { bold: true })], [t(String(v.seen.length), { fg: C.faint })]), ...v.seen.map(x => row(pw, [t(' ◉ ', { fg: C.claude }), t(x, { fg: C.gray })]))] : []
-  return [...head, s < 0 ? onBg(ov, pw, ON_BG) : ov, filesHead, ...(v.files ? shownFiles : [[t('  loading…', { fg: C.faint })]]), ...talkRows, rule(pw), checkHead, ...checkRows, ...seenRows]
+  return [...head, s < 0 ? onBg(ov, pw, ON_BG) : ov, filesHead, ...(v.files ? shownFiles : [[t('  loading…', { fg: C.faint })]]), ...notesRows, ...talkRows, rule(pw), checkHead, ...checkRows, ...seenRows]
 }
 
 // ---- Ctrl+P: go to a file --------------------------------------------------------------------
@@ -1730,7 +1806,7 @@ export function reachGoal(v: View, say: (text: string) => void) {
 /** n / N: the next (or previous) comment or thread, in the order they are on the screen, selected and in view. */
 export function stepUnit(v: View, d: 1 | -1): string {
   // Comments and threads: not the new comment's row (w writes one).
-  const units = (v.layout?.units ?? []).filter(u => u.key !== NEW)
+  const units = (v.layout?.units ?? []).filter(u => u.key !== NEW && u.key !== SEND_KEY)
   if (!units.length) return !v.talk ? (v.talkFailed ? 'The comments couldn\'t load: r tries again.' : 'The comments are still loading.') : 'No comments or threads to go to.'
   // From the one selected while it is in sight; else from what is on the screen.
   const at = units.findIndex(u => u.key === v.sel && u.to > v.top && u.from < v.top + v.rows)
@@ -1747,8 +1823,8 @@ export function stepUnit(v: View, d: 1 | -1): string {
 
 /** c: folds or opens the selected comment or thread, or else the first one on the screen. */
 export function foldOne(v: View): string {
-  // The new comment's row doesn't fold.
-  const units = (v.layout?.units ?? []).filter(u => u.key !== NEW)
+  // The new comment's row doesn't fold, nor does a note.
+  const units = (v.layout?.units ?? []).filter(u => u.key !== NEW && u.key !== SEND_KEY && !u.key.startsWith('note:'))
   const shown = (u: Unit) => u.to > v.top && u.from < v.top + v.rows
   const u = units.find(x => x.key === v.sel) ?? units.find(x => x.from >= v.top && shown(x)) ?? units.find(shown)
   if (!u) return units.length ? 'No comment on the screen: n goes to the next one.' : !v.talk ? 'The comments are still loading.' : 'No comments or threads to fold.'
@@ -1936,6 +2012,18 @@ function letter(v: View, k: string, io: KeyIo) {
   } else if (k === 'r') {
     if (v.isLoading || v.isRefreshing) return io.toast('Already loading.')
     io.refresh()
+  } else if (k === 'a') {
+    if (v.pick) return io.note?.({ kind: 'lines' })
+    if (v.sel?.startsWith('t:') || v.sel?.startsWith('c:')) return io.note?.({ kind: 'unit', key: v.sel })
+    if (v.sel?.startsWith('note:')) return io.toast('This is a note: e edits it, x removes it.')
+    io.toast(v.pr ? 'Pick lines (click a line number; Shift+click or drag for more) or select a thread or comment (n), then a adds a note.' : 'The PR is still loading.')
+  } else if (k === 'S') {
+    io.sendNotes?.()
+  } else if (v.sel?.startsWith('note:') && 'ex?'.includes(k)) {
+    const id = v.sel.slice(5)
+    if (k === 'e') io.editNote?.(id)
+    else if (k === 'x') io.removeNote?.(id)
+    else io.toast('This is a note: S sends your notes together; e edits it.')
   } else if (k === '?') {
     if (v.pick) return io.ask({ kind: 'lines' })
     if (v.sel?.startsWith('q:')) return io.reply?.(v.sel.slice(2))
@@ -2052,6 +2140,92 @@ export function newConv(v: View, a: Ask, id: string, now: number): Conv {
     label = `${basename(where.path)} ${lineNo(where.a) === lineNo(where.b) ? lineNo(where.a) : `${lineNo(where.a)}–${lineNo(where.b)}`}`
   }
   return { id, where, ...(a.sha ? { sha: a.sha } : {}), title: a.title, label, ...(lines ? { lines } : {}), at: now, msgs: [] }
+}
+
+// ---- Notes, sent together (review-notes.ts) ------------------------------------------------------------
+
+/** The notes with words (one being written for the first time has none yet). */
+export const pendingNotes = (v: View): ReviewNote[] => v.notes.filter(n => n.text.trim())
+
+const rangeOf = (a: LineAt, b: LineAt) => (lineNo(a) === lineNo(b) ? `${lineNo(a)}` : `${lineNo(a)}–${lineNo(b)}`)
+
+/**
+ * A new note, its words not written yet: on the lines picked (their text kept, to know them again at a
+ * new head), or on a thread or comment; named as `?` names that part. Or why it can't be.
+ */
+export function newNote(v: View, on: NoteOn, id: string, now: number): ReviewNote | { error: string } {
+  const pr = v.pr
+  if (!pr) return { error: 'The PR is still loading.' }
+  const sha = pr.headSha ? { sha: pr.headSha } : {}
+  if (on.kind === 'lines') {
+    const pick = v.pick
+    const p = pick ? patchOf(v, pick.path) : undefined
+    if (!pick || !p) return { error: 'Pick lines first: click a line number (Shift+click or drag for more).' }
+    const all = flat(p)
+    const lo = Math.min(pick.a, pick.b)
+    const hi = Math.max(pick.a, pick.b)
+    const where: AskWhere = { kind: 'lines', path: pick.path, a: lineAt(all[lo]!.l), b: lineAt(all[hi]!.l) }
+    return { id, where, ...sha, label: `${basename(pick.path)} ${rangeOf(where.a, where.b)}`, lines: all.slice(lo, hi + 1).map(x => x.l.text), text: '', at: now }
+  }
+  const key = on.key
+  if (key.startsWith('c:')) {
+    const n = v.talk?.comments.find((x, i) => `c:${x.url || i}` === key)
+    if (!n) return { error: 'That comment is gone: r loads the PR again.' }
+    return { id, where: { kind: 'unit', key }, ...sha, label: `comment by ${n.login}`, text: '', at: now }
+  }
+  const th = v.talk?.threads.find(x => `t:${x.id}` === key)
+  if (!th) return { error: 'That thread is gone: r loads the PR again.' }
+  const at = th.line ?? th.originalLine
+  return { id, where: { kind: 'unit', key }, ...sha, label: `thread ${basename(th.path)}${at != null ? `:${at}` : ''}`, text: '', at: now }
+}
+
+/**
+ * The parts a note sends, as `?` on the same part would: the lines with 3 around them, a thread's
+ * comments and the diff around its line, a comment. Or why not: its lines aren't in the diff now (or
+ * read differently at the PR's new head), its thread or comment is gone.
+ */
+export function noteParts(v: View, n: ReviewNote): Part[] | { error: string } {
+  const pr = v.pr
+  if (!pr) return { error: 'The PR is still loading.' }
+  const w = n.where
+  const place = placeOf(v, n)
+  if (!place) return { error: 'The PR is still loading.' }
+  if (place.outdated != null) return { error: `Your note on ${n.label}: ${place.outdated}. e edits it, x removes it.` }
+  if (w.kind === 'lines') {
+    const p = patchOf(v, w.path)!
+    const a = findLine(p, w.a)
+    const b = findLine(p, w.b)
+    const lo = Math.min(a, b)
+    const hi = Math.max(a, b)
+    const range = rangeOf(w.a, w.b)
+    return [diffPart(w.path, p, lo, hi, 3, { detail: `picked ${range}`, about: `the note is on ${lo === hi ? `line ${range}` : `lines ${range}`}; the rest are around them` })]
+  }
+  if (w.kind !== 'unit') return { error: 'A note is on lines, a thread or a comment.' }
+  if (w.key.startsWith('c:')) {
+    const c = v.talk!.comments.find((x, i) => `c:${x.url || i}` === w.key)!
+    return [commentPart(c, pr.author)]
+  }
+  const th = v.talk!.threads.find(x => `t:${x.id}` === w.key)!
+  return threadParts(th, patchOf(v, th.path), pr.author)
+}
+
+/**
+ * What sending the notes takes: every note's parts, each part once, and whether Claude may edit files
+ * here (the folder has the PR's branch checked out, as ✎ fix it needs). With `git`, how the folder
+ * stands to the PR too. Or why not (no notes, a note whose part is gone).
+ */
+export async function buildSend(v: View, git?: Git): Promise<NotesSend | { error: string }> {
+  const notes = pendingNotes(v)
+  if (!notes.length) return { error: 'No notes yet: pick lines or select a thread or comment, then a adds one.' }
+  const each: Part[][] = []
+  for (const n of notes) {
+    const p = noteParts(v, n)
+    if ('error' in p) return p
+    each.push(p)
+  }
+  const { parts, on } = notesParts(each)
+  const checkout = git && v.pr ? await checkoutOf(git, v.cwd, prRef(v.pr), v.pr.headSha) : undefined
+  return { parts, on, fix: v.onBranch === true, ...(checkout ? { checkout } : {}) }
 }
 
 // ---- Picking lines with the mouse --------------------------------------------------------------------

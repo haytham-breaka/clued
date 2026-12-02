@@ -281,6 +281,13 @@ async function scenario(m: Msg) {
   }
   if (usability)
     return usability.usability(m, { dir, cwd, sessionId, out, say, tool, toolResult, result: () => result(), tag, release, topics, textOf })
+  // Notes sent together from /review (review-notes.test.ts): a part for each note, marked with its own
+  // id (T5.2); asked for "one answer", one part for the whole message instead.
+  if (/^(act on th(ese notes|is note)|one answer)/.test(t) && /\n1\. /.test(m.text)) {
+    const notes = m.text.split('\n').filter(l => /^\d+\. /.test(l))
+    if (t.includes('one answer')) return finish(m, `<<reply ${m.topic}>>\nDone, all ${notes.length} in one go.`)
+    return finish(m, notes.map((l, i) => `<<reply ${m.topic}.${i + 1}>>\nNote ${i + 1} done: ${l.slice(l.indexOf(': ') + 2)}`).join('\n\n'))
+  }
   // Notifications (notify-terminals.test.ts): "notify-case ask <question>" replies asking it (its topic
   // on you), "notify-case done <text>" a finished reply, "notify-case perm <what>" a permission for a
   // Bash command described so; "notify-case later …" first waits for release-notify. \t and \e in the

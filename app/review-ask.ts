@@ -40,7 +40,13 @@ export type Ask = { title: string; prompt: string; parts: Part[]; pr: PrRef; fix
  * place in it, to find its answer; `followUp`: the question it follows up on there. `checkout`: how the
  * folder here stands to the PR when it was asked (checkoutOf).
  */
-export type Sent = { pr: PrRef; title: string; parts: Part[]; fix?: boolean; where?: AskWhere; sha?: string; checkout?: Checkout; inline?: { pr: string; id: string; n: number }; followUp?: { q: string; label: string; topic?: string } }
+export type Sent = { pr: PrRef; title: string; parts: Part[]; fix?: boolean; where?: AskWhere; sha?: string; checkout?: Checkout; inline?: { pr: string; id: string; n: number }; followUp?: { q: string; label: string; topic?: string; isNote?: boolean }; notes?: SentNotes }
+/**
+ * Notes sent together (review-notes.ts): the PR's key, and each note's conversation id, its words and
+ * the labels of the parts it is on (each part goes once in `parts`, however many notes are on it).
+ * Note k of the message is its topic's sub-id k (T5.2), so each answer can say which note it is for.
+ */
+export type SentNotes = { pr: string; items: { id: string; text: string; on: string[] }[] }
 
 export const prRef = (pr: Pr): PrRef => ({ number: pr.number, url: pr.url, repo: pr.repo, head: pr.head })
 
@@ -264,7 +270,7 @@ function checkoutNote(s: Sent): string {
  * which local looks count as fetching more (git history and commits, not the files in the folder), so
  * Claude asks for a part instead.
  */
-export function askNote(s: Sent, seen: string[]): string {
+export function askNote(s: Sent, seen: string[], topic = 'T0'): string {
   const pr = `PR #${s.pr.number}${s.pr.repo ? ` in ${s.pr.repo}` : ''}`
   const stay = 'Don\'t fetch or look up more of the PR yourself: no gh, no web, and no git that reads commits or history, not even in this folder (git log, git show, git blame, or git diff against another commit or branch). Reading and running the files in this folder is fine. If you need another part (a file\'s diff, the description, a thread), say which, and the user can send it from the review.'
   const hasSeen = `Of the PR you have seen only this: ${seen.length ? seen.join(' · ') : 'nothing yet'}.`
@@ -272,15 +278,36 @@ export function askNote(s: Sent, seen: string[]): string {
   const tail = here ? `${here} ${stay}` : stay
   if (!s.parts.length && s.followUp) {
     const f = s.followUp
-    return `The user follows up, from clued's review of ${pr}, on their question${f.topic ? ` ${f.topic}` : ''} "${f.q.replace(/\s+/g, ' ').slice(0, 120)}" about ${f.label}: answer in that context. ${hasSeen} ${tail}`
+    return `The user follows up, from clued's review of ${pr}, on their ${f.isNote ? 'note' : 'question'}${f.topic ? ` ${f.topic}` : ''} "${f.q.replace(/\s+/g, ' ').slice(0, 120)}" about ${f.label}: answer in that context. ${hasSeen} ${tail}`
   }
+  if (s.notes) return notesNote(s, s.notes, pr, topic, tail)
   if (!s.parts.length) return `The user writes this from clued's review of ${pr}, as part of it. ${hasSeen} ${tail}`
   const head = `The user asked this from clued's review of ${pr}. The app attached only these parts of the PR; nothing else from it was sent:`
-  const body = s.parts.map(p => `<pr-part name="${p.label.replace(/"/g, "'")}">\n${p.text}\n</pr-part>`).join('\n')
+  const body = partBlocks(s.parts)
   const fix = s.fix
     ? `\nMake the change this thread asks for in the working tree here, where the PR's branch ${s.pr.head} is checked out: read and edit the files it needs. Don't commit, push, or post anything on GitHub.`
     : ''
   return `${head}\n${body}${fix}\n${tail}`
+}
+
+/** The pr-part blocks of a message's note: each part's name, then its text. */
+const partBlocks = (parts: Part[]) => parts.map(p => `<pr-part name="${p.label.replace(/"/g, "'")}">\n${p.text}\n</pr-part>`).join('\n')
+
+/**
+ * The note of notes sent together: the parts they are on (each once), then each note numbered with its
+ * topic's sub-id and the parts it is on, then what to do: on the PR's branch, act on them in the working
+ * tree (as ✎ fix it does: no commit, push or post); off it, edit nothing and answer. Each answer in a part
+ * of its own, marked with its note's id, so the app can show it under that note.
+ */
+function notesNote(s: Sent, notes: SentNotes, pr: string, topic: string, tail: string): string {
+  const k = notes.items.length
+  const head = `The user sends ${k === 1 ? 'a review note' : `${k} review notes`} together, from clued's review of ${pr}. The app attached only the parts of the PR ${k === 1 ? 'it is' : 'they are'} on; nothing else from it was sent:`
+  const list = notes.items.map((x, i) => `${topic}.${i + 1}, on ${x.on.join(' and ') || 'the PR'}: ${x.text.trim().replace(/\n/g, '\n  ')}`).join('\n')
+  const act = s.fix
+    ? `Act on ${k === 1 ? 'it' : 'them'} in the working tree here, where the PR's branch ${s.pr.head} is checked out: make the changes ${k === 1 ? 'it asks' : 'they ask'} for (read and edit the files needed), and answer ${k === 1 ? 'it if it is a question' : 'the ones that are questions'}. Don't commit, push, or post anything on GitHub.`
+    : `Don't edit files here (the PR's branch isn't checked out): answer ${k === 1 ? 'it' : 'each note'}, and for a change ${k === 1 ? 'it asks' : 'one asks'} for, show what to change.`
+  const each = `Answer each note in a part of its own, starting with <<reply ${topic}.1>>${k > 1 ? `, <<reply ${topic}.2>> and so on` : ''}.`
+  return `${head}\n${partBlocks(s.parts)}\nThe notes, each with the parts it is on:\n${list}\n${act} ${each}\n${tail}`
 }
 
 // ---- What Claude looked at itself: counted in "Claude has seen" ----------------------------------
@@ -334,7 +361,7 @@ export function attachSpans(parts: { label: string; detail?: string }[]): Span[]
 }
 
 /** A message sent from the review, kept with the session: its title, the PR, and what it attached. */
-export type AskMark = { at: number; pr: number; url: string; title: string; attached: { label: string; detail?: string }[]; /** What it was about, to open the review there again (older marks have none: the overview). */ where?: AskWhere; sha?: string }
+export type AskMark = { at: number; pr: number; url: string; title: string; attached: { label: string; detail?: string }[]; /** What it was about, to open the review there again (older marks have none: the overview). */ where?: AskWhere; sha?: string; /** Notes sent together: each one's words, in their order (a reply to T5.2 quotes the second). */ notes?: string[] }
 
 export const markOf = (s: Sent, at: number): AskMark => ({
   at,
@@ -344,6 +371,7 @@ export const markOf = (s: Sent, at: number): AskMark => ({
   attached: s.parts.map(p => ({ label: p.label, ...(p.detail ? { detail: p.detail } : {}) })),
   ...(s.where ? { where: s.where } : {}),
   ...(s.sha ? { sha: s.sha } : {}),
+  ...(s.notes ? { notes: s.notes.items.map(x => x.text) } : {}),
 })
 
 /** The mark of a message (by its key and time: two messages can have the same words), if it was sent from the review. */

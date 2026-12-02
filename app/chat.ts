@@ -794,7 +794,8 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
         const quotes = part.to.flatMap(id => {
           const m = ctx.messageOf(id, turn)
           if (!m) return []
-          const qs = questionsOf(m.text)
+          // Notes sent together from /review are numbered as the questions are (T5.2: the second note).
+          const qs = markFor(ctx.kept.reviewAsks, m.key, m.at)?.notes ?? questionsOf(m.text)
           const named = (part.subs ?? []).filter(s => s.split('.')[0] === id).map(s => qs[Number(s.split('.')[1]) - 1]).filter((q): q is string => !!q)
           return (qs.length ? (named.length ? named : qs) : [preview(m.text, 200)]).map(text => ({ anchor: `me:${m.key}`, text }))
         })

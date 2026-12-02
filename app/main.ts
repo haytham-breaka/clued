@@ -57,14 +57,15 @@ import { InlineImages } from './inline-images.ts'
 import { cleanBugDirs, cleanImages, cleanUnused, limits, trimLogFile } from './retention.ts'
 import { toolImageDir, toolImages } from './tool-images.ts'
 import { attachable, blocker, BUG_DIR, bugKey, claudeVersion, commitOf, diagnostics, DRAG_NOTE, findPrivate, focus as bugFocus, gitEmail, IMAGES_WARN, loadPatterns, newView as newBugView, openIssue, osName, placeholder as bugPlaceholder, reportOf, runCmd, setStep as setBugStep, setupSaid, stepField, toggleChat, urlOpener, viewLines as bugLines } from './feedback.ts'
-import { answerConfirm, bannerLine as reviewBanner, buildAsk, NEW as NEW_COMMENT, chatArea as reviewChat, currentFile as reviewFile, dimLines, discardDraft, draftText, files as reviewFiles, footerLine as reviewFooter, ghRunner, goFile as reviewGoFile, goOverview as reviewGoOverview, goUnit as reviewGoUnit, load as loadReview, newConv, newView as newReview, openConfirm, panelRows as reviewPanel, parseRef, pickAt, placeOf, reachGoal, reviewKey as reviewKeyOf, seenSpans, showEnd, toggleViewed as reviewToggle } from './review.ts'
-import type { Acts as ReviewActs, AskWhat, Pr as ReviewPr, View as ReviewView } from './review.ts'
-import { addSeen, askNote, conversationPart, DRAFT_COMMENT_NOTE, DRAFT_NOTE, draftQuestion, findLine, gitRunner, markFor, markOf, onPrBranch, prLooks, prRef, threadParts, wholeParts } from './review-ask.ts'
+import { answerConfirm, bannerLine as reviewBanner, buildAsk, buildSend, newNote, noteParts, pendingNotes, NEW as NEW_COMMENT, chatArea as reviewChat, currentFile as reviewFile, dimLines, discardDraft, draftText, files as reviewFiles, footerLine as reviewFooter, ghRunner, goFile as reviewGoFile, goOverview as reviewGoOverview, goUnit as reviewGoUnit, load as loadReview, newConv, newView as newReview, openConfirm, panelRows as reviewPanel, parseRef, pickAt, placeOf, reachGoal, reviewKey as reviewKeyOf, seenSpans, showEnd, toggleViewed as reviewToggle } from './review.ts'
+import type { Acts as ReviewActs, AskWhat, NoteOn, Pr as ReviewPr, View as ReviewView } from './review.ts'
+import { addSeen, askNote, checkoutOf, conversationPart, DRAFT_COMMENT_NOTE, DRAFT_NOTE, draftQuestion, findLine, gitRunner, markFor, markOf, onPrBranch, prLooks, prRef, threadParts, wholeParts } from './review-ask.ts'
 import type { Ask as ReviewAsk, AskMark, PrRef, Sent } from './review-ask.ts'
 import { hintFor, PrFinder, sameUrl } from './review-hint.ts'
 import type { ReviewHint } from './review-hint.ts'
-import { convKey, loadConvs, prKey, saveConvs, sameWhere } from './review-inline.ts'
-import type { Conv, Qa, QaState } from './review-inline.ts'
+import { convKey, loadConvs, loadNotes, NOTE_TITLE, prKey, saveConvs, sameWhere } from './review-inline.ts'
+import type { Conv, Qa, QaState, ReviewNote } from './review-inline.ts'
+import { noteKey, notesCount, notesMessage, SEND_KEY } from './review-notes.ts'
 import { checksOf, loadReviewing, markDone, noteReview, parseStatus, refreshStatus as refreshPrStatus, reposOf, rowName, STALE_MS, STATUS_FIELDS } from './reviewing.ts'
 import { artifactsOf, docIo, removeArtifact, restoreAll, shownArtifacts, staysNote, undoRemove } from './artifacts.ts'
 import type { Artifact, Artifacts } from './artifacts.ts'
@@ -1511,6 +1512,10 @@ const reviewActs: ReviewActs = {
   },
   close: () => closeAgent(),
   ask: what => void askInline(what),
+  note: on => addNote(on),
+  editNote: id => editNote(id),
+  removeNote: id => removeNote(id),
+  sendNotes: () => void openSend(),
   qa: m => qaState(m),
   input: () => ({ text: S.text, cursor: S.cursor, ...(S.sel?.area === 'input' ? { sel: [Math.min(S.sel.a, S.sel.b), Math.max(S.sel.a, S.sel.b)] as [number, number] } : {}) }),
   reply: id => replyInline(id),
@@ -1811,11 +1816,18 @@ const convsOf = (key: string): Conv[] => {
   if (!list) convMem.set(key, (list = loadConvs(REVIEW_ASKS, key)))
   return list
 }
-/** Keeps a PR's conversations; once a moment, however many changes came in it. */
+/** Each PR's notes not sent yet, as loaded (the view shows the same list). */
+const notesMem = new Map<string, ReviewNote[]>()
+const notesOf = (key: string): ReviewNote[] => {
+  let list = notesMem.get(key)
+  if (!list) notesMem.set(key, (list = loadNotes(REVIEW_ASKS, key)))
+  return list
+}
+/** Keeps a PR's conversations and notes; once a moment, however many changes came in it. */
 const toSave = new Set<string>()
 function saveConvsSoon(key: string) {
   if (!toSave.size) setImmediate(() => {
-    for (const k of toSave) if (!saveConvs(REVIEW_ASKS, k, convsOf(k))) toast('Couldn\'t save the review\'s questions in ~/.clued.')
+    for (const k of toSave) if (!saveConvs(REVIEW_ASKS, k, convsOf(k), Date.now(), notesOf(k))) toast('Couldn\'t save the review\'s questions and notes in ~/.clued.')
     toSave.clear()
   })
   toSave.add(key)
@@ -1825,6 +1837,7 @@ function attachConvs(v: ReviewView) {
   if (!v.pr || v.persist) return
   const key = prKey(v.pr)
   v.convs = convsOf(key)
+  v.notes = notesOf(key)
   v.persist = () => saveConvsSoon(key)
   v.version++
 }
@@ -1882,12 +1895,14 @@ function replyInline(id: string, text = '') {
 function startTyping(v: ReviewView, typing: NonNullable<ReviewView['typing']>, text: string) {
   if (!v.typing) S.reviewSaved = { text: S.text, cursor: S.cursor }
   v.typing = typing
-  v.sel = `q:${typing.id}`
+  // Its unit: a note's, the send box's, or the conversation's.
+  const unit = typing.note ? noteKey(typing) : typing.send ? SEND_KEY : `q:${typing.id}`
+  v.sel = unit
   S.text = text
   S.cursor = text.length
   S.sel = text ? { area: 'input', a: 0, b: text.length } : null
   delete v.restoreTo
-  showEnd(v, `q:${typing.id}`)
+  showEnd(v, unit)
   v.version++
   draw()
 }
@@ -1906,7 +1921,127 @@ function endTyping(v: ReviewView) {
     v.convs.splice(at, 1)
     if (v.sel === `q:${ty.id}`) delete v.sel
   }
+  const n = v.notes.findIndex(x => x.id === ty.id && !x.text.trim())
+  if (n >= 0) {
+    v.notes.splice(n, 1)
+    if (v.sel === noteKey(ty)) delete v.sel
+  }
+  if (v.sel === SEND_KEY) delete v.sel
   v.version++
+}
+
+// ---- Notes: kept here, sent to Claude together (review-notes.ts) ----------------------------------
+
+const busyTyping = (v: ReviewView) => (v.typing ? (v.typing.note ? 'Finish the note first: Enter keeps it, Esc drops it.' : v.typing.send ? 'Send the notes first (Enter), or Esc.' : 'Finish the question first: Enter sends it, Esc drops it.') : v.writing ? 'Finish your reply first: Enter keeps it, Esc drops it.' : '')
+
+/** a (or ◆ note): a note on the lines picked, a thread or a comment; its input under it. Nothing is sent. */
+function addNote(on: NoteOn) {
+  const v = S.review
+  if (!v) return
+  const busy = busyTyping(v)
+  if (busy) return toast(busy)
+  attachConvs(v)
+  const n = newNote(v, on, randomUUID().slice(0, 8), Date.now())
+  if ('error' in n) return toast(n.error)
+  const parts = noteParts(v, n)
+  v.notes.push(n)
+  startTyping(v, { id: n.id, note: { label: n.label, parts: 'error' in parts ? [] : parts, isEdit: false } }, '')
+}
+
+/** e (or ✎ edit): the note's words in its input again. */
+function editNote(id: string) {
+  const v = S.review
+  const n = v?.notes.find(x => x.id === id)
+  if (!v || !n) return
+  const busy = busyTyping(v)
+  if (busy) return toast(busy)
+  const parts = noteParts(v, n)
+  startTyping(v, { id, note: { label: n.label, parts: 'error' in parts ? [] : parts, isEdit: true } }, n.text)
+}
+
+/** x (or ✕ remove): the note goes; it was never sent. */
+function removeNote(id: string) {
+  const v = S.review
+  const at = v?.notes.findIndex(x => x.id === id) ?? -1
+  if (!v?.pr || at < 0) return
+  if (v.typing?.id === id) endTyping(v)
+  v.notes.splice(at, 1)
+  if (v.sel === `note:${id}`) delete v.sel
+  v.version++
+  saveConvsSoon(prKey(v.pr))
+  const k = pendingNotes(v).length
+  toast(`Note removed: it was never sent.${k ? ` ${notesCount(k)} left.` : ''}`)
+  draw()
+}
+
+/** Enter in a note's input: its words kept (nothing sent); none: a new note goes, an edited one stays as it was. */
+function saveNote() {
+  const v = S.review
+  const ty = v?.typing
+  if (!v?.pr || !ty?.note) return
+  const n = v.notes.find(x => x.id === ty.id)
+  const text = S.text.trim()
+  if (n && text) n.text = text
+  endTyping(v)
+  if (!n || !text) return toast(ty.note.isEdit ? 'Nothing written: the note stays as it was.' : 'Nothing written: no note kept.')
+  if (n.where.kind === 'lines') delete v.pick
+  v.sel = noteKey(n)
+  showEnd(v, noteKey(n))
+  saveConvsSoon(prKey(v.pr))
+  const k = pendingNotes(v).length
+  toast(`Note kept here, not sent: ${notesCount(k)} · S sends ${k === 1 ? 'it' : 'them'} to Claude together.`)
+}
+
+/** S (or send ▸): the send box at the overview's top, every note and exactly what goes with them; Enter sends. */
+async function openSend() {
+  const v = S.review
+  if (!v) return
+  const busy = busyTyping(v)
+  if (busy) return toast(busy)
+  attachConvs(v)
+  const send = await buildSend(v, gitRunner)
+  if (S.review !== v || v.typing || v.writing) return
+  if ('error' in send) return toast(send.error), draw()
+  S.toast = ''
+  startTyping(v, { id: SEND_KEY, send }, 'Act on these notes')
+  v.restoreTo = { unit: SEND_KEY, row: 1 }
+}
+
+/**
+ * Enter in the send box: ONE message to Claude, each note with only its parts (each part once), and the
+ * request to act on them or answer them. Each note becomes a conversation under its part, its words the
+ * question; Claude's part for it (T5.2) lands there as it is written.
+ */
+function sendNotes() {
+  const v = S.review
+  const send = v?.typing?.send
+  if (!v?.pr || !send) return
+  const notes = pendingNotes(v)
+  const words = S.text.trim()
+  endTyping(v)
+  if (!notes.length) return toast('No notes to send.')
+  const key = prKey(v.pr)
+  const now = Date.now()
+  notes.forEach((n, i) => {
+    v.convs.push({ id: n.id, where: n.where, ...(n.sha ? { sha: n.sha } : {}), title: NOTE_TITLE, label: n.label, ...(n.lines ? { lines: n.lines } : {}), at: now, msgs: [{ q: n.text, at: now, sub: i + 1 }] })
+  })
+  v.notes = v.notes.filter(n => !notes.includes(n))
+  notesMem.set(key, v.notes)
+  v.sel = convKey(notes[0]!)
+  v.version++
+  saveConvsSoon(key)
+  const review: Sent = {
+    pr: prRef(v.pr),
+    title: NOTE_TITLE.replace('note', notesCount(notes.length)),
+    parts: send.parts,
+    ...(send.fix ? { fix: true } : {}),
+    ...(send.checkout ? { checkout: send.checkout } : {}),
+    where: notes[0]!.where,
+    ...(v.pr.headSha ? { sha: v.pr.headSha } : {}),
+    notes: { pr: key, items: notes.map((n, i) => ({ id: n.id, text: n.text, on: send.on[i] ?? [] })) },
+  }
+  toast(`Sent ${notesCount(notes.length)} to Claude in one message: the answers come in under each.`)
+  queueSend(notesMessage(words, notes), { replyTo: null, about: '', job: '', agent: '', images: [], review })
 }
 
 /**
@@ -1941,7 +2076,7 @@ function sendInline() {
     where: c.where,
     ...(c.sha ? { sha: c.sha } : {}),
     inline: { pr: key, id: c.id, n },
-    ...(prev ? { followUp: { q: prev.q, label: c.label, ...(prev.topic ? { topic: prev.topic } : {}) } } : {}),
+    ...(prev ? { followUp: followUpOf(c, prev) } : {}),
   }
   saveConvsSoon(key)
   queueSend(text, { replyTo: null, about: '', job: '', agent: '', images: [], review })
@@ -1978,7 +2113,9 @@ const askedAgainInline = new WeakSet<Qa>()
  */
 function qaState(m: Qa): QaState {
   const h = S.held.find(x => {
-    const i = x.from.review?.inline
+    const r = x.from.review
+    const i = r?.inline
+    if (r?.notes) return r.notes.items.some(n => convMem.get(r.notes!.pr)?.find(c => c.id === n.id)?.msgs[0] === m)
     return !!i && convMem.get(i.pr)?.find(c => c.id === i.id)?.msgs[i.n] === m
   })
   if (h) return { kind: waitsForClaude(h) ? 'queue' : 'sending', text: '' }
@@ -1987,9 +2124,12 @@ function qaState(m: Qa): QaState {
   const at = S.turns.indexOf(turn)
   const later = S.turns.slice(at)
   const topic = turn.topicId
-  const said = topic ? later.flatMap(t => (t.parts ?? []).filter(p => p.to.includes(topic)).map(p => p.text)) : []
+  // A note sent with others: only the parts marked for it (T5.2); the rest answer the message as a whole.
+  const sub = m.sub != null && topic ? `${topic}.${m.sub}` : ''
+  const mineOf = (p: { to: string[]; subs?: string[] }) => (sub ? !!p.subs?.includes(sub) : !!topic && p.to.includes(topic))
+  const said = topic ? later.flatMap(t => (t.parts ?? []).filter(mineOf).map(p => p.text)) : []
   const ref = S.box.messages.find(x => x.turn === turn)
-  const text = said.join('\n\n') || ref?.replyText || ''
+  const text = said.join('\n\n') || (sub ? '' : ref?.replyText || '')
   if (ref?.queued) return { kind: 'queue', text: '' }
   if (turn.delivery === 'sending' && !turn.isDone && !S.isWorking) return { kind: 'sending', text: '' }
   const running = S.isWorking ? later.find(t => !t.isDone && !t.reaction) : undefined
@@ -1997,8 +2137,18 @@ function qaState(m: Qa): QaState {
     // Its words as Claude writes them: the parts that name it (unmarked words, in its own turn).
     const writing = [running.pending, running.live].filter(Boolean).join('\n\n').replace(/\n?<<[^>\n]*$/, '')
     const live = stripTag(writing).trim() ? splitAnswer(writing, running.topicId ? [running.topicId] : []) : []
-    const mine = live.filter(p => topic && p.to.includes(topic)).map(p => p.text)
+    const mine = live.filter(mineOf).map(p => p.text)
     return { kind: 'streaming', text: [text, ...mine].filter(Boolean).join('\n\n') }
+  }
+  // Answered as one, in no part for this note: in the chat (said under the note).
+  if (sub && !text && topic && later.some(t => t.parts?.some(p => p.to.includes(topic)))) {
+    if (m.a == null) {
+      m.a = ''
+      m.aAt = Date.now()
+      const i = [...convMem].find(([, list]) => list.some(c => c.msgs.includes(m)))
+      if (i) saveConvsSoon(i[0])
+    }
+    return { kind: 'answered', text: '' }
   }
   if (text) {
     askedAgainInline.delete(m)
@@ -2011,7 +2161,7 @@ function qaState(m: Qa): QaState {
     }
     return { kind: 'answered', text }
   }
-  if (m.a) return { kind: 'answered', text: m.a }
+  if (m.a != null && (m.a || m.sub != null)) return { kind: 'answered', text: m.a }
   return { kind: 'lost', text: '' }
 }
 
@@ -2044,6 +2194,20 @@ async function askInlineAgain(id: string, n: number) {
     return
   }
   const c = found.c
+  // A note sent with others, its message not in this session: sent again on its own, with its part.
+  if (!n && c.title === NOTE_TITLE) {
+    const note: ReviewNote = { id: c.id, where: c.where, ...(c.sha ? { sha: c.sha } : {}), label: c.label, ...(c.lines ? { lines: c.lines } : {}), text: m.q, at: c.at }
+    const parts = noteParts(v, note)
+    if ('error' in parts) return toast(parts.error)
+    const checkout = await checkoutOf(gitRunner, v.cwd, prRef(v.pr), v.pr.headSha)
+    m.at = Date.now()
+    for (const k of ['key', 'topic', 'sentAt', 'session', 'a', 'aAt'] as const) delete m[k]
+    m.sub = 1
+    saveConvsSoon(found.key)
+    v.version++
+    const review: Sent = { pr: prRef(v.pr), title: NOTE_TITLE.replace('note', notesCount(1)), parts, ...(v.onBranch === true ? { fix: true } : {}), checkout, where: c.where, ...(c.sha ? { sha: c.sha } : {}), notes: { pr: found.key, items: [{ id: c.id, text: m.q, on: parts.map(p => p.label) }] } }
+    return queueSend(notesMessage('Act on this note', [note]), { replyTo: null, about: '', job: '', agent: '', images: [], review })
+  }
   let parts: ReviewAsk['parts'] = []
   let checkout: ReviewAsk['checkout']
   if (!n) {
@@ -2068,7 +2232,13 @@ async function askInlineAgain(id: string, n: number) {
   const prev = n ? c.msgs[n - 1] : undefined
   saveConvsSoon(found.key)
   v.version++
-  queueSend(m.q, { replyTo: null, about: '', job: '', agent: '', images: [], review: { pr: prRef(v.pr), title: c.title, parts, ...(checkout ? { checkout } : {}), where: c.where, ...(c.sha ? { sha: c.sha } : {}), inline: { pr: found.key, id, n }, ...(prev ? { followUp: { q: prev.q, label: c.label, ...(prev.topic ? { topic: prev.topic } : {}) } } : {}) } })
+  queueSend(m.q, { replyTo: null, about: '', job: '', agent: '', images: [], review: { pr: prRef(v.pr), title: c.title, parts, ...(checkout ? { checkout } : {}), where: c.where, ...(c.sha ? { sha: c.sha } : {}), inline: { pr: found.key, id, n }, ...(prev ? { followUp: followUpOf(c, prev) } : {}) } })
+}
+
+/** What a follow-up says it follows up on: the question, or the note (by its own id, T5.2), and its part. */
+function followUpOf(c: Conv, prev: Qa): NonNullable<Sent['followUp']> {
+  const topic = prev.topic ? (prev.sub != null ? `${prev.topic}.${prev.sub}` : prev.topic) : undefined
+  return { q: prev.q, label: c.label, ...(topic ? { topic } : {}), ...(c.title === NOTE_TITLE ? { isNote: true } : {}) }
 }
 
 /** ← back to the review (or Esc with the box empty): it opens where it was, folds and selection kept. */
@@ -2284,7 +2454,7 @@ function reviewKey(k: string): boolean {
     },
     cancelWriting: () => endWriting(v),
     answer: (yes: boolean) => void answerConfirm(v, yes, postIo),
-    sendTyping: () => sendInline(),
+    sendTyping: () => (v.typing?.note ? saveNote() : v.typing?.send ? sendNotes() : sendInline()),
     cancelTyping: () => endTyping(v),
   }
   if (!reviewKeyOf(v, k, io, { permission: S.permissions.length > 0, ask: S.asks.length > 0 })) return false
@@ -3672,15 +3842,18 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
     const chain = reply?.quotes.length === 1 ? chainFor(reply.quotes[0]!) : ''
     if (chain) hidden = `${hidden}\n${chain}`
     // Several questions in one message: numbered, so a reply can say which it answers (each is quoted).
-    const qs = questionsOf(text)
+    // (Notes sent together are numbered by the note instead.)
+    const qs = at.review?.notes ? [] : questionsOf(text)
     if (qs.length) hidden = `${hidden}\nIt asks ${qs.length} things: ${qs.map((q, i) => `${raised.topicId}.${i + 1} "${preview(q, 80)}"`).join('; ')}.`
     // From the review: the parts of the PR it attaches, and nothing else of it (review-ask.ts).
     if (at.review) {
       const seen = seenAdd(at.review.pr.url, at.review.parts.map(p => p.label))
-      hidden = `${hidden}\n${askNote(at.review, seen)}`
+      hidden = `${hidden}\n${askNote(at.review, seen, raised.topicId)}`
       S.kept.reviewAsks = { ...S.kept.reviewAsks, [turn.key]: [...(S.kept.reviewAsks?.[turn.key] ?? []), markOf(at.review, now)].slice(-20) }
       // Asked under a part, in the review: its answer shows there too.
       if (at.review.inline) inlineSent(at.review.inline, turn)
+      // Notes sent together: each one's answer shows under it.
+      for (const n of at.review.notes?.items ?? []) inlineSent({ pr: at.review.notes!.pr, id: n.id, n: 0 }, turn)
     }
     const about = opts.about ?? at.about
     const req = about ? S.turns.findLast(t => t.key === about) : undefined

@@ -505,7 +505,7 @@ describe('the panel, the header and the footer', () => {
     assert.match(plain(footerLine(v, 50, false)), /^n select a comment · \? explain +Esc back$/)
     // Something selected: its keys, and n goes on.
     v.sel = 'c:https://github.com/acme/shop/pull/152#discussion_c6'
-    assert.match(plain(footerLine(v, 120, false)), /^\? explain · w reply · c fold\/unfold · C all · n next comment/)
+    assert.match(plain(footerLine(v, 120, false)), /^\? explain · w reply · a note · c fold\/unfold · C all · n next comment/)
     v.sel = 'new'
     assert.match(plain(footerLine(v, 120, false)), /^w write a comment · d Claude drafts one · c fold\/unfold/)
     delete v.sel
