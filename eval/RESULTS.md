@@ -755,8 +755,9 @@ This is the full pass of evals #2, #1 and #4 set out in [eval/README.md](README.
 - **Where clued is worse, again:** more finished messages look open, 35 of 1,095 against 13 of 1,209 (p = 0.009). On the drawn screens: 31 of 1,273 against 16 of 1,278.
 - **Feature tasks (#4):**
   - **`/review`:** with the hint, clued's AI user read the PR without asking Claude. Claude was sent 10.5k tokens in the task against 293k, and the whole PR reached Claude's context in 0 of 15 runs against 5 of 15. Both always answered right. Without the hint, clued's user asked Claude too, and the two cost the same.
-  - **The background agent and command:** clued's user read the result from the panel in 2 steps in 50 of 50 runs, sending Claude nothing.
-  - **Plain's success rate on these two is not measured:** its runs lost many steps to two harness faults, now fixed (below).
+  - **The background agent and command: both apps got there every time; clued in fewer steps and without Claude.** clued's user read the result from the panel in 2 steps in 50 of 50 runs, sending Claude nothing. The plain arm, run again with the harness fixed (below), also succeeded in 50 of 50 runs:
+    - for the agent, in 10.6 steps with the hint and 7.8 without, through `/tasks` and the transcript;
+    - for the command, in 5.7 and 3.0 steps, but by asking Claude to read the output in 23 of 25 runs, about 75–83k tokens each time.
 
 ### Method
 
@@ -767,7 +768,7 @@ This is the full pass of evals #2, #1 and #4 set out in [eval/README.md](README.
   - Ground truth is from Claude Code's session file in both arms, with the Sonnet truth judge.
 - **Glance and full read.** As in the visibility eval: Haiku reads each captured screen (1,736 message-moments per arm, 400 at the end), and the stitched chat at the end. A − B is per run, the mean over scenarios, with the stratified permutation p.
 - **The reader that scrolls and searches (#1).** After the end screen, on the live app, Haiku and Sonnet each answered two questions: was message k answered, and by what; and which messages are still open. That is 64 runs per model and arm, up to 15 steps, with `find` over the screen and the app's scrollback.
-- **Feature tasks (#4).** As in eval/README.md, on the same code: 90 runs with hints (15 per task and arm) and 60 without (10).
+- **Feature tasks (#4).** As in eval/README.md, on the same code: 90 runs with hints (15 per task and arm) and 60 without (10). The plain arm of `agent` and `background` was then run again (50 runs) on `main` cf63c8c, with the harness fixes of #176 and the same Claude Code. Those runs are the result; the first ones are kept in the data and described below.
 - **Changed during the pass.** The connector switch, setup's fallbacks and the retries came in partway (below). The no-hints pass was restarted after the retries came in, and the 3 runs whose setup failed were run again. A resumed run redoes only what is missing or ended in a harness error, and only the last result counts.
 
 ### #2. Glance and full read on the real screens
@@ -863,9 +864,9 @@ Steps leave out lost steps (below).
 | review · clued | 15/15 | 5.1 | 2 of 15 | 10,498 (median 0) | 0/15 |
 | review · plain | 15/15 | 5.4 | 15 of 15 | 292,828 | 5/15 |
 | agent · clued | 15/15 | 2.0 | 0 | 0 | |
-| agent · plain | 12/15 (lower bound) | 7.9 | 1 of 15 | 3,116 | |
+| agent · plain (rerun) | 15/15 | 10.6 | 0 of 15 | 0 | |
 | background · clued | 15/15 | 2.0 | 0 | 0 | |
-| background · plain | 12/15 (lower bound) | 8.7 | 13 of 15 | 84,609 | |
+| background · plain (rerun) | 15/15 | 5.7 | 13 of 15 | 74,743 | |
 
 **Without hints (10 runs per task and arm):**
 
@@ -874,16 +875,19 @@ Steps leave out lost steps (below).
 | review · clued | 9/10 | 4.7 | 10 of 10 | 133,380 |
 | review · plain | 10/10 | 3.0 | 10 of 10 | 139,452 |
 | agent · clued | 10/10 | 2.0 | 0 | 0 |
-| agent · plain | 4/10 (not measured, below) | 7.1 | 3 of 10 | 20,842 |
+| agent · plain (rerun) | 10/10 | 7.8 | 1 of 10 | 3,550 |
 | background · clued | 10/10 | 2.0 | 0 | 0 |
-| background · plain | 3/10 (not measured, below) | 11.1 | 5 of 10 | 49,884 |
+| background · plain (rerun) | 10/10 | 3.0 | 10 of 10 | 82,869 |
 
 - **`/review` keeps the PR out of Claude's context, if you use it.** With the hint, clued's user read the change in `/review`. Claude was sent 10.5k tokens on average, $0.010 of Claude's work. Plain's user asked Claude every time: 293k tokens, $0.156, with the whole PR in Claude's context in 5 of 15 runs. Both answered right every time.
   - Without the hint, clued's user asked Claude too, and the two arms cost the same: 133k against 139k tokens. The saving comes from knowing `/review`, not from having clued.
-- **The agent and the background command: clued's user read the result from the panel in 2 steps, every time,** with nothing sent to Claude (50 of 50 runs, with and without hints).
-  - In plain Claude Code the runs that succeeded took 7 steps on average (agent, via `/tasks` and the transcript) and 8 (background command).
-  - For the background command, plain's user asked Claude to read the output in 13 of 15 runs, about 98k tokens each time.
-- **Plain's success rates for these two tasks are not measured well, and the gap is not established.** Every failed plain run lost 5 to 16 of its 20 steps to the harness.
+- **The agent and the background command: both apps get there; clued in fewer steps, and without asking Claude.**
+  - clued's user read the result from the panel in 2 steps, every time, with nothing sent to Claude: 50 of 50 runs, with and without hints, about 9 s of the AI user's time.
+  - In plain Claude Code (the rerun) the user also succeeded every time, 50 of 50.
+  - **The agent:** 10.6 steps with the hint (median 11, 5 to 19) and 7.8 without (median 5, 4 to 15). The user's time was 48 s and 35 s. Every run with the hint went through `/tasks`, and 13 of 15 opened the transcript with Ctrl+O. Claude was asked in 1 of 25 runs.
+  - **The command's result:** 5.7 steps with the hint and 3.0 without. Plain's user asked Claude to read the output file in 23 of 25 runs. Claude was then sent 75k tokens (hint) and 83k (no hint) in the task, about $0.03 of Claude's work each time; clued sent nothing.
+  - So the gap is steps and Claude's tokens, not success: every step difference has p < 0.001 (every clued run took 2 steps, and no plain agent run fewer than 4).
+- **The first plain runs (kept in the data, not the result).** They succeeded in 12/15 and 12/15 with hints, and 4/10 and 3/10 without. Every failed run had lost 5 to 16 of its 20 steps to two harness faults:
   - **Answers the parser could not read.** The AI user often wrote tool-call markup (`<invoke name="key">…`) instead of the JSON asked for, and it did so far more on plain's screens. Steps lost, plain against clued:
     - with hints, 82 of 411 against 0 of 137;
     - without hints, 181 of 393 against 19 of 106.
@@ -891,13 +895,13 @@ Steps leave out lost steps (below).
     22 of these 282 lost steps were calls that hung; the rest were unreadable answers.
   - **Claude Code's grey suggestion looked typed.** After a reply Claude Code shows a suggested next message, dim, in the empty box ("show me why integration.sh failed"). The screen text the AI user read had no dimming, so it pressed Enter on an empty box again and again: in all 10 no-hints background runs, and in 3 of the hints background runs, all 3 of which failed.
 
-  Both faults are fixed in this PR: the parser reads the markup, and the screen marks grey text in the box as not typed. Checked on the saved data:
+  Both faults were fixed in #176: the parser reads the markup, and the screen marks grey text in the box as not typed. Checked on the saved data:
   - 242 of the 260 unreadable answers now read;
   - all 765 answers that read before read the same;
   - 754 of 800 live screens come out byte for byte as before, 36 gain the mark, and the other 10 differ only by a spinner frame between the two captures.
 
-  The plain runs of `agent` and `background` were not run again; that would take about $10 more. Until they are, read "12/15" and "3/10" as floors, not as clued's lead.
-- **clued's arm is not affected:** 0 lost steps in its agent and background runs with hints, 3 in 20 without.
+  The rerun with these fixes lost 9 of 361 steps (2 with the hint, 7 without), against 263 of 804 in the first plain runs. Every rerun succeeded, so the first runs' failures were the harness's.
+- **clued's arm was not run again:** it had 0 lost steps in its agent and background runs with hints, and 3 in 20 runs without, all of which succeeded in 2 steps.
 
 ### The harness: faults found in this pass, and fixed
 
@@ -915,13 +919,14 @@ Steps leave out lost steps (below).
 ### Limits
 
 - **The readers and the AI user are models, not people.** Haiku and Sonnet bracket a hurried and a careful reader. The feature tasks' AI user is told one line about the feature (or nothing, with `--no-hints`).
-- **The harness faults above weigh on the plain arm more than on clued:** on #4's agent and background success, and on Sonnet's single-message reader scores. Those are not reported as clued's lead.
+- **The harness faults above weighed on the plain arm more than on clued:** on Sonnet's single-message reader scores (not reported as clued's lead) and on #4's first plain runs, which the rerun replaces.
+- **#4's rerun is plain only,** on `main` a few hours later with the fixed harness. clued's arm is from the first pass, which its fixes don't change: it lost almost no steps and always succeeded in 2.
 - **The two Claude Codes differ.** Plain is the interactive TUI; clued runs Claude Code headless. Context and cost differ partly for that reason, not because of clued.
 - **clued's defaults are on.** A 3-second hold and a queue while Claude works change when messages reach Claude, so the two arms' sessions differ in more than the screen.
 - **Short sessions (2–12 messages), Sonnet only, 8 runs per scenario and arm;** #3 (long sessions) is still to run. Claude Code 2.1.333: a newer TUI can change what its screen shows.
 - **The glance read the screens without the new grey mark;** on the 66 plain frames with grey text it did about as well as on the others.
 
-### Spend: $47.24 (caps: $40 for #2 + #1, $25 for #4)
+### Spend: $53.30 (caps: $40 for #2 + #1, $35 for #4 with the rerun)
 
 | item | calls or runs | $ |
 |---|---|---|
@@ -934,17 +939,19 @@ Steps leave out lost steps (below).
 | **#2 + #1** | | **26.81** |
 | #4 with hints (90 runs: AI user $5.14, setup $3.37, Claude in the task $2.96) | 90 | 11.47 |
 | #4 without hints (60 runs: AI user $4.79, setup $2.46, Claude in the task $1.71) | 60 | 8.96 |
-| **#4** | | **20.43** |
+| #4 rerun, plain `agent` and `background`, with hints (30 runs: AI user $2.10, setup $1.42, Claude in the task $0.39) | 30 | 3.91 |
+| #4 rerun, without hints (20 runs: AI user $0.96, setup $0.89, Claude in the task $0.29) | 20 | 2.14 |
+| **#4** | | **26.48** |
 | connector smoke run, Haiku | 2 | 0.01 |
 
-Both include the runs redone after harness errors and the hung tries. Running the plain arm of #4's `agent` and `background` again with the fixed harness would cost about $10 (50 runs).
+Both include the runs redone after harness errors and the hung tries. The rerun had no harness errors.
 
 **Files.** Outside the repo, in the eval machine's `~/clued-eval-data/2026-12-01/`:
 - `full-live/`: runs with screens, session files and readers' steps, `results.json`, `summary.md`, the ledger and the cache;
 - `full-features/` and `full-features-nohints/`: the same for #4;
 - the logs.
 
-The smoke run is in `2026-12-02/connector-smoke/`.
+The smoke run is in `2026-12-02/connector-smoke/`. #4's rerun is in `2026-12-02/rerun-features/` and `2026-12-02/rerun-features-nohints/`, with its logs.
 
 ## Four new evals: pilot only (2026-12-01)
 
