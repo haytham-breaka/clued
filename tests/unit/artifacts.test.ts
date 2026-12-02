@@ -310,7 +310,7 @@ describe('the panel', () => {
     assert.ok(!t.some(l => l.startsWith('Artifacts')))
   })
 
-  test('picked (keys or pointer): whole, what it is, its actions; just removed: undo in its place; removed ones counted under it', () => {
+  test('picked (a click on its mark gives the keys): whole, what it is, its actions; just removed: undo in its place; removed ones counted under it', () => {
     const log: string[] = []
     let out = panelLines(ctx({ artifacts: arts(log, { isFocused: true, picked: 'd', isDocs: true, list: { ...list, removed: 2 } }) }), 34)
     let t = out.lines.map(plain)
@@ -318,7 +318,7 @@ describe('the panel', () => {
     assert.match(t[i]!, /^ ▸◈ Coupon rules page +15:24 ↩$/)
     assert.match(t[i + 1]!, /^ {4}claude\.ai\/code\/artifact\/7c1e5…$/)
     assert.match(t[i + 2]!, /^ {4}↗ open {3}↩ in chat {3}✕ remove$/)
-    // Its lines share its key: the pointer anywhere on them keeps it picked.
+    // Its lines share its key.
     assert.deepEqual([i, i + 1, i + 2].map(n => rowKeyOf(out.lines[n]!)), ['artifacts:d', 'artifacts:d', 'artifacts:d'])
     out.lines[i + 2]!.find(s => s.text === '↗ open')!.action!()
     out.lines[i + 2]!.find(s => s.text === '✕ remove')!.action!()
@@ -328,9 +328,10 @@ describe('the panel', () => {
     const foot = out.lines.findIndex(l => plain(l).includes('2 removed · show'))
     out.lines[foot]!.find(s => s.text === 'show')!.action!()
     assert.equal(log.at(-1), 'restore')
-    // The pointer on another row picks it instead; one just removed says so.
-    t = panelLines(ctx({ grow: ['artifacts:a'], artifacts: arts(log, { isFocused: true, picked: 'd', justRemoved: 'b' }) }), 34).lines.map(plain)
-    assert.ok(t.some(l => /^ ▸▢ coupon-mobile\.png/.test(l)))
+    // The pointer on another row changes nothing (no grow, no pick): only a click does; one just removed says so.
+    t = panelLines(ctx({ hover: 'artifacts:a', artifacts: arts(log, { isFocused: true, picked: 'd', justRemoved: 'b' }) }), 34).lines.map(plain)
+    assert.ok(t.some(l => /^ {2}▢ coupon-mobile\.png/.test(l)))
+    assert.ok(t.some(l => /^ ▸◈ Coupon rules page/.test(l)))
     assert.ok(t.some(l => /^ {4}p95 latency, before… removed · undo$/.test(l) || /p95 latency.* removed · undo$/.test(l)), t.join('\n'))
     assert.ok(t.some(l => /^★ Saved|^Artifacts +3$/.test(l)))
   })

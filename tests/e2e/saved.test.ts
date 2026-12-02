@@ -38,7 +38,7 @@ describe('saved messages', () => {
         await app.waitFor(`Echo: filler message ${m}`)
       }
       await app.waitFor(s => chatRowsWith(s, 'And this part answers the split request.') === 0)
-      await app.click('✻ And this part answers', { area: 'panel' })
+      await app.click('And this part answers', { area: 'panel' })
       await app.waitFor(s => chatRowsWith(s, 'And this part answers the split request.') === 1)
       // ✕ unsaves.
       await app.click('✕ you please split', { area: 'panel' })
@@ -55,6 +55,49 @@ describe('saved messages', () => {
       app.keys('M-s')
       await app.waitFor(/★ Saved +1/)
       await app.waitFor('Unsaved.')
+    }))
+
+  test('a saved row opens on a click on its mark, never under the pointer: whole, ↗ go to · ✕ unsave; again or Esc closes it', () =>
+    withApp({ unfocused: true, height: 30 }, async app => {
+      const long = 'please keep this long message about migrating the invoices table so that totals split into net and tax'
+      await app.send(long)
+      await app.waitIdle('Echo: please keep')
+      await app.hover('please keep this', { area: 'chat' })
+      await app.click('☆ save', { area: 'chat' })
+      await app.waitFor(/★ Saved +1/)
+      await app.hover({ row: 1, col: 110 })
+      await app.settle()
+      const div = app.divider()
+      const panel = () => app.lines().map(l => [...l].slice(0, div).join('')).join('\n')
+      const before = panel()
+      assert.match(rowOf(before, ' you please keep'), /…/)
+      // The pointer on it, or on the rows around it: nothing grows, nothing moves.
+      const at = app.find(' you please keep', { area: 'panel' })!
+      for (const r of [at.row - 1, at.row, at.row + 1]) {
+        await app.hover({ row: r, col: 10 })
+        await app.settle()
+        assert.equal(panel(), before, `pointing at row ${r} changed the panel`)
+      }
+      // A click on its mark: its whole text, and under it ↗ go to · ✕ unsave.
+      await app.click({ row: at.row, col: at.col + 1 })
+      let s = await app.waitFor('↗ go to')
+      assert.match(s, /✕ unsave/)
+      assert.match(s.split('\n').map(l => [...l].slice(0, div).join('')).join(' ').replace(/\s+/g, ' '), /long message about migrating/)
+      // Again: closed, the panel as it was.
+      await app.click({ row: at.row, col: at.col + 1 })
+      await app.waitGone('↗ go to')
+      await app.settle()
+      assert.equal(panel(), before)
+      // Esc closes it too.
+      await app.click({ row: at.row, col: at.col + 1 })
+      await app.waitFor('↗ go to')
+      app.keys('Escape')
+      await app.waitGone('↗ go to')
+      // ✕ unsave in it unsaves.
+      await app.click({ row: at.row, col: at.col + 1 })
+      await app.waitFor('↗ go to')
+      await app.click('✕ unsave', { area: 'panel' })
+      await app.waitGone('★ Saved')
     }))
 
   test('hovering ★ saved moves nothing: it and what follows it keep their columns, and so does a click on it', () =>
@@ -134,7 +177,7 @@ describe('saved messages', () => {
       const s = await app.waitFor(/★ Saved +2/)
       assert.match(s, / you remember this/)
       assert.match(s, /✻ A reply worth keeping\./)
-      await app.click(' you remember this', { area: 'panel' })
+      await app.click('remember this', { area: 'panel' })
       await app.hover({ row: 1, col: 110 })
       await app.waitFor(s => chatRowsWith(s, '★ saved') === 2)
     })

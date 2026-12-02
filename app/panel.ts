@@ -189,8 +189,15 @@ export type PanelCtx = {
   picked: string
   /** The picked message's row shows whole (wrapped onto more lines) when cut: while the box is empty or searching. */
   isPickGrown?: boolean
-  /** The rows shown whole (see rowKeyOf): the one the pointer is on. */
+  /**
+   * The rows shown whole (see rowKeyOf): the one a click on its mark opened (a ★ Saved message, an
+   * agent). Never the pointer's: pointing at a row moves nothing.
+   */
   grow?: string[]
+  /** A click on a row's mark: shows it whole, with its details, or (open already) closes it. */
+  toggleRow?: (key: string) => void
+  /** The row under the pointer (see rowKeyOf): a PR's shows `✓ done` in place of its note, on the same line. */
+  hover?: string
   /** Searching your messages: the query (null when not searching), and how to start. */
   query: string | null
   search: () => void
@@ -254,13 +261,13 @@ export type PanelCtx = {
   /**
    * The PRs you are reviewing (every one opened with /review, till marked done): `here` the
    * repositories this folder is (others are named with theirs); a click opens one, `✓ done` (on the
-   * row under the pointer) takes it off the list.
+   * row under the pointer, `hover`, in place of its note) takes it off the list.
    */
   reviews?: { list: Reviewing[]; here: Set<string>; open: (url: string) => void; done: (url: string) => void; byClaude?: Map<string, number> }
   /**
    * What Claude made in this session (artifacts.ts), in a tab beside ★ Saved: images and diagrams,
    * pages and links, and (folded) the documents it created. `picked`: the row the keys are on (its
-   * actions show under it while the tab has the keys, `isFocused`, or the pointer is on it).
+   * actions show under it while the tab has the keys, `isFocused`: a click on its mark gives them).
    * `justRemoved`: shown in its place as "removed · undo" for a moment.
    */
   artifacts?: {
@@ -487,16 +494,15 @@ export const ART_ICON: Record<ArtKind, { ch: string; fg: number }> = {
 
 /**
  * The Artifacts tab: Images & diagrams, Pages & links, and New documents (folded to a line till shown),
- * each newest first, with the time and ↩ (to the reply) at the right; narrow, only ↩. The picked row
- * (the pointer's, else the keys' while the tab has them) shows whole, with what it is under it and its
- * actions: ↗ open, ↩ in chat, ✕ remove. One just removed says so in its place, with undo; those removed
- * before are counted under the list, a click brings them back.
+ * each newest first, with the time and ↩ (to the reply) at the right; narrow, only ↩. The picked row,
+ * while the tab has the keys (a click on its mark gives them), shows whole, with what it is under it and
+ * its actions: ↗ open, ↩ in chat, ✕ remove. The pointer on a row changes nothing. One just removed says
+ * so in its place, with undo; those removed before are counted under the list, a click brings them back.
  */
-function artifactsSection(a: NonNullable<PanelCtx['artifacts']>, width: number, isNarrow: boolean, tabs: Span[], hover: Set<string>, hscroll: number, now: number): PanelSection {
+function artifactsSection(a: NonNullable<PanelCtx['artifacts']>, width: number, isNarrow: boolean, tabs: Span[], hscroll: number, now: number): PanelSection {
   const iw = width - 1
   const { visuals, links, docs } = a.list
-  const hovered = [...hover].find(k => k.startsWith('artifacts:'))?.slice('artifacts:'.length)
-  const sel = hovered ?? (a.isFocused ? a.picked : undefined)
+  const sel = a.isFocused ? a.picked : undefined
   const rows: Line[] = []
   const keys: (string | undefined)[] = []
   let focus: [number, number] | undefined
@@ -534,7 +540,7 @@ function artifactsSection(a: NonNullable<PanelCtx['artifacts']>, width: number, 
       { text: sep },
       { text: '✕ remove', style: { fg: C.gray }, action: () => a.remove(x) },
     ]), x.id)
-    if (a.isFocused && !hovered) focus = [from, rows.length - 1]
+    focus = [from, rows.length - 1]
   }
   const gone = a.justRemoved ? 1 : 0
   const has = (l: Artifact[]) => l.filter(x => x.id !== a.justRemoved).length
@@ -706,36 +712,54 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       { text: 'Artifacts', style: isArt ? { bold: true, fg: C.blue, underline: true } : { fg: C.gray }, action: () => art!.tab(true) },
     ]
   }
-  if (isArt) sections.push(artifactsSection(art, width, isNarrow, savedTabs(), new Set(p.grow ?? []), p.hscroll, now))
-  else if (saved.length)
+  if (isArt) sections.push(artifactsSection(art, width, isNarrow, savedTabs(), p.hscroll, now))
+  else if (saved.length) {
+    // A click on its mark (you, ✻) opens one: its whole text, and under it ↗ go to · ✕ unsave; again closes it.
+    const opened = new Set(p.grow ?? [])
+    const rows: Line[] = []
+    const keys: string[] = []
+    for (const x of saved) {
+      const open = () => p.openSaved?.(x.anchor)
+      const unsave = () => p.unsave?.(x.anchor)
+      const isOpen = opened.has(`saved:${x.anchor}`)
+      const toggle = p.toggleRow ? () => p.toggleRow!(`saved:${x.anchor}`) : open
+      rows.push(row(iw, [
+        { text: ' ✕', style: { fg: C.gray }, action: unsave },
+        { text: x.who === 'me' ? ' you ' : ' ✻ ', style: { fg: x.who === 'me' ? C.cyan : C.gray, bold: isOpen }, action: toggle },
+        ...imageSpans(slide(preview(x.text, 200), isOpen ? 0 : p.hscroll), imagesOf(x.who === 'me' ? p.turnOf(x.anchor.slice(3)) : undefined), undefined, open),
+      ], [{ text: stamp(x.at, now), style: { fg: C.faint }, action: open }]))
+      keys.push(x.anchor)
+      if (!isOpen) continue
+      rows.push(row(iw, [
+        { text: '   ' },
+        { text: '↗ go to', style: { fg: C.cyan, bold: true }, action: open },
+        { text: isNarrow ? ' ' : '   ' },
+        { text: '✕ unsave', style: { fg: C.gray }, action: unsave },
+      ]))
+      keys.push(x.anchor)
+    }
     sections.push({
       id: 'saved',
       cap: 5,
       header: [row(width, savedTabs(), [{ text: String(saved.length), style: { fg: C.yellow, bold: true } }])],
-      rows: saved.map(x => {
-        const open = () => p.openSaved?.(x.anchor)
-        return row(iw, [
-          { text: ' ✕', style: { fg: C.gray }, action: () => p.unsave?.(x.anchor) },
-          { text: x.who === 'me' ? ' you ' : ' ✻ ', style: { fg: x.who === 'me' ? C.cyan : C.gray }, action: open },
-          ...imageSpans(slide(preview(x.text, 200), p.hscroll), imagesOf(x.who === 'me' ? p.turnOf(x.anchor.slice(3)) : undefined), undefined, open),
-        ], [{ text: stamp(x.at, now), style: { fg: C.faint }, action: open }])
-      }),
+      rows,
+      keys,
     })
+  }
 
   // ---- PRs: the ones you are reviewing (/review) and the ones Claude opened in this session (✻ under
   // theirs), open ones first, the one opened last on top. The row under the pointer has ✓ done at its
-  // right; merged and closed ones stay, dimmed, till then.
+  // right, in place of its note (the same line: nothing moves); merged and closed ones stay, dimmed, till then.
   const prs = shownReviews(p.reviews?.list ?? [])
   if (prs.length && p.reviews) {
     const r = p.reviews
     const open = prs.filter(x => x.state === 'OPEN').length
     const fresh = prs.reduce((n, x) => n + Math.max(0, x.comments - x.seen), 0)
-    const hover = new Set(p.grow ?? [])
     const rows: Line[] = []
     const keys: string[] = []
     prs.forEach((x, i) => {
       const go = () => r.open(x.url)
-      const { left, right } = reviewRow(x, iw, { here: r.here, isHover: hover.has(`reviews:${i}`), open: go, done: () => r.done(x.url) })
+      const { left, right } = reviewRow(x, iw, { here: r.here, isHover: p.hover === `reviews:${i}`, open: go, done: () => r.done(x.url) })
       rows.push(row(iw, left, right))
       keys.push(String(i))
       const by = r.byClaude?.get(x.url)
@@ -771,23 +795,33 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     if (last) rows.push(row(iw, [{ text: '   ' }, { text: slide(`· ${last}`, p.hscroll), style: { fg: C.faint }, action: openLast }]))
   }
   // One section for everyone working: Claude first, then each agent it started, by name and role.
+  // Each one's lines share its key ('main', else the agent's id): a click on its mark, when any of them
+  // is cut, shows them whole (again closes them); else the mark opens it, as the rest of its row does.
   if (p.main || shownAgents.length) {
     const rows: Line[] = []
+    const keys: string[] = []
+    /** Keys the lines pushed since `from` as `key`; its mark (a span of its first line) opens them whole when one is cut. */
+    const own = (from: number, key: string, mark: Span) => {
+      while (keys.length < rows.length) keys.push(key)
+      if (p.toggleRow && rows.slice(from).some(l => cuts.has(l))) mark.action = () => p.toggleRow!(`agents:${key}`)
+    }
     // Claude itself opens its own live view.
     const open = p.openWork
     // Its note never pushes "Claude (lead)" out: the long one when it fits, else the short one, else how long.
     const onN = p.main?.for.length ? ` · on ${p.main.for.length} message${p.main.for.length > 1 ? 's' : ''}` : ''
     const leadNotes = !p.main ? ['idle'] : [pulseText(p.main.pulse, now, 'working'), pulseText(p.main.pulse, now, 'working', true), p.main.pulse ? ago(now - p.main.pulse.since) : 'working']
     const leadNote = leadNotes.find(t => 4 + cells('Claude (lead)') + cells(onN) + 1 + cells(t) <= iw) ?? leadNotes.at(-1)!
+    const leadMark: Span = { text: '✻ ', style: { fg: C.claude }, action: open }
     rows.push(row(iw, [
       { text: p.agentView === 'main' ? '▸' : ' ', style: { fg: C.claude }, action: open },
-      { text: '✻ ', style: { fg: C.claude }, action: open },
+      leadMark,
       { text: 'Claude', style: { bold: true }, action: open },
       { text: ' (lead)', style: { fg: C.faint }, action: open },
       // While it works: how many of your messages its turn is on.
       { text: onN, style: { fg: C.magenta }, action: open },
     ], [{ text: leadNote, style: { fg: p.main?.pulse?.kind === 'quiet' || p.main?.pulse?.kind === 'you' ? C.yellow : p.main ? C.cyan : C.faint }, action: open }]))
     if (p.main) about(rows, p.main.for, p.main.last, false, open)
+    own(0, 'main', leadMark)
     const running = shownAgents.filter(a => a.state === 'running').length + (p.main ? 1 : 0)
     for (const a of shownAgents) {
       const icon = a.state === 'running' ? { t: '◐', fg: C.cyan } : a.state === 'done' ? { t: '✓', fg: C.green } : a.state === 'failed' ? { t: '✕', fg: C.red } : { t: '■', fg: C.gray }
@@ -807,9 +841,11 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       const notes = pulse ? [pulseText(pulse, now), pulseText(pulse, now, undefined, true), ago(now - pulse.since)] : []
       // Narrow: its mark says how it ended, the note only when.
       const right = !pulse ? `${isNarrow ? '' : `${a.state} `}${ago(now - (a.endedAt ?? now))} ago` : pulse.kind === 'quiet' ? notes[0]! : notes.find(fits) ?? notes[2]!
+      const from = rows.length
+      const agentMark: Span = { text: `${icon.t} `, style: { fg: icon.fg }, action: open }
       rows.push(row(iw, [
         { text: isOn ? '▸' : ' ', style: { fg: C.magenta }, action: open },
-        { text: `${icon.t} `, style: { fg: icon.fg }, action: open },
+        agentMark,
         { text: who(a, p.agents), style: { bold: a.state === 'running' || isOn, dim: a.state !== 'running' && !isOn, fg: isOn ? C.magenta : undefined }, action: open },
         // Several tasks (Claude sent it more work): how many, before the first one's name.
         { text: taskNote, style: { fg: C.magenta, dim: a.state !== 'running' }, action: open },
@@ -825,13 +861,14 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       } else about(rows, a.for, last, a.state !== 'running', open)
       // Stopped by Claude Code's exit (a /reload): say so, and offer to go on. ▶ continue is on the
       // right, so it stays whole when the row is cut; where the words don't fit beside it, only what
-      // stopped it (the ■ above says stopped), and a row cut even so shows whole under the pointer.
+      // stopped it (the ■ above says stopped), and a row cut even so shows whole once its mark is clicked.
       if (a.state === 'stopped' && a.cut) {
         const go = canContinue(a) && p.continueAgent ? [{ text: CONTINUE, style: { fg: C.cyan, bold: true }, action: () => p.continueAgent!(a.id) }] : []
         const room = iw - 3 - (go.length ? cells(CONTINUE) + 1 : 0)
         const label = cells(cutLabel(a)) <= room ? cutLabel(a) : cutCause(a)
         rows.push(row(iw, [{ text: '   ' }, { text: label, style: { fg: C.gray }, action: open }], go))
       }
+      own(from, a.id, agentMark)
     }
     const stopped = shownAgents.filter(a => a.state === 'stopped' && a.cut).length
     sections.push({
@@ -839,6 +876,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       cap: 12,
       header: [row(width, [{ text: 'Agents', style: { bold: true, fg: C.magenta } }], [{ text: running ? `${running} working` : stopped ? `${stopped} stopped` : 'all done', style: { fg: running ? C.cyan : stopped ? C.gray : C.faint } }])],
       rows,
+      keys,
     })
   }
 
@@ -1062,9 +1100,10 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     size[si] = Math.min(out.length, sec.cap)
   })
 
-  // A cut row the pointer is on, and the message Alt+↑/↓ picked, show whole: their words wrap onto up
-  // to GROW_LINES lines inside the panel, in place of the row, and the lines under them move down. Laid
-  // out last, so nothing above them moves: the box takes room left over, else it scrolls.
+  // A cut row opened by a click on its mark (`grow`), and the message Alt+↑/↓ picked, show whole: their
+  // words wrap onto up to GROW_LINES lines inside the panel, in place of the row, and the lines under
+  // them move down. Laid out last, so nothing above them moves: the box takes room left over, else it
+  // scrolls. The pointer alone never grows a row.
   const pickedAt = p.isPickGrown && p.picked ? found.findIndex(m => m.turn.key === p.picked) : -1
   const grow = new Set(p.grow ?? [])
   if (pickedAt >= 0) grow.add(`recent:${pickedAt}`)
@@ -1074,12 +1113,15 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     const blocks = new Map<number, Line[]>()
     for (const k of grow) {
       const name = k.startsWith(`${sec.id}:`) ? k.slice(sec.id.length + 1) : undefined
-      // A section with its own keys: its row of that key (the first, when it has several lines).
-      const o = name == null ? -1 : sec.keys ? sec.keys.indexOf(name) : Number(name)
-      if (!(o >= 0) || o >= sec.rows.length || !cuts.has(sec.rows[o]!)) continue
-      const b = grownRows(sec.rows[o]!)
-      for (const l of b) growns.add(l)
-      blocks.set(o, b)
+      if (name == null) continue
+      // A section with its own keys: every line of that key (an agent's, under its row too).
+      const os = sec.keys ? sec.keys.flatMap((x, o) => (x === name ? [o] : [])) : [Number(name)]
+      for (const o of os) {
+        if (!(o >= 0) || o >= sec.rows.length || !cuts.has(sec.rows[o]!)) continue
+        const b = grownRows(sec.rows[o]!)
+        for (const l of b) growns.add(l)
+        blocks.set(o, b)
+      }
     }
     if (!blocks.size) return
     const all = entries[si]!

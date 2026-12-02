@@ -150,7 +150,7 @@ describe('continuing a stopped agent', () => {
       },
     }, async app => {
       await app.waitFor(/Agents +1 stopped/)
-      await app.click('■', { area: 'panel' })
+      await app.click('■', { area: 'panel', dx: 2 })
       await app.waitFor('■ stopped when Claude Code exited, before it finished.')
       await app.click('▶ continue', { area: 'chat' })
       await app.waitFor('Resumed lj-9.')

@@ -1,7 +1,7 @@
 // A narrow window (the usability eval's 100 columns): the panel starts narrower, the hints drop whole
-// pieces instead of cutting their ends, and a panel row cut to fit shows whole under the pointer, or
-// when Alt+↑/↓ picks it, wrapped onto more lines inside the panel, without the frame caches keeping a
-// stale one.
+// pieces instead of cutting their ends, and a panel row cut to fit shows whole when Alt+↑/↓ picks it
+// (never under the pointer), wrapped onto more lines inside the panel, without the frame caches keeping
+// a stale one.
 
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -60,7 +60,7 @@ describe('narrow window', () => {
     }))
 
   // Unfocused: no reply counts as read, so Unread keeps its rows and nothing moves under the pointer.
-  test('a cut panel row shows whole under the pointer, wrapped inside the panel, the rows under it moved down', () =>
+  test('pointing at panel rows grows none: every row keeps its one line, the panel as it was', () =>
     withApp({ width: 100, height: 35, unfocused: true }, async app => {
       await app.send(LONG)
       await app.waitIdle('Echo: Migrate the')
@@ -71,40 +71,20 @@ describe('narrow window', () => {
       assert.equal(div, 27)
       const row = app.find('✓ Migrate the', { area: 'panel' })!
       assert.ok(row)
-      // Under it: the answer's gist.
-      const gistRow = app.find('→ Echo: Migrate', { area: 'panel' })!.row
-      assert.equal(gistRow, row.row + 1)
       assert.match(left(app.lines()[row.row - 1]!, div), /…/)
-      const chat = () => app.lines().map(l => l.slice(l.indexOf('│') + 1))
-      const before = chat()
-      await app.hover({ row: row.row, col: 8 })
-      await app.waitFor(() => isGrown(app.lines(), row.row, div))
-      const ls = app.lines()
-      // Only the panel changed: the chat is as it was.
-      assert.deepEqual(chat(), before)
-      assert.ok(inPanel(ls, div), ls.join('\n'))
-      // Its time and ↩ stay on its first line, at the right; the words go on under it, and end in …
-      assert.match(left(ls[row.row - 1]!, div), /↩\s*$/)
-      assert.match(ls.slice(row.row, row.row + 2).map(l => left(l, div)).join(' ').replace(/\s+/g, ' '), /table so that its total splits into net/)
-      // The row that was under it is further down, under the last of its lines.
-      assert.equal(app.find('→ Echo: Migrate', { area: 'panel' })!.row, row.row + 3)
-      // Down onto its second line: still the same row, shown whole.
-      await app.hover({ row: row.row + 1, col: 8 })
-      await app.settle()
-      assert.ok(isGrown(app.lines(), row.row, div))
-      // Onto a row that shows whole: back to one line, nothing of it left on screen.
-      const hi = app.find(' hi ', { area: 'panel' })!
-      await app.hover({ row: hi.row, col: 8 })
-      await app.waitFor(() => !isGrown(app.lines(), row.row, div) && /…/.test(left(app.lines()[row.row - 1]!, div)))
-      assert.ok(inPanel(app.lines(), div))
-      await app.hover({ row: row.row, col: 8 })
-      await app.waitFor(() => isGrown(app.lines(), row.row, div))
-      // Into the chat: gone.
-      await app.hover({ row: 5, col: 60 })
-      await app.waitFor(() => !isGrown(app.lines(), row.row, div))
+      const panel = () => app.lines().map(l => left(l, div)).join('\n')
+      const before = panel()
+      // Every row of the panel, the cut one and its answer's gist among them: nothing grows or moves.
+      for (let r = 1; r <= 35; r++) {
+        await app.hover({ row: r, col: 8 })
+        await app.settle(150)
+        assert.equal(panel(), before, `pointing at row ${r} changed the panel`)
+      }
+      assert.ok(!isGrown(app.lines(), row.row, div))
+      assert.equal(app.find('→ Echo: Migrate', { area: 'panel' })!.row, row.row + 1)
     }))
 
-  test('while Claude works (frames that only turn the spinner), the grown row stays and then goes', () =>
+  test('while Claude works (frames that only turn the spinner), the picked row stays whole and then goes', () =>
     withApp({ width: 100, height: 35, unfocused: true }, async app => {
       await app.send(LONG)
       await app.waitIdle('Echo: Migrate the')
@@ -112,21 +92,26 @@ describe('narrow window', () => {
       await app.waitFor('Slow work')
       await app.settle()
       const div = app.divider()
-      const row = app.find('✓ Migrate the', { area: 'panel' })!
-      await app.hover({ row: row.row, col: 8 })
-      await app.waitFor(() => isGrown(app.lines(), row.row, div))
+      // The newest first: Alt+↑ picks "hold on", Alt+↓ the long one under it.
+      app.keys('M-Up')
+      await app.waitFor(s => s.includes('›'))
+      app.keys('M-Down')
+      const at = () => app.find('›✓ Migrate the', { area: 'panel' })?.row ?? 0
+      await app.waitFor(() => at() > 0 && isGrown(app.lines(), at(), div))
+      const row = at()
       // Spinner frames come and go: it is there in each capture, a second and a half long.
       for (let i = 0; i < 6; i++, await sleep(250)) {
-        assert.ok(isGrown(app.lines(), row.row, div))
+        assert.ok(isGrown(app.lines(), row, div))
         assert.ok(inPanel(app.lines(), div))
       }
-      await app.hover({ row: 5, col: 60 })
-      await app.waitFor(() => !isGrown(app.lines(), row.row, div))
-      for (let i = 0; i < 6; i++, await sleep(250)) assert.ok(!isGrown(app.lines(), row.row, div))
+      // Esc lets go of the message: back to one line, in every frame after.
+      app.keys('Escape')
+      await app.waitFor(() => !isGrown(app.lines(), row, div))
+      for (let i = 0; i < 6; i++, await sleep(250)) assert.ok(!isGrown(app.lines(), row, div))
       app.release('slow')
     }))
 
-  test('the wheel scrolls a box past the row shown whole under the pointer', () =>
+  test('the wheel scrolls a box under the pointer, and no row grows under it after', () =>
     withApp({ width: 100, height: 22, unfocused: true }, async app => {
       for (let i = 0; i < 12; i++) {
         const text = i === 6 ? LONG : `short ${i}`
@@ -138,15 +123,17 @@ describe('narrow window', () => {
       const div = app.divider()
       const row = app.find('✓ Migrate the', { area: 'panel' })!
       await app.hover({ row: row.row, col: 8 })
-      await app.waitFor(() => isGrown(app.lines(), row.row, div))
-      // Down the list: the box moves on, and the long row is cut again, a row of one line under the pointer.
+      await app.settle()
+      assert.ok(!isGrown(app.lines(), row.row, div))
+      // Down the list: the box moves on; back up: the long row is there again, cut, on one line.
       app.wheel(row.row, 8, false)
-      await app.waitFor(() => !app.find('✓ short 11', { area: 'panel' }) && !isGrown(app.lines(), app.find('✓ Migrate the', { area: 'panel' })?.row ?? 1, div))
+      await app.waitFor(() => !app.find('✓ short 11', { area: 'panel' }))
       assert.ok(inPanel(app.lines(), div))
-      // Back up: it shows whole again, under the pointer.
       app.wheel(row.row, 8, true)
-      await app.waitFor(() => isGrown(app.lines(), row.row, div))
-      assert.ok(inPanel(app.lines(), div))
+      await app.waitFor(() => app.find('✓ Migrate the', { area: 'panel' })?.row === row.row)
+      await app.settle()
+      assert.ok(!isGrown(app.lines(), row.row, div))
+      assert.match(left(app.lines()[row.row - 1]!, div), /…/)
     }))
 
   for (const width of [100, 160])

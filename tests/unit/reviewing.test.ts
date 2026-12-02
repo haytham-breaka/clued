@@ -170,7 +170,9 @@ describe('in the panel', () => {
     assert.match(t[head + 2]!, /^ {2}● #140 Old one +merged$/)
     // Each row is known by its key (the pointer on it shows ✓ done there).
     assert.equal(rowKeyOf(out.lines[head + 2]!), 'reviews:1')
-    out = panelLines(ctx({ reviews, grow: ['reviews:1'] }), 34)
+    out = panelLines(ctx({ reviews, hover: 'reviews:1' }), 34)
+    // On the same line, in place of its note: the section has as many lines as without the pointer.
+    assert.equal(out.lines.length, panelLines(ctx({ reviews }), 34).lines.length)
     t = out.lines.map(plain)
     assert.match(t[head + 2]!, /● #140 Old one +✓ done$/)
     out.lines[head + 2]!.find(s => s.text === '✓ done')!.action!()

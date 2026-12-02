@@ -6,7 +6,7 @@ Back to the [README](../README.md) · [Using clued](usage.md) · [Commands](comm
 |---|---|
 | Enter | send |
 | Alt+Enter, Ctrl+J, Shift+Enter | new line. Ctrl+J works in every terminal; Shift+Enter only where the terminal sends it apart from Enter (see [Shift+Enter](#shiftenter)) |
-| Esc | back to the chat from an agent's, request's, job's, command's or the game's view, `/setup`, `/feedback` or `/review` (also `← back` at the start of its title line); else end a search, cancel a reply, close the `?` legend, dismiss Claude's question, or interrupt Claude. An Esc right after one of these closed (within a second, or when the Esc before it closed something) never interrupts Claude: it says "Esc again to interrupt Claude", and the next Esc does |
+| Esc | back to the chat from an agent's, request's, job's, command's or the game's view, `/setup`, `/feedback` or `/review` (also `← back` at the start of its title line); else end a search, cancel a reply, close the `?` legend, close a panel row opened by a click on its mark, dismiss Claude's question, or interrupt Claude. An Esc right after one of these closed (within a second, or when the Esc before it closed something) never interrupts Claude: it says "Esc again to interrupt Claude", and the next Esc does |
 | Ctrl+C | clear the input or interrupt; twice to quit (while Claude works, the quit card asks first) |
 | Ctrl+D | in an empty box, quit (the quit card while Claude works) |
 | Alt+↑ / Alt+↓ | go through your recent messages; the chat scrolls to each |
@@ -30,7 +30,7 @@ Back to the [README](../README.md) · [Using clued](usage.md) · [Commands](comm
 
 On a question card, a number picks an option and Enter sends it. Esc dismisses the question, and also closes what a command like `/status` shows.
 
-In the panel's **Artifacts** tab, once a click on the tab (or on a row's mark) gave it the keys: ↑↓ move through its rows, Enter opens the one picked, `j` goes to it in the chat, `x` or Delete removes it from the tab (nothing is deleted), `u` brings back the one removed last, and Esc goes back to typing. Any other key goes back to typing too, and types.
+In the panel's **Artifacts** tab, once a click on the tab (or on a row's mark) gave it the keys: ↑↓ move through its rows, Enter opens the one picked, `j` goes to it in the chat, `x` or Delete removes it from the tab (nothing is deleted), `u` brings back the one removed last, and Esc goes back to typing (and closes the row's details). Any other key goes back to typing too, and types.
 
 In `/setup`, ↑↓ (or a number) picks an extra, Enter shows what installing it does, `y` installs it and `n` or Esc doesn't; Esc or `← back` goes back to the chat.
 

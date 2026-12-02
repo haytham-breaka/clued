@@ -292,8 +292,10 @@ const S = {
   isOnPanel: false,
   /** The screen row of the panel the pointer is on (0: not on the panel). */
   panelRow: 0,
-  /** The panel row the pointer is on, when it is cut to fit (see rowKeyOf): it shows whole, wrapped in place. */
+  /** The panel row a click on its mark opened (see rowKeyOf): it shows whole, with its details. Esc closes it. */
   panelGrow: '',
+  /** The PR row the pointer is on (see rowKeyOf): its ✓ done shows, in place of its note. Nothing else follows the pointer. */
+  panelHover: '',
   /** Your messages' order as last shown (turn keys). */
   recentOrder: [] as string[],
   chatOrigin: 0,
@@ -1628,11 +1630,25 @@ function artTab(on: boolean) {
   draw()
 }
 
-/** A click on a row's mark or time: that row, with the keys. */
+/** The row that had the keys when this click's press took them back (see mouse): a click on its mark closes it. */
+let artHadKeys = ''
+
+/** A click on a row's mark or time: that row, with the keys (shown whole, with its actions); on the row open already, closes it. */
 function artPick(id: string) {
-  S.artPick = id
-  S.artFocus = true
   S.isArtTab = true
+  S.panelGrow = ''
+  if ((S.artFocus || artHadKeys === id) && S.artPick === id) S.artFocus = false
+  else {
+    S.artPick = id
+    S.artFocus = true
+  }
+  draw()
+}
+
+/** A click on a panel row's mark (a ★ Saved message, an agent): shows it whole, with its details; again, or Esc, closes it. */
+function togglePanelRow(key: string) {
+  S.panelGrow = S.panelGrow === key ? '' : key
+  S.artFocus = false
   draw()
 }
 
@@ -4555,7 +4571,7 @@ const height = () => out.rows || 30
 const panelShown = () => width() >= 60
 /**
  * The panel's width: the one you dragged it to, else 34, and 26 below NARROW_AT columns so the chat
- * keeps room for its hints and actions (a cut row shows whole on hover, wrapped in place: see grownRows).
+ * keeps room for its hints and actions (a cut row shows whole once opened, wrapped in place: see grownRows).
  */
 const panelW = () => (!panelShown() ? 0 : S.isFolded ? FOLDED : Math.min(S.isWidthSet ? S.panelWidth : width() < NARROW_AT ? PANEL_NARROW : PANEL_WIDE, Math.floor(width() / 2)))
 const chatWidth = () => width() - (panelShown() ? panelW() + 1 : 0)
@@ -5317,7 +5333,7 @@ function paint() {
   // for the times they show, like the chat's layout (see spinOnly).
   // The rows shown whole (pointed at, picked) change its lines: a frame kept for another would be stale.
   const isPickGrown = !!S.picked && (!S.text || !!S.search)
-  const panelKey = `${W}|${H}|${pw}|${sysJobs.version}|${S.isSysTab}|${isSysAll()}|${S.panelGrow}|${isPickGrown ? S.picked : ''}`
+  const panelKey = `${W}|${H}|${pw}|${sysJobs.version}|${S.isSysTab}|${isSysAll()}|${S.panelGrow}|${S.panelHover}|${isPickGrown ? S.picked : ''}`
   const keepPanel = spinOnly && !S.setupView && !S.sessionsView && !S.review && !reviewBehind() && panelCache?.key === panelKey && Date.now() - panelCache.at < 1000
   if (!keepPanel) refreshBox()
   const lostTurns = new Set(S.box.messages.filter(m => m.state === 'lost').map(m => m.turn))
@@ -5383,6 +5399,8 @@ function paint() {
         picked: S.picked,
         isPickGrown,
         grow: S.panelGrow ? [S.panelGrow] : [],
+        toggleRow: togglePanelRow,
+        hover: S.panelHover,
         query: S.search ? S.text : null,
         search: startSearch,
         isLegend: S.isLegend,
@@ -5812,19 +5830,25 @@ function paint() {
   } else buf += `\x1b[${H};1H`
   buf += '\x1b[?2026l'
   out.write(buf)
-  if (regrow) {
-    regrow = false
-    S.panelGrow = S.isOnPanel ? growAt(S.panelRow) : ''
-    if (S.panelGrow) keepChatFrame()
+  if (rehover) {
+    rehover = false
+    S.panelHover = S.isOnPanel ? hoverAt(S.panelRow) : ''
+    if (S.panelHover) keepChatFrame()
   }
 }
 
 const overlays: { row: number; col: number; text: string }[] = []
 
-/** The panel row (see rowKeyOf) at this screen row of the last frame, when it is cut or shown whole; '' for none. */
-const growAt = (r: number) => (r > 0 && panelCache?.shown[r - 1] ? rowKeyOf(panelCache.shown[r - 1]!) ?? '' : '')
-/** After the wheel moved a panel box: once drawn, the row under the pointer shows whole. */
-let regrow = false
+/**
+ * The PR row (see rowKeyOf) at this screen row of the last frame; '' for none. Only a PR's row follows
+ * the pointer (its ✓ done, on the same line): no row grows or moves under it.
+ */
+const hoverAt = (r: number) => {
+  const k = r > 0 && panelCache?.shown[r - 1] ? rowKeyOf(panelCache.shown[r - 1]!) ?? '' : ''
+  return k.startsWith('reviews:') ? k : ''
+}
+/** After the wheel moved a panel box: once drawn, the PR under the pointer (if one) shows its ✓ done. */
+let rehover = false
 
 /** The rows the last frame wrote (see paint), and when it last wrote them all; none: write them all. */
 let written: string[] | undefined
@@ -6269,7 +6293,7 @@ function enter() {
 }
 
 /** What an Esc can close, as one string: an Esc that changes it closed something (see key). */
-const closable = () => JSON.stringify([S.isGameOpen, !!S.setupView, !!S.sessionsView, S.bugView?.step ?? '', !!S.review, S.review?.picker ? 1 : 0, S.agentView, S.requestView, S.jobView, !!S.search, !!S.replyTo, S.isLegend, S.asks.length, S.picked, S.text, local.cards.list.length, btw.asides.length, !!S.modelPicker, !!S.picker, !!S.sel, auth.flow?.step ?? '', S.artFocus])
+const closable = () => JSON.stringify([S.isGameOpen, !!S.setupView, !!S.sessionsView, S.bugView?.step ?? '', !!S.review, S.review?.picker ? 1 : 0, S.agentView, S.requestView, S.jobView, !!S.search, !!S.replyTo, S.isLegend, S.asks.length, S.picked, S.text, local.cards.list.length, btw.asides.length, !!S.modelPicker, !!S.picker, !!S.sel, auth.flow?.step ?? '', S.artFocus, S.panelGrow])
 
 /** After something closed, Esc waits this long before it can interrupt Claude again. */
 const ESC_GUARD_MS = 1000
@@ -6293,6 +6317,7 @@ function keyIn(k: string) {
     // Gone from the window: the pointer is no longer on the panel, so your messages may reorder.
     if (!S.isFocused && S.isOnPanel) {
       S.isOnPanel = false
+      S.panelHover = ''
       draw()
     }
     // And a game being played waits for you.
@@ -6576,6 +6601,8 @@ function keyIn(k: string) {
       // Asked from the review: back to it (an ask not sent is dropped; else only with the box empty).
       else if (S.reviewBack && !S.text) backToReview()
       else if (S.isLegend) S.isLegend = false
+      // A panel row a click opened (its whole text, its details) closes.
+      else if (S.panelGrow) S.panelGrow = ''
       else if (asking) dismissAsk()
       else if (S.picked) S.picked = ''
       else if (local.cards.dismissLast() || btw.dismissLast()) {}
@@ -6628,13 +6655,13 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
       const wasOn = S.isOnPanel
       S.isOnPanel = onPanel
       S.panelRow = panelRow
-      // A row change redraws only when a cut row (shown whole, in place) is left or reached; the chat
-      // keeps its laid out messages, as only the panel changed.
+      // A row change redraws only when a PR's row (its ✓ done, on the same line) is left or reached;
+      // the chat keeps its laid out messages, as only the panel changed. No row grows under the pointer.
       if (onPanel !== wasOn) {
-        S.panelGrow = growAt(panelRow)
+        S.panelHover = hoverAt(panelRow)
         draw()
-      } else if (growAt(panelRow) !== S.panelGrow) {
-        S.panelGrow = growAt(panelRow)
+      } else if (hoverAt(panelRow) !== S.panelHover) {
+        S.panelHover = hoverAt(panelRow)
         keepChatFrame()
       }
     }
@@ -6676,10 +6703,11 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
         const step = (l.max > 6 ? 3 : 1) * Math.sign(d)
         S.listAt[id] = Math.max(0, Math.min(l.total - l.max, (S.listAt[id] ?? 0) - step))
       } else S.panelScroll = Math.max(0, S.panelScroll - d)
-      // The row shown whole scrolls away with the rest (else its box would keep it in view); the one
-      // under the pointer once the box has moved shows whole next.
+      // A row opened by a click closes (else its box would keep it in view); the PR under the pointer
+      // once the box has moved shows its ✓ done next.
       S.panelGrow = ''
-      regrow = true
+      S.panelHover = ''
+      rehover = true
     }
     else if (S.review) {
       S.review.top = Math.max(0, S.review.top - d)
@@ -6711,7 +6739,9 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
   }
   // In the chat or the input box a press may start a selection, so its click happens on release.
   // A click anywhere takes the keys back from the Artifacts tab (one on the tab or a row's mark gives them again).
+  artHadKeys = ''
   if (b === 0 && isPress && S.artFocus) {
+    artHadKeys = S.artPick
     S.artFocus = false
     draw()
   }

@@ -252,7 +252,7 @@ describe("the system's scheduler (Scheduled's System tab)", () => {
     assert.ok(!mineOnly.some(l => /show all|only this session/.test(l)))
   })
 
-  test('narrow: the header keeps its tabs whole (its count shortens, then goes); a cut row shows whole on hover', () => {
+  test('narrow: the header keeps its tabs whole (its count shortens, then goes); a cut row can show whole', () => {
     const lines = panelLines(ctx([], { jobs: [{ job: job() }], system: sys() }), PANEL_NARROW).lines
     const head = lines.find(l => l[0]?.text === 'Scheduled')!
     assert.match(head.map(s => s.text).join(''), /^Scheduled  System +✻ 1$/)
@@ -453,14 +453,17 @@ describe('a cut row shown whole grows in place', () => {
       openShell: noop,
     })
     for (const width of [PANEL_WIDE, PANEL_NARROW]) {
-      const keys = [...new Set(panelLines(p, width).lines.map(rowKeyOf).filter((k): k is string => !!k))]
+      // The rows cut (ending in …): in sections with their own keys (agents, saved) every row has one.
+      const keys = [...new Set(panelLines(p, width).lines.filter(l => flat(l).includes('…')).map(rowKeyOf).filter((k): k is string => !!k))]
       const sections = new Set(keys.map(k => k.split(':')[0]))
       for (const id of ['unread', 'waiting', 'saved', 'agents', 'background', 'notstarted', 'scheduled', 'recent']) assert.ok(sections.has(id), `${width}: no cut row in ${id}`)
       for (const key of keys) {
         const { lines } = panelLines({ ...p, grow: [key] }, width)
         for (const l of lines) assert.ok(cellsOf(l) <= width, `${key} at ${width}: ${cellsOf(l)} > ${width}: ${flat(l)}`)
         const grown = lines.filter(isGrownRow)
-        assert.ok(grown.length >= 2 && grown.length <= GROW_LINES, `${key} at ${width}: ${grown.length} lines`)
+        // An agent opens whole: each of its cut lines (its row, its message, its last step) up to GROW_LINES.
+        const most = key.startsWith('agents:') ? 3 * GROW_LINES : GROW_LINES
+        assert.ok(grown.length >= 2 && grown.length <= most, `${key} at ${width}: ${grown.length} lines`)
         assert.ok(grown.every(l => rowKeyOf(l) === key))
       }
     }
@@ -523,5 +526,77 @@ describe("an agent Claude Code's exit stopped", () => {
     assert.ok(text(p, PANEL_WIDE).some(l => /^ +Claude Code exited +$/.test(l)), text(p, PANEL_WIDE).join('\n'))
     assert.ok(text(p, 60).some(l => /stopped when Claude Code exited +$/.test(l)))
     assert.ok(!text(p, PANEL_WIDE).some(l => l.includes('▶ continue')))
+  })
+})
+
+describe('the pointer on a panel row grows nothing; a click on a mark opens one', () => {
+  const task = 'Review the payments module for every place that rounds money before tax and report back'
+  const agent = (over: Partial<Agent> = {}): Agent => ({
+    id: 'a1', name: task, type: 'reviewer', isBackground: true, for: [], startedAt: Date.now() - 5_000, state: 'running', steps: 2,
+    last: 'Read app/payments/rounding_and_taxes_for_everything.ts', prompt: '', log: [], tasks: [], person: 'Maya', ...over,
+  })
+  const flat = (l: { text: string }[]) => l.map(s => s.text).join('')
+
+  test('any row under the pointer (hover): the same lines, the same text, in every section but a PR\'s note', () => {
+    const msg: MessageRef = { turn: turn(`A long message: ${task}`), state: 'progress', updatedAt: NOW, event: 'sent' }
+    const p = ctx([msg], {
+      agents: [agent()], main: { for: [msg.turn.key], last: `Bash: npm test -- --grep ${task}` },
+      box: {
+        unread: [{ id: 'u1', preview: `Unread: ${task}`, turn: msg.turn } as never],
+        waiting: [{ id: 'w1', question: `Should I also ${task.toLowerCase()}?`, turn: msg.turn } as never],
+        messages: [msg],
+      },
+      saved: [{ anchor: 'me:x', who: 'me', text: `Saved: ${task}`, at: NOW } as never],
+    })
+    for (const width of [PANEL_WIDE, PANEL_NARROW]) {
+      const base = panelLines(p, width).lines
+      const keys = [...new Set(base.map(rowKeyOf).filter((k): k is string => !!k))]
+      assert.ok(keys.length > 4, keys.join(' '))
+      for (const key of keys) assert.deepEqual(panelLines({ ...p, hover: key }, width).lines.map(flat), base.map(flat), `${key} at ${width}`)
+    }
+  })
+
+  test('a saved row: its mark opens it (whole, ↗ go to · ✕ unsave), its words still go to it', () => {
+    const log: string[] = []
+    const saved = [{ anchor: 'me:x', who: 'me' as const, text: `Saved: ${task}`, at: NOW }]
+    const p = ctx([], { saved, openSaved: a => log.push(`open ${a}`), unsave: a => log.push(`unsave ${a}`), toggleRow: k => log.push(`toggle ${k}`) })
+    const shut = panelLines(p, PANEL_WIDE).lines
+    const row = shut.find(l => flat(l).includes(' you Saved:'))!
+    assert.match(flat(row), /…/)
+    row.find(s => s.text === ' you ')!.action!()
+    row.find(s => s.text.startsWith('Saved:'))!.action!()
+    assert.deepEqual(log, ['toggle saved:me:x', 'open me:x'])
+    const open = panelLines({ ...p, grow: ['saved:me:x'] }, PANEL_WIDE).lines
+    assert.ok(open.filter(isGrownRow).length >= 2)
+    const acts = open.find(l => flat(l).includes('↗ go to'))!
+    assert.match(flat(acts), /↗ go to {3}✕ unsave/)
+    acts.find(s => s.text === '↗ go to')!.action!()
+    acts.find(s => s.text === '✕ unsave')!.action!()
+    assert.deepEqual(log.slice(2), ['open me:x', 'unsave me:x'])
+    assert.ok(open.every(l => lineCells(l) <= PANEL_WIDE))
+    // Narrow, its actions closer.
+    assert.ok(panelLines({ ...p, grow: ['saved:me:x'] }, PANEL_NARROW).lines.some(l => / ↗ go to ✕ unsave/.test(flat(l))))
+  })
+
+  test('an agent: its mark opens its cut lines whole (again closes them); nothing cut, the mark opens its chat', () => {
+    const log: string[] = []
+    const p = ctx([], { agents: [agent()], openAgent: id => log.push(`agent ${id}`), toggleRow: k => log.push(`toggle ${k}`) })
+    const shut = panelLines(p, PANEL_WIDE).lines
+    const head = shut.find(l => l.some(s => s.text === '◐ '))!
+    assert.equal(rowKeyOf(head), 'agents:a1')
+    head.find(s => s.text === '◐ ')!.action!()
+    head.find(s => s.text.startsWith(' · Rev'))!.action!()
+    assert.deepEqual(log, ['toggle agents:a1', 'agent a1'])
+    const open = panelLines({ ...p, grow: ['agents:a1'] }, PANEL_WIDE).lines
+    const grown = open.filter(isGrownRow)
+    // Its row and its last step, each whole.
+    assert.ok(grown.length > 3, grown.map(flat).join('\n'))
+    assert.ok(grown.every(l => rowKeyOf(l) === 'agents:a1'))
+    assert.match(grown.map(flat).join(' ').replace(/\s+/g, ' '), /app\/payments\/rounding_and_taxe/)
+    assert.ok(open.every(l => lineCells(l) <= PANEL_WIDE))
+    // Claude's own lines have their key too; one that fits whole: its mark opens it, as before.
+    const short = panelLines(ctx([], { agents: [agent({ name: 'Short', last: 'Read a.ts' })], openAgent: id => log.push(`agent ${id}`), toggleRow: k => log.push(`toggle ${k}`) }), 60).lines
+    short.find(l => l.some(s => s.text === '◐ '))!.find(s => s.text === '◐ ')!.action!()
+    assert.equal(log.at(-1), 'agent a1')
   })
 })
