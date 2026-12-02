@@ -38,7 +38,7 @@ async function pageUntil(app: App, seen: (screen: string) => boolean, what: stri
 }
 
 /** The chat's first line: the one that loads the part before (always on top), or else the session's first message. */
-const isTop = (s: string) => s.includes('↑ load earlier') || /│ question 1 │/.test(s)
+const isTop = (s: string) => s.includes('↑ load earlier') || /│ question 1 +│/.test(s)
 
 describe('a very big session', () => {
   test('opens on its last part, giant outputs cut, with the earlier part a click away', () => {

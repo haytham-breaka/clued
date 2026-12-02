@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { cells } from '../../app/text.ts'
 import { entries, pidAlive, runDir } from '../../app/run-dir.ts'
 import type { Entry } from '../../app/run-dir.ts'
@@ -507,6 +507,16 @@ function readIf(path: string): string {
 export function jsonLines(text: string): any[] {
   return text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter(Boolean).map(l => JSON.parse(l))
 }
+
+/**
+ * A frozen clock for the app (the fake Claude keeps the real one), in UTC: its time starts at `at` and runs on from
+ * there; writing milliseconds to <dir>/clock-ahead moves it on (fake-clock.ts). Spread into `env`.
+ */
+export const frozenClock = (at: number): Record<string, string> => ({
+  NODE_OPTIONS: `--import=${pathToFileURL(join(REPO, 'tests', 'e2e', 'fake-clock.ts')).href}`,
+  FAKE_NOW: String(at),
+  TZ: 'UTC',
+})
 
 /** A Claude Code session file for the fake HOME, so -c and --resume have history. */
 export function writeSession(home: string, cwd: string, id: string, lines: unknown[]) {

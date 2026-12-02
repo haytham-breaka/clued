@@ -23,6 +23,7 @@ import type { Output, Shell } from './shells.ts'
 import type { Part } from './inbox.ts'
 import { C, cells, clip, keepWithin, lineCells, pad, wrap } from './text.ts'
 import { isRtl } from './bidi.ts'
+import { msgTime, replyTime, TIMES_MIN_WIDTH } from './times.ts'
 import { attachSpans, markFor } from './review-ask.ts'
 import type { AskMark } from './review-ask.ts'
 import { hintLine } from './review-hint.ts'
@@ -369,12 +370,16 @@ const secs = (ms: number) => (ms < 60000 ? `${Math.round(ms / 1000)}s` : `${Math
 // ---- Bubbles ------------------------------------------------------------------
 
 /** A rounded box around `body`, `inner` cells wide, placed `left` cells in. */
-function bubble(body: Line[], inner: number, left: number, border: Style, header?: Line, headerAction?: () => void, tag?: Span, foot?: Span): Line[] {
+function bubble(body: Line[], inner: number, left: number, border: Style, header?: Line, headerAction?: () => void, tag?: Span, foot?: Span, stamp?: Span): Line[] {
   const out: Line[] = []
   const b = (t: string): Span => ({ text: t, style: border })
   // A tag sits in the top border: ╭─ ↩ “your message” ──╮
   const tagW = tag ? cells(tag.text) + 2 : 0
-  out.push(tag ? [pad(left), b('╭─ '), tag, b(' ' + '─'.repeat(Math.max(0, inner + 2 - tagW - 1)) + '╮')] : [pad(left), b('╭' + '─'.repeat(inner + 2) + '╮')])
+  // And its time on the right of it, when there is room: ╭─ ◇ Maya ──── 14:32 ─╮
+  const stampW = stamp && stampFits(inner, tag, stamp) ? cells(stamp.text) + 2 : 0
+  const end: Span[] = stampW ? [{ text: ' ', style: border, edge: true }, stamp!, b(' ─╮')] : [b('╮')]
+  const fill = inner + 2 - tagW - (stampW ? stampW + 1 : 0)
+  out.push(tag ? [pad(left), b('╭─ '), tag, b(' ' + '─'.repeat(Math.max(0, fill - 1))), ...end] : [pad(left), b('╭' + '─'.repeat(Math.max(0, fill))), ...end])
   const rows = header ? [header.map(s => (headerAction ? { ...s, action: headerAction } : s)), ...body] : body
   // A line of a paragraph that reads right to left goes on the right.
   for (const l of rows) out.push([pad(left), b('│ '), ...(isRtl(l) ? [pad(inner - lineCells(l)), ...l] : [...l, pad(inner - lineCells(l))]), b(' │')])
@@ -382,6 +387,22 @@ function bubble(body: Line[], inner: number, left: number, border: Style, header
   const footW = foot ? cells(foot.text) + 2 : 0
   out.push(foot && footW + 3 <= inner + 2 ? [pad(left), b('╰' + '─'.repeat(inner + 2 - footW - 1) + ' '), foot, b(' ─╯')] : [pad(left), b('╰' + '─'.repeat(inner + 2) + '╯')])
   return out
+}
+
+/**
+ * Whether a time fits in a bubble's top border, `inner` cells wide, beside its tag: `─ tag ─…─ 14:32 ─`,
+ * at least one ─ between them.
+ */
+const stampFits = (inner: number, tag: Span | undefined, stamp: Span) => (tag ? cells(tag.text) + 3 : 1) + 1 + cells(stamp.text) + 3 <= inner + 2
+
+/**
+ * A message's time, dim, for the right of its top border. Its own span, left to right (an isolate when
+ * its line is laid out; the gap before it a column's edge for a terminal that reorders whole rows), so
+ * Arabic beside it never moves it. Undefined when unknown, or when the chat is too narrow for times.
+ */
+const stampOf = (at: number | undefined, now: number, width: number): Span | undefined => {
+  const text = width >= TIMES_MIN_WIDTH ? msgTime(at, now) : ''
+  return text ? { text, style: { fg: C.faint }, ltr: true } : undefined
 }
 
 /** On the message Alt+↑/↓ picked: the keys to its reply, room allowing (else just Alt+→). */
@@ -513,7 +534,10 @@ export function revealPart(turns: Turn[], id: string): boolean {
 
 export function chatLines(given: ChatCtx, width: number): { lines: Line[]; anchors: Record<string, number>; owners: string[] } {
   const cache = given.cache
-  const epoch = cache ? `${cache.epoch}|${width}` : ''
+  // The day, read once and not through the watched context: a message's time ("14:32", "Mon 14:32")
+  // changes only at midnight, so kept lines stay kept until then (the day is in the epoch).
+  const today = given.now
+  const epoch = cache ? `${cache.epoch}|${width}|${new Date(today).toDateString()}` : ''
   // Whether the message being laid out read the time or the spinner: then it can't be kept.
   const watched = cache ? new Watched(given) : undefined
   const ctx: ChatCtx = watched ?? given
@@ -641,11 +665,16 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
         ? { text: `◇ ${clip(agent, Math.max(8, meMax - 6))}`, style: { fg: C.magenta, bold: true }, action: () => ctx.openAgent(turn.aboutAgent!) }
         : isPicked ? { text: meMax - 4 >= cells(PICKED_LONG) ? PICKED_LONG : '▸ Alt+→ its reply', style: { fg: C.yellow, bold: true } }
         : ask ? { text: clip(`${ask.title ? `${ask.title} · ` : ''}PR #${ask.pr}`, Math.max(8, meMax - 4)), style: { fg: C.cyan, bold: true }, ...(ctx.openAsk ? { action: () => ctx.openAsk!(ask) } : {}) } : undefined
-      const inner = Math.max(snug(body, meMax), ...heads.map(h => Math.min(meMax, lineCells(h))), tag ? Math.min(meMax, cells(tag.text) + 1) : 0)
+      // When it went to Claude, on the right of its top border. Room is made for it beside a tag that
+      // stays (an agent's name, a PR), not the one picking it shows, so picking it moves nothing.
+      const stamp = stampOf(turn.at, today, width)
+      const stays: Span | undefined = agent || ask ? tag : undefined
+      const room = stamp ? (stays ? cells(stays.text) + 5 : 3) + cells(stamp.text) : 0
+      const inner = Math.max(snug(body, meMax), ...heads.map(h => Math.min(meMax, lineCells(h))), tag ? Math.min(meMax, cells(tag.text) + 1) : 0, Math.min(meMax, room))
       const rows = heads.length > 1 ? [...heads.map(h => clipped(h, inner)), [{ text: '─'.repeat(inner), style: { fg: C.faint } }] as Line, ...body] : body
       const left = Math.max(0, width - inner - 4 - 1)
       anchors[`me:${turn.key}`] = out.length
-      out.push(...bubble(rows, inner, left, isPicked ? { fg: C.yellow, bold: true } : { fg: C.cyan }, head ? clipped(head, inner) : undefined, undefined, tag))
+      out.push(...bubble(rows, inner, left, isPicked ? { fg: C.yellow, bold: true } : { fg: C.cyan }, head ? clipped(head, inner) : undefined, undefined, tag, undefined, stamp))
       // Under it, right-aligned: Claude's reaction, replies to it, ↩ reply.
       const foot: Span[] = []
       const mine = ctx.kept.reactions[turn.key]
@@ -705,9 +734,9 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
     const queuedBelow = working && !turn.queued && (ctx.turns.slice(idx + 1).some(t => t.queued && !t.isDone && !t.reaction) || (!!ctx.heldBelow && !ctx.turns.slice(idx + 1).some(t => !t.isDone)))
     if (!notYet && (showSteps || working || text || hasParts || carried)) {
       owned = out.length
-      const doneAt = new Date(turn.at + (turn.durationMs ?? 0))
-      const time = `${String(doneAt.getHours()).padStart(2, '0')}:${String(doneAt.getMinutes()).padStart(2, '0')}`
-      const doing = carried ? (stillHere ? ' is working… your next message is queued ↓' : goesOn ? ' is still on it, with your next message ↓' : ' · went on with your next message ↓') : !working ? ` · ${time}${turn.followUp ? ' · followed up' : ''}` : turn.followUp ? ' is following up…' : queuedBelow ? ' is working… your next message is queued ↓' : turn.live || turn.pending ? ' is typing…' : turn.steps.length ? ' is working…' : ` is thinking… ${secs(ctx.now - turn.at)}`
+      // When it wrote its reply, as your messages show when they went (nothing when that isn't known).
+      const time = stampOf(replyTime(turn), today, width)?.text
+      const doing = carried ? (stillHere ? ' is working… your next message is queued ↓' : goesOn ? ' is still on it, with your next message ↓' : ' · went on with your next message ↓') : !working ? `${time ? ` · ${time}` : ''}${turn.followUp ? ' · followed up' : ''}` : turn.followUp ? ' is following up…' : queuedBelow ? ' is working… your next message is queued ↓' : turn.live || turn.pending ? ' is typing…' : turn.steps.length ? ' is working…' : ` is thinking… ${secs(ctx.now - turn.at)}`
       out.push([])
       anchors[`work:${turn.key}`] = out.length
       out.push([
