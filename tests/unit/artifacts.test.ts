@@ -264,7 +264,8 @@ describe('the panel', () => {
     readList: [], isReadTab: false, readTab: noop, work: 'folded', setWork: noop, agents: [], turnOf: () => undefined,
     openAgent: noop, agentView: '', jumpTo: noop, openRequest: noop, requestView: '', jobs: [], openJob: noop, jobView: '', scroll: {}, height: 40, ...extra,
   })
-  const at = new Date(2026, 11, 1, 15, 24).getTime()
+  // Today at 15:24, so the panel shows the time alone (another day shows the weekday too).
+  const at = new Date(new Date().setHours(15, 24, 0, 0)).getTime()
   const art = (id: string, kind: Artifact['kind'], title: string, detail = 'what it is'): Artifact => ({ id, kind, title, at, turn: 'k', part: 'k:0', detail })
   const list = {
     visuals: [art('a', 'shot', 'coupon-mobile.png'), art('b', 'chart', 'p95 latency, before and after the cache'), art('c', 'diagram', 'A code moves')],

@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeSignIn } from './auth.ts'
+import { plainScreen } from './core.ts'
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
@@ -23,6 +24,8 @@ export const PROJECT_SETTINGS = {
     allow: ['Read', 'Edit', 'Write', 'MultiEdit', 'Glob', 'Grep', 'Bash', 'Agent', 'Task', 'TodoWrite', 'NotebookEdit'],
     deny: ['WebFetch', 'WebSearch', 'Bash(curl:*)', 'Bash(wget:*)', 'Bash(ssh:*)', 'Bash(scp:*)', 'Bash(git push:*)', 'Bash(npm install:*)', 'Bash(pip install:*)', 'Bash(pip3 install:*)'],
   },
+  /** No claude.ai connectors (with ENABLE_CLAUDEAI_MCP_SERVERS=false in the env). */
+  disableClaudeAiConnectors: true,
 }
 
 let realClaude = ''
@@ -92,6 +95,9 @@ export async function startLive(o: LiveOpts) {
     USER: 'eval',
     TMPDIR: join(dir, 'tmp'),
     DISABLE_AUTOUPDATER: '1',
+    // The account's claude.ai connectors (Docs, GitHub…) stay out: the 2026-12-01 pass had them listed as
+    // deferred tools in both arms (never called); a run is cleaner without them.
+    ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
     ...(process.env.TZ ? { TZ: process.env.TZ } : {}),
     ...(o.arm === 'clued'
       ? { CLUED_UPDATE_CHECK: 'off', CLUED_BACKGROUND: 'off', CLUED_CLIPBOARD: 'osc52', ...Object.fromEntries(Object.entries(o.cluedEnv ?? {}).filter(([, v]) => v !== '')) }
@@ -110,9 +116,10 @@ export async function startLive(o: LiveOpts) {
   const pane = tmux('display-message', '-p', '#{pane_id}').trim()
   const t0 = Date.now()
 
-  const screen = () => tmux('capture-pane', '-t', pane, '-p').replace(/\s+$/gm, '')
   /** The screen with its colours (SGR escapes), for the PNGs. */
   const styled = () => tmux('capture-pane', '-t', pane, '-p', '-e')
+  /** The screen as text, grey suggestions in the input box marked as not typed. */
+  const screen = () => plainScreen(styled())
   /** Everything tmux keeps: the history above the screen too (empty for an app on the alternate screen). */
   const history = () => tmux('capture-pane', '-t', pane, '-p', '-S', '-', '-E', '-').replace(/\s+$/gm, '')
   const flags = () => {

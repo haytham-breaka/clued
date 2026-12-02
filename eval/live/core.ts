@@ -5,7 +5,7 @@
 // tests/unit/live-eval.test.ts covers it.
 
 import { cells } from '../../app/text.ts'
-import { firstJson, labels, parseReply, type Reply } from '../usability/core.ts'
+import { actionOf, firstJson, firstValid, labels, parseReply, replyObjects, type Reply } from '../usability/core.ts'
 import { hits, stateAt, type Message, type Scenario, type State, type Truth } from '../visibility-core.ts'
 
 // ---- Cost ---------------------------------------------------------------------------------------
@@ -167,6 +167,28 @@ export function isBusy(arm: ArmKind, screen: string): boolean {
 /** The app has started and can take a message. */
 export function isReady(arm: ArmKind, screen: string): boolean {
   return arm === 'plain' ? /Claude Code v\d/.test(screen) && /^❯/m.test(screen) : screen.includes('○ idle') && /Message Claude/.test(screen)
+}
+
+const SGR = /\x1b\[[0-9;:]*m/g
+const OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g
+
+/**
+ * The screen as text from tmux's styled capture (`capture-pane -e`), with grey text right after a
+ * `❯` prompt marked: Claude Code shows a suggested next message there, dim, in the empty input box (or
+ * "Press up to edit queued messages"). A person sees it is grey and not typed; plain text loses that,
+ * and an AI user then pressed Enter on an empty box again and again. Otherwise the same text as
+ * `capture-pane -p`.
+ */
+export function plainScreen(ansi: string): string {
+  return ansi
+    .split('\n')
+    .map(row => {
+      const dim = row.replace(OSC, '').match(/^(?:\x1b\[[0-9;:]*m)*❯[  ](?:\x1b\[[0-9;:]*m)*\x1b\[2m([^\x1b]+)/)
+      const text = row.replace(OSC, '').replace(SGR, '')
+      return dim?.[1]?.trim() ? `❯ [grey, not typed: ${dim[1].trim()}]` : text
+    })
+    .join('\n')
+    .replace(/\s+$/gm, '')
 }
 
 /**
@@ -363,15 +385,18 @@ export type ReaderAction = Reply['action'] | { type: 'find'; text: string } | { 
 
 /** The reader's answer: its action, with a `done` answer kept as JSON text, and `find`. Throws on nonsense. */
 export function parseReader(text: string): { thought: string; action: ReaderAction } {
-  const o = firstJson(text) as Record<string, any>
-  const a = (o.action ?? {}) as Record<string, any>
+  return firstValid(replyObjects(text), readerOf)
+}
+
+function readerOf(o: Record<string, any>): { thought: string; action: ReaderAction } {
+  const a = { ...actionOf(o) }
   const type = String(a.type ?? '').toLowerCase()
   if (type === 'find' || type === 'search') {
     if (!a.text) throw new Error('find needs text')
     return { thought: String(o.thought ?? ''), action: { type: 'find', text: String(a.text) } }
   }
   if (type === 'done' && a.answer && typeof a.answer === 'object') a.answer = JSON.stringify(a.answer)
-  const r = parseReply(JSON.stringify({ ...o, action: a }))
+  const r = parseReply(JSON.stringify({ thought: o.thought, confused: o.confused, action: a }))
   if (r.action.type === 'scroll' && Number(a.times) > 1) return { thought: r.thought, action: { ...r.action, times: Math.min(10, Math.floor(Number(a.times))) } }
   return { thought: r.thought, action: r.action }
 }

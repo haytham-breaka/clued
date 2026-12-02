@@ -85,23 +85,28 @@ The chat comes from Claude Code's own session file, so `-c` and `--resume` work 
 
 ## Does it help?
 
-clued and plain Claude Code were given the same scripted conversations: messages sent mid-task, corrections, numbered questions, and references like "the second thing I asked". Sonnet, 8 scenarios, 10 runs each per arm, 160 runs in all, with a blind judge. The recordings were then replayed through clued's screen and plain Claude Code's, and a small model (Haiku), told not to scroll, read one screen at a time ([today's code, 2026-11-30](eval/RESULTS.md#can-you-see-what-was-answered-todays-code-2026-11-30)).
+clued and plain Claude Code were given the same scripted conversations: messages sent mid-task, corrections, numbered questions, and references like "the second thing I asked". Sonnet, 8 scenarios, 10 runs each per arm, 160 runs in all, with a blind judge. The recordings were then replayed through clued's screen and a drawing of plain Claude Code's, and a small model (Haiku), told not to scroll, read one screen at a time ([today's code, 2026-11-30](eval/RESULTS.md#can-you-see-what-was-answered-todays-code-2026-11-30)). A second pass ran the real interactive Claude Code next to clued: 128 sessions, the real screens read the same way, and a reader that can scroll and search ([2026-12-02](eval/RESULTS.md#the-real-claude-code-next-to-clued-2026-12-02)).
 
 | | clued | plain Claude Code |
 |---|---|---|
 | From one screen: whether each message was answered | 99.2% (1,815 of 1,830) | 85% (1,556 of 1,830) |
+| … on the real screens | 98.3% (1,706 of 1,736) | 71% (1,230 of 1,736) |
 | From one screen: the answer found | 87.5% | 81% |
+| … on the real screens | 82% | 69% |
+| A reader that scrolls and searches: the list of open messages exactly right | 77–81% | 44% |
 | A burst of 8 messages before the first reply (10 runs): answered or not / answer found | 99.8% / 96% | 84% / 99% |
 | Messages sent mid-task that were answered | 119 of 119 (19 in a reply written mid-task) | 113 of 113 |
 | Judge: answers correct / answers given to the wrong message | 99.8% / 1 of 460 | 100% / none |
-| Cost per session | $0.084 | $0.073 |
+| Cost per session, against headless `claude -p` | $0.084 | $0.073 |
+| … against the interactive Claude Code | $0.108 | $0.111 |
 
-- **What clued adds:** you can see, for each message, whether it was answered, and what still waits on you: from one screen that is +5 points over plain even leaving Claude's offers ("I can change that if you like") out. The panel links 99.8% of answered messages to their answer, one click away. The one-screen "answer found" lead is small and not beyond noise (+2 points, p = 0.09).
+- **What clued adds:** you can see, for each message, whether it was answered, and what still waits on you: from one screen that is +5 points over plain even leaving Claude's offers ("I can change that if you like") out. The panel links 99.8% of answered messages to their answer, one click away. On the drawn screens the one-screen "answer found" lead was small and not beyond noise (+2 points, p = 0.09). On the real screens it is +7 points (p = 0.01). A reader that scrolls finds one message's answer about as well in plain Claude Code, in 2 to 3 times the steps.
 - **What it doesn't add:** Claude's answers aren't better. The judge found 459 of 460 answers correct with clued and all 460 without; the project checks passed 289 of 290 times with clued and 287 of 290 without.
-- **Where it's worse:** clued still shows more finished messages as waiting on you (31 of 1,273 against 16 of 1,278). In a burst, the answer is found less often from one screen (96% against 99%, 92% against 99% at the end). Reading the whole chat, both find the answer 97% of the time.
-- **What it costs:** 16% more per session, for about 1,500 tokens of guide and note on the first call, a short tag on each reply, and answers written as soon as they are ready. Asking again for a missing reply is an extra turn: in the burst runs, $0.097 a session against $0.078.
+- **Where it's worse:** clued still shows more finished messages as waiting on you (31 of 1,273 against 16 of 1,278; on the real screens 35 of 1,095 against 13 of 1,209). In a burst, the answer is found less often from one screen (96% against 99%, 92% against 99% at the end). Reading the whole chat, both find the answer 97% of the time.
+- **What it costs:** 16% more per session than headless `claude -p`, for about 1,500 tokens of guide and note on the first call, a short tag on each reply, and answers written as soon as they are ready. Against the interactive Claude Code, which starts with a bigger context, it costs about the same (3% less, not beyond noise). Asking again for a missing reply is an extra turn: in the burst runs, $0.097 a session against $0.078.
+- **`/review`:** an AI user that knew of it read a 16-file PR in clued with Claude sent 10k tokens, against 293k when it asked Claude in plain Claude Code. One that didn't know of it asked Claude in both.
 - **Using it:** in the usability eval, an AI user that knew only the top of this README did 169 of 170 tasks on clued's screen ([usability after fixes](eval/RESULTS.md#usability-after-fixes-2026-11-30)).
-- **Limits:** the readers are a model, not people; plain Claude Code's screen was drawn by the eval script; the sessions are short (up to 12 messages), on Sonnet only, and send each message at once, as `/hold 0` and `/queue off` do.
+- **Limits:** the readers are a model, not people. The sessions are short (up to 12 messages) and on Sonnet only. The first pass drew plain Claude Code's screen and sent each message at once (as `/hold 0` and `/queue off` do); the second ran the real Claude Code 2.1.333, with clued's defaults.
 
 The method, every table and the earlier results are in [eval/RESULTS.md](eval/RESULTS.md), and the runner is in [eval/](eval/). In the eval files, clued appears under its earlier name, threadline.
 
@@ -133,7 +138,7 @@ The method, every table and the earlier results are in [eval/RESULTS.md](eval/RE
 
 - **Some Claude Code commands don't work.** Headless Claude Code refuses the commands that need its own interactive screen. clued rebuilds /help, /status, /plan, /diff, /copy, /export, /branch, /add-dir, /plugin, /login and /logout; for any other, run `claude` in the same folder ([commands](docs/commands.md#commands-headless-claude-code-refuses)).
 - **The tracking is only as good as Claude's tags.** A finished message can show ✋, a question can show ✓, and a reply can go missing (then it's asked for again and flagged).
-- **It costs more:** about 16% per session in the evaluation, plus a turn when it asks again for a missing reply.
+- **It costs more than headless Claude Code:** about 16% per session in the evaluation (about the same as the interactive one), plus a turn when it asks again for a missing reply.
 - **Tracking measured on short sessions with Sonnet only.** Long sessions haven't been evaluated, and on Opus only pictures, reactions and the pre-release checks have.
 - **No native Windows:** the launcher is a bash script, so on Windows it runs in WSL. There's no package yet: you install it from a clone.
 

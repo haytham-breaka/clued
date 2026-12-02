@@ -724,9 +724,231 @@ The same as on 2026-11-25: the same scenarios, runner, readers, truth judge and 
 - Outside the repo, in the eval machine's `~/clued-eval-data/2026-11-30/visibility/`: `hard/` (the sessions' `results.json`, `summary.md` and streams), `vis-all/`, `vis-8/` and `vis-burst/` (the visibility results, summaries, prompts, answers and ledger), `vis-pre116/` (the replay with the board rules before #116) and the logs.
 - `eval/visibility-core.ts` draws today's screen; `tests/unit/visibility.test.ts` covers the take-in rule, the box and the panel's clock.
 
+## The real Claude Code next to clued (2026-12-02)
+
+**Question.** The visibility results above read a plain Claude Code screen that the eval script drew, one screen at a time. Two questions follow:
+- On the real Claude Code screen, does the lead hold?
+- Does it hold for a reader who can scroll and search?
+
+And three of clued's features (`/review`, the panel's agents and background commands) are said to save steps and tokens. Do they?
+
+This is the full pass of evals #2, #1 and #4 set out in [eval/README.md](README.md#full-pass-what-it-should-run-and-what-it-should-cost). #3 (long sessions) is not in it.
+
+**Short answer.**
+- **On the real screens, from one screen, the lead is bigger than on the drawn ones.** Whether each message was answered, a glance read it right:
+  - with clued, 98.3% of the time (1,706 of 1,736);
+  - with plain Claude Code, 70.9% (1,230 of 1,736).
+
+  On the drawn screens it was 99.2% against 85%. The real plain screen is harder to read than the drawing. It has no mark per message, so when the reply is not on screen the glance can't tell: it said so for 24% of plain's pairs, against 1% of clued's.
+- **The answer found from one screen: 82% against 69%** (+7.2 points per run, p = 0.012). The drawn screens gave 87.5% against 81.2%, not beyond noise.
+- **Reading the whole chat, the two are level on finding the answer** (97% against 96%, p = 0.71). clued is ahead on what is still open (94.5% against 89.5%, p = 0.053). It also makes fewer open messages look done (9 of 46 against 30 of 50).
+- **The reader that scrolls and searches: clued is quicker and gets the open list right more often. On the single answer, the two are about level.**
+  - Steps: 1.8 against 5.3 (Haiku), 2.6 against 7.3 (Sonnet).
+  - The open list exactly right: 77% against 44% (Haiku), 81% against 44% (Sonnet), p < 0.001 for both.
+  - Whether the one message asked about was answered, and its answer: with Haiku, 94% against 89% and 98% against 91% (p = 0.52 and 0.19).
+
+  With Sonnet the plain arm looks worse still. Most of that gap comes from plain runs where the harness lost steps (below), so it is not a finding. No reader sent Claude anything.
+- **Cost: about the same as the Claude Code a person runs.** $0.108 a session against $0.111 for the interactive Claude Code (−3%, p = 0.15).
+  - The interactive Claude Code starts with a bigger context than clued's headless one: 38.7k tokens at the first call against 27.9k, guide included.
+  - The +16% in the README's table is against headless `claude -p`, which is what the earlier evals ran.
+  - `burst` is the exception: +47%, from asking again for missing replies.
+- **Where clued is worse, again:** more finished messages look open, 35 of 1,095 against 13 of 1,209 (p = 0.009). On the drawn screens: 31 of 1,273 against 16 of 1,278.
+- **Feature tasks (#4):**
+  - **`/review`:** with the hint, clued's AI user read the PR without asking Claude. Claude was sent 10.5k tokens in the task against 293k, and the whole PR reached Claude's context in 0 of 15 runs against 5 of 15. Both always answered right. Without the hint, clued's user asked Claude too, and the two cost the same.
+  - **The background agent and command:** clued's user read the result from the panel in 2 steps in 50 of 50 runs, sending Claude nothing.
+  - **Plain's success rate on these two is not measured:** its runs lost many steps to two harness faults, now fixed (below).
+
+### Method
+
+- **Sessions (#2).** The worktree's code at e3b1571 (`main` before #175), Claude Code 2.1.333, `--model sonnet`.
+  - The 8 playable scenarios × 8 repeats × 2 arms: 128 sessions, 400 messages per arm, at most 2 at once.
+  - Plain is the real interactive TUI. clued keeps its defaults (a 3-second hold, a queue while Claude works), so 148 of its 400 messages were sent while Claude worked against 92 of plain's.
+  - Screens were captured just before each message after the first and at the end. The chat was then paged up and stitched.
+  - Ground truth is from Claude Code's session file in both arms, with the Sonnet truth judge.
+- **Glance and full read.** As in the visibility eval: Haiku reads each captured screen (1,736 message-moments per arm, 400 at the end), and the stitched chat at the end. A − B is per run, the mean over scenarios, with the stratified permutation p.
+- **The reader that scrolls and searches (#1).** After the end screen, on the live app, Haiku and Sonnet each answered two questions: was message k answered, and by what; and which messages are still open. That is 64 runs per model and arm, up to 15 steps, with `find` over the screen and the app's scrollback.
+- **Feature tasks (#4).** As in eval/README.md, on the same code: 90 runs with hints (15 per task and arm) and 60 without (10).
+- **Changed during the pass.** The connector switch, setup's fallbacks and the retries came in partway (below). The no-hints pass was restarted after the retries came in, and the 3 runs whose setup failed were run again. A resumed run redoes only what is missing or ended in a harness error, and only the last result counts.
+
+### #2. Glance and full read on the real screens
+
+| measure | drawn screens (2026-11-30) A | drawn B | real screens A glance | real B glance | A − B per run | p |
+|---|---|---|---|---|---|---|
+| answered or not | 99.2% | 85.0% | **98.3%** (1,706/1,736) | **70.9%** (1,230/1,736) | +21.2 pt | <0.001 |
+| … at the end | 99.1% | 83.3% | 98.3% | 69.0% | +25.9 pt | <0.001 |
+| can't tell | 8 | 245 | 14 | 424 | | |
+| answer found | 87.5% | 81.2% | **82.3%** | **69.3%** | +7.2 pt | 0.012 |
+| … at the end | 82.0% | 79.6% | 79.1% | 70.6% | +10.0 pt | 0.009 |
+| still open (offers count as waiting) | 95.9% | 75.2% | 94.7% | 68.7% | +19.5 pt | <0.001 |
+| not answered, but looked answered | 0/245 | 21/247 | 6/423 | 75/371 | | |
+| open, but looked done | 36/557 | 192/552 | 43/641 | 107/527 | | 0.001 |
+| done, but looked open | 31/1,273 | 16/1,278 | **35/1,095** | **13/1,209** | | 0.009 |
+| full read at the end: answered or not | 99.8% | 99.6% | 99.5% | 97.3% | +2.2 pt | 0.032 |
+| full read at the end: answer found | 96.9% | 97.3% | **96.8%** | **95.9%** | −1.1 pt | 0.71 |
+| full read at the end: still open | 95.2% | 87.0% | 94.5% | 89.5% | +4.8 pt | 0.053 |
+| full read at the end: open, but looked done | | | 9/46 | 30/50 | | 0.002 |
+
+The drawn-screen columns are the 8 scenarios of 2026-11-30, on other sessions; the real-screen ones are the same 8 scenarios. On every one-screen row, the drawn plain screen read better than the real one.
+
+- **The real plain screen at a glance.** In 424 of 1,736 pairs the glance said it couldn't tell. clued's panel shows each message's state on any screen.
+- **Grey text in Claude Code's box** (below) was on 66 of plain's 400 frames. The glance missed 51% of pairs on those frames against 47% on the others. These glances read the screens as captured, without the new mark.
+
+### #1. The reader that scrolls and searches
+
+| reader · arm | finished | state right | answer found | open, per message | open list exact | steps | seconds | tokens in | $ a question |
+|---|---|---|---|---|---|---|---|---|---|
+| Haiku · clued | 64/64 | 60/64 | 58/59 | 95% | **49/64** | **1.8** | 13 | 7,945 | 0.003 |
+| Haiku · plain | 63/64 | 57/64 | 51/56 | 85% | **28/64** | **5.3** | 32 | 14,849 | 0.006 |
+| Sonnet · clued | 64/64 | 61/64 | 59/59 | 96% | **52/64** | **2.6** | 14 | 14,737 | 0.055 |
+| Sonnet · plain | 60/64 | 53/64 | 46/56 | 85% | **28/64** | **7.3** | 35 | 26,157 | 0.101 |
+
+clued − plain, stratified by scenario:
+- Haiku:
+  - state right +4.7 pt (p = 0.52);
+  - answer found +6.8 pt (p = 0.19);
+  - open per message +9.7 pt, open list exact +33 pt, steps −3.5, seconds −19, tokens −6.9k (each p < 0.001).
+- Sonnet:
+  - state right +12.5 pt (p = 0.041);
+  - answer found +15.6 pt (p = 0.001);
+  - open per message +11.7 pt, open list exact +38 pt, steps −4.6 (each p < 0.001).
+
+- **Steps lost to the harness, and what they do to Sonnet's numbers.** Sonnet often answered in tool-call markup, which the parser then could not read (below). Each such step used one of the reader's 15 steps and did nothing. Steps lost: Haiku 16 (clued) and 4 (plain); Sonnet 81 (clued) and 148 (plain).
+
+  | Sonnet · plain runs | runs | state right | answer found | open list exact | finished |
+  |---|---|---|---|---|---|
+  | no step lost | 36 | 92% | 100% | 56% | 36/36 |
+  | 3 or more lost | 25 | 68% | 55% | 32% | 21/25 |
+
+  Sonnet's clued runs did as well with lost steps as without. So Sonnet's lead on "state right" and "answer found" is mostly the harness. The rows that hold whatever the lost steps:
+  - Haiku, which lost few steps;
+  - the open list;
+  - steps and time.
+- **What it shows.** Asked about one message, a reader who scrolls finds it about as well in plain Claude Code as in clued, in 2 to 3 times the steps and time. Asked what is still open, it gets the whole list right about half as often in plain.
+- **Where the clued reader started.** In 16 of 64 Haiku and 17 of 64 Sonnet clued runs, the start screen differed from the end screen captured before paging. In plain: 3 and 2. Every clued reader finished.
+
+### Sessions
+
+| arm | runs | cost a session | context at the first call | peak context | output tokens | sent while Claude worked | questions dismissed | paging not back |
+|---|---|---|---|---|---|---|---|---|
+| clued | 64 | $0.1077 | 27,937 | 32,793 | 1,931 | 148/400 | 16 | 4 |
+| plain (interactive) | 64 | $0.1109 | 38,743 | 47,455 | 1,531 | 92/400 | 14 | 2 |
+
+Cost per scenario, clued against plain:
+
+| scenario | clued | plain |
+|---|---|---|
+| `numbered` | $0.064 | $0.071 |
+| `continuation` | $0.095 | $0.109 |
+| `open-question` | $0.105 | $0.106 |
+| `late-correction` | $0.096 | $0.115 |
+| `midturn-edits` | $0.102 | $0.111 |
+| `midturn-flood` | $0.097 | $0.110 |
+| `interleaved` | $0.155 | $0.165 |
+| `burst` | $0.146 | $0.099 |
+
+No session timed out. Claude's multiple-choice card was dismissed with Esc 16 times in clued and 14 in plain, as a user who ignores it would.
+
+### #4. Feature tasks: `/review`, a background agent, a background command
+
+An AI user (Sonnet) does one task on the real screens, up to 20 steps, and is checked on evidence. With hints it is told one line from each app's docs about the feature; with `--no-hints` it is not.
+- Hints: 3 tasks × 15 repeats × 2 arms = 90 runs.
+- No hints: 3 × 10 × 2 = 60 runs.
+
+Steps leave out lost steps (below).
+
+**With hints (15 runs per task and arm):**
+
+| task · arm | success | steps | messages to Claude (runs) | tokens Claude was sent in the task, mean | the whole PR reached Claude |
+|---|---|---|---|---|---|
+| review · clued | 15/15 | 5.1 | 2 of 15 | 10,498 (median 0) | 0/15 |
+| review · plain | 15/15 | 5.4 | 15 of 15 | 292,828 | 5/15 |
+| agent · clued | 15/15 | 2.0 | 0 | 0 | |
+| agent · plain | 12/15 (lower bound) | 7.9 | 1 of 15 | 3,116 | |
+| background · clued | 15/15 | 2.0 | 0 | 0 | |
+| background · plain | 12/15 (lower bound) | 8.7 | 13 of 15 | 84,609 | |
+
+**Without hints (10 runs per task and arm):**
+
+| task · arm | success | steps | messages to Claude (runs) | tokens Claude was sent, mean |
+|---|---|---|---|---|
+| review · clued | 9/10 | 4.7 | 10 of 10 | 133,380 |
+| review · plain | 10/10 | 3.0 | 10 of 10 | 139,452 |
+| agent · clued | 10/10 | 2.0 | 0 | 0 |
+| agent · plain | 4/10 (not measured, below) | 7.1 | 3 of 10 | 20,842 |
+| background · clued | 10/10 | 2.0 | 0 | 0 |
+| background · plain | 3/10 (not measured, below) | 11.1 | 5 of 10 | 49,884 |
+
+- **`/review` keeps the PR out of Claude's context, if you use it.** With the hint, clued's user read the change in `/review`. Claude was sent 10.5k tokens on average, $0.010 of Claude's work. Plain's user asked Claude every time: 293k tokens, $0.156, with the whole PR in Claude's context in 5 of 15 runs. Both answered right every time.
+  - Without the hint, clued's user asked Claude too, and the two arms cost the same: 133k against 139k tokens. The saving comes from knowing `/review`, not from having clued.
+- **The agent and the background command: clued's user read the result from the panel in 2 steps, every time,** with nothing sent to Claude (50 of 50 runs, with and without hints).
+  - In plain Claude Code the runs that succeeded took 7 steps on average (agent, via `/tasks` and the transcript) and 8 (background command).
+  - For the background command, plain's user asked Claude to read the output in 13 of 15 runs, about 98k tokens each time.
+- **Plain's success rates for these two tasks are not measured well, and the gap is not established.** Every failed plain run lost 5 to 16 of its 20 steps to the harness.
+  - **Answers the parser could not read.** The AI user often wrote tool-call markup (`<invoke name="key">…`) instead of the JSON asked for, and it did so far more on plain's screens. Steps lost, plain against clued:
+    - with hints, 82 of 411 against 0 of 137;
+    - without hints, 181 of 393 against 19 of 106.
+
+    22 of these 282 lost steps were calls that hung; the rest were unreadable answers.
+  - **Claude Code's grey suggestion looked typed.** After a reply Claude Code shows a suggested next message, dim, in the empty box ("show me why integration.sh failed"). The screen text the AI user read had no dimming, so it pressed Enter on an empty box again and again: in all 10 no-hints background runs, and in 3 of the hints background runs, all 3 of which failed.
+
+  Both faults are fixed in this PR: the parser reads the markup, and the screen marks grey text in the box as not typed. Checked on the saved data:
+  - 242 of the 260 unreadable answers now read;
+  - all 765 answers that read before read the same;
+  - 754 of 800 live screens come out byte for byte as before, 36 gain the mark, and the other 10 differ only by a spinner frame between the two captures.
+
+  The plain runs of `agent` and `background` were not run again; that would take about $10 more. Until they are, read "12/15" and "3/10" as floors, not as clued's lead.
+- **clued's arm is not affected:** 0 lost steps in its agent and background runs with hints, 3 in 20 without.
+
+### The harness: faults found in this pass, and fixed
+
+- **Hung calls.** About 2–3% of `claude -p` calls (readers, AI user) gave no output, and for a while after a new sign-in about a third did. A hung call first cost a step and 240 s. Calls now time out after 90 s and are tried again, up to 3 times.
+- **Tool-call markup instead of JSON.** Sonnet, as reader or AI user, often answered `<invoke name="key"><parameter name="key">Enter</parameter></invoke>`, which the parser refused. Each such answer cost a step.
+  - In the feature tasks, such answers were far more common on plain's screens.
+  - For the Sonnet reader they came in both arms: 68 of clued's 249 steps and 107 of plain's 612. With hung calls added, plain's readers lost 148 steps and clued's 81.
+  - The parser now reads the markup as the action it names, and prefers JSON when both are there.
+- **Scoring leaves lost steps out.** A step whose call hung or whose answer could not be read counts in neither steps nor time, and the summaries count those steps. The outcomes can't be repaired: a run that lost steps had fewer left.
+- **Claude Code's grey text looked typed.** Claude Code shows a suggested next message, dim, in its empty box. In the screen text it looked like a typed message. The screen given to models is now built from tmux's styled capture, and grey text after `❯` reads `[grey, not typed: …]`.
+- **claude.ai connectors.** The temp `HOME` listed the owner's claude.ai connectors to Claude as deferred tools, in both arms. None was ever called, but they added to the context of both. They are now turned off. A Haiku smoke run of `numbered` in both arms ($0.007) lists none.
+- **Setup that never ended.** In 3 plain runs Claude Code wrote no task notification, so setup waited out its 7 minutes. Setup now also ends on the integration script's marker file, or on a git diff that stays the same for 60 s. Those 3 runs were run again and count once.
+- **Two runners, one data folder.** Each run is claimed with a `.claim` file, so a second runner could share the pass. In the end it found nothing left to run.
+
+### Limits
+
+- **The readers and the AI user are models, not people.** Haiku and Sonnet bracket a hurried and a careful reader. The feature tasks' AI user is told one line about the feature (or nothing, with `--no-hints`).
+- **The harness faults above weigh on the plain arm more than on clued:** on #4's agent and background success, and on Sonnet's single-message reader scores. Those are not reported as clued's lead.
+- **The two Claude Codes differ.** Plain is the interactive TUI; clued runs Claude Code headless. Context and cost differ partly for that reason, not because of clued.
+- **clued's defaults are on.** A 3-second hold and a queue while Claude works change when messages reach Claude, so the two arms' sessions differ in more than the screen.
+- **Short sessions (2–12 messages), Sonnet only, 8 runs per scenario and arm;** #3 (long sessions) is still to run. Claude Code 2.1.333: a newer TUI can change what its screen shows.
+- **The glance read the screens without the new grey mark;** on the 66 plain frames with grey text it did about as well as on the others.
+
+### Spend: $47.24 (caps: $40 for #2 + #1, $25 for #4)
+
+| item | calls or runs | $ |
+|---|---|---|
+| #2 sessions, Sonnet | 128 | 13.99 |
+| #1 readers, Sonnet | 861 | 10.00 |
+| #1 readers, Haiku | 479 | 0.55 |
+| truth judge, Sonnet | 128 | 1.45 |
+| glance, Haiku | 800 | 0.64 |
+| full read, Haiku | 128 | 0.19 |
+| **#2 + #1** | | **26.81** |
+| #4 with hints (90 runs: AI user $5.14, setup $3.37, Claude in the task $2.96) | 90 | 11.47 |
+| #4 without hints (60 runs: AI user $4.79, setup $2.46, Claude in the task $1.71) | 60 | 8.96 |
+| **#4** | | **20.43** |
+| connector smoke run, Haiku | 2 | 0.01 |
+
+Both include the runs redone after harness errors and the hung tries. Running the plain arm of #4's `agent` and `background` again with the fixed harness would cost about $10 (50 runs).
+
+**Files.** Outside the repo, in the eval machine's `~/clued-eval-data/2026-12-01/`:
+- `full-live/`: runs with screens, session files and readers' steps, `results.json`, `summary.md`, the ledger and the cache;
+- `full-features/` and `full-features-nohints/`: the same for #4;
+- the logs.
+
+The smoke run is in `2026-12-02/connector-smoke/`.
+
 ## Four new evals: pilot only (2026-12-01)
 
-Pilots of the four evals in README.md ("Long sessions" and "Live"), to prove the runners and price the full pass. One or two runs per cell, Sonnet: **no claims**; differences this small are noise (every permutation p ≥ 0.24). Spent about $4.80 of a $15 cap. Raw data in `~/clued-eval-data/2026-12-01/`.
+Pilots of the four evals in README.md ("Long sessions" and "Live"), to prove the runners and price the full pass. The full pass of #2, #1 and #4 is [above](#the-real-claude-code-next-to-clued-2026-12-02). One or two runs per cell, Sonnet: **no claims**; differences this small are noise (every permutation p ≥ 0.24). Spent about $4.80 of a $15 cap. Raw data in `~/clued-eval-data/2026-12-01/`.
 
 - **Live screens (#2) and the scrolling reader (#1).** `midturn-flood` and `interleaved`, one run per arm, on the real Claude Code 2.1.333 TUI and on clued. All 36 messages were sent at their moments, and the chats were paged through and stitched. On the real screens, Haiku's glance read answered-or-not right on 100% of 99 pairs in clued and 60% in plain, and its full read (the stitched chat) 100% in both. The scrolling reader finished every time: Haiku in 3 steps in clued against 8.5 in plain, Sonnet in 4 against 12.5. Its open lists were exact in 2/2 clued runs and 1/2 plain, for both models. No reader sent Claude anything. The plain TUI started at about 38k tokens of context against clued's 28k.
 - **Long sessions (#3).** `long-40`, one run per arm: 39/40 answered in both, 9/9 checks, $0.78 (clued) and $0.65 (plain) a run, peak context about 48k. With `--autocompact-pct 5`, clued compacted on its own before the `/compact` and plain didn't, so the full pass runs natural compaction as a pass of its own. One wrong recall after two compactions in clued: one observation, to watch.

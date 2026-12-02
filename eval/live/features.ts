@@ -16,7 +16,7 @@
 // Raw data only under --data. See eval/README.md ("Live").
 
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,6 +24,7 @@ import { fakeGh } from '../../tests/e2e/fake-gh.ts'
 import { findAll, parseReply, showScreen, tmuxKey, type Action } from '../usability/core.ts'
 import { readmeFirstScreen } from '../usability/run.ts'
 import { compare, mean } from '../visibility-core.ts'
+import { minimalCredentials, minutesLeft } from './auth.ts'
 import { Caller, Ledger } from './calls.ts'
 import { isBusy, isReady, readSession, usageOf, type ArmKind } from './core.ts'
 import { backgroundEnded, checkFeature, EMPTY_TALK, FEATURE_TASKS, featureSystem, GIT_INIT, prDiff, prFiles, prJson, wholeDiffSent, writeProject, type FeatureTask } from './features-core.ts'
@@ -62,6 +63,8 @@ export type FeatureResult = {
   /** What Claude was sent during the task (every input token, cached or not), its fresh part, and the cost of Claude's work then. */
   claudeSent: number; claudeFresh: number; claudeCostUsd: number; setupCostUsd: number
   messagesToClaude: number; wholeDiffSent?: boolean; error?: string
+  /** Steps lost to a model call that hung or an answer that could not be read (left out of steps and times by withoutLost). */
+  lost?: number
 }
 
 async function idle(L: Live, arm: ArmKind, quietMs: number, maxMs: number) {
@@ -131,8 +134,26 @@ async function runOne(task: FeatureTask, arm: ArmKind, rep: number, o: Opts, led
       // Until the background work has ended (Claude Code's task notification, in both apps' session
       // files), then until the app has been quiet a while: Claude has said what it says about it.
       const until = Date.now() + 420_000
-      while (Date.now() < until && !backgroundEnded(L.session())) await sleep(1500)
-      if (!backgroundEnded(L.session())) throw new Error('setup: the background work did not end in 7 minutes')
+      // The script also leaves a marker when it ends: Claude sometimes runs it without Claude Code's
+      // background mechanism (no notification then), and the work has still ended.
+      const marker = join(L.work, '.integration-done')
+      let markedAt = 0
+      // The agent likewise: its change on disk, unchanged for 60 s, with the app idle.
+      let diffWas = ''
+      let diffSince = 0
+      const ended = () => {
+        if (backgroundEnded(L.session())) return true
+        if (task.id === 'agent') {
+          const d = execFileSync('git', ['status', '--porcelain', '-uall'], { cwd: L.work, encoding: 'utf8' }) + execFileSync('git', ['diff'], { cwd: L.work, encoding: 'utf8' })
+          if (d !== diffWas || isBusy(arm, L.screen())) [diffWas, diffSince] = [d, Date.now()]
+          return /\.py/.test(d) && Date.now() - diffSince > 60_000
+        }
+        if (!existsSync(marker)) return false
+        markedAt ||= Date.now()
+        return Date.now() - markedAt > 30_000
+      }
+      while (Date.now() < until && !ended()) await sleep(1500)
+      if (!ended()) throw new Error('setup: the background work did not end in 7 minutes')
       await idle(L, arm, 12_000, 180_000)
       changed = execFileSync('git', ['status', '--porcelain', '-uall'], { cwd: L.work, encoding: 'utf8' }).split('\n').filter(Boolean).map(l => l.slice(3)).filter(f => !f.startsWith('.integration'))
       execFileSync('git', ['add', '-A', '-N'], { cwd: L.work })
@@ -213,13 +234,50 @@ async function runOne(task: FeatureTask, arm: ArmKind, rep: number, o: Opts, led
     writeFileSync(join(out, 'result.json'), JSON.stringify(res, null, 2))
     return res
   } catch (err) {
+    // What there is, to see why.
+    try {
+      writeFileSync(join(out, 'error-screen.txt'), L.screen())
+      writeFileSync(join(out, 'session.jsonl'), L.session())
+    } catch {}
     return { ...base, success: false, parts: {}, outcome: 'error', answer: '', steps: 0, noops: 0, userMs: 0, wallMs: Date.now() - t0, userTokensIn: 0, userTokensOut: 0, userCostUsd: 0, claudeSent: 0, claudeFresh: 0, claudeCostUsd: 0, setupCostUsd: setupCost, messagesToClaude: 0, error: String((err as Error).stack ?? err).slice(0, 2000) }
   } finally {
     await L.stop()
   }
 }
 
-export function summaryOf(rs: FeatureResult[]): string {
+/**
+ * A lost step (the model call hung, before calls were retried, or its answer could not be read, before
+ * the parser took tool-call markup) is the harness's, not the AI user's: left out of steps, the AI
+ * user's time and the wall time, with `lost` counting them.
+ */
+export function withoutLost(r: FeatureResult, data: string, ledger: { key: string; ms?: unknown; error?: unknown }[]): FeatureResult {
+  const name = `${r.task}-${r.arm}-r${r.rep}`
+  const f = join(data, 'runs', name, 'steps.jsonl')
+  if (r.outcome === 'error' || !existsSync(f)) return r
+  const steps = readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as { n: number; did: string })
+  const lost = steps.filter(x => /^could not read the answer/.test(x.did))
+  if (!lost.length) return { ...r, lost: 0 }
+  // The AI user's time counted the last try of each call; the wall time ran through every try.
+  const tries = (n: number) => ledger.filter(e => e.key === `${name}-s${n}`).map(e => Number(e.ms ?? 0))
+  const userMs = lost.reduce((n, x) => n + (tries(x.n).at(-1) ?? 0), 0)
+  const wallMs = lost.reduce((n, x) => n + tries(x.n).reduce((m, ms) => m + ms, 0), 0)
+  return { ...r, lost: lost.length, steps: r.steps - lost.length, userMs: r.userMs - userMs, wallMs: r.wallMs - wallMs }
+}
+
+/** One result per run: the last that isn't a harness error (a resumed pass redoes those); runs with only errors apart. */
+export function latest(all: FeatureResult[]): { rs: FeatureResult[]; errors: FeatureResult[] } {
+  const by = new Map<string, FeatureResult>()
+  for (const r of all) {
+    const k = `${r.task}|${r.arm}|${r.rep}`
+    const was = by.get(k)
+    if (!was || r.outcome !== 'error' || was.outcome === 'error') by.set(k, r)
+  }
+  const xs = [...by.values()]
+  return { rs: xs.filter(r => r.outcome !== 'error'), errors: xs.filter(r => r.outcome === 'error') }
+}
+
+export function summaryOf(all: FeatureResult[]): string {
+  const { rs, errors } = latest(all)
   const L = ['# Feature tasks: clued against the real Claude Code (summary)', '', '| task · arm | runs | success | steps | AI user s | AI user tokens in | Claude sent (tokens) | Claude fresh | Claude $ in task | messages to Claude | whole PR sent |', '|---|---|---|---|---|---|---|---|---|---|---|']
   const f = (x: number, d = 0) => (Number.isFinite(x) ? x.toFixed(d) : '-')
   for (const task of [...new Set(rs.map(r => r.task))])
@@ -234,8 +292,9 @@ export function summaryOf(rs: FeatureResult[]): string {
     const c = compare(rs.map(r => ({ scenario: r.task, side: (r.arm === 'clued' ? 'X' : 'Y') as 'X' | 'Y', v: g(r) })))
     L.push(`| ${k} | ${f(c.diff, 2)} | ${f(c.p, 3)} |`)
   }
-  const fails = rs.filter(r => !r.success).map(r => `- ${r.task} ${r.arm} r${r.rep}: ${r.outcome}; ${Object.entries(r.parts).filter(([, v]) => !v).map(([k]) => k).join(', ')}${r.error ? ` (error: ${r.error.split('\n')[0]})` : ''}`)
+  const fails = rs.filter(r => !r.success).map(r => `- ${r.task} ${r.arm} r${r.rep}: ${r.outcome}; ${Object.entries(r.parts).filter(([, v]) => !v).map(([k]) => k).join(', ')}${r.error ? ` (error: ${r.error.split('\n')[0]})` : ''}${r.lost ? ` (${r.lost} steps lost: a call that hung or an answer the harness could not read)` : ''}`)
   if (fails.length) L.push('', '## Not done', '', ...fails)
+  if (errors.length) L.push('', '## Harness errors (left out of the rates above)', '', ...errors.map(r => `- ${r.task} ${r.arm} r${r.rep}: ${r.error?.split('\n')[0] ?? 'error'}`))
   return L.join('\n') + '\n'
 }
 
@@ -244,15 +303,20 @@ async function main() {
   mkdirSync(o.data, { recursive: true })
   const resultsFile = join(o.data, 'results.jsonl')
   if (summary) {
-    const rs = readFileSync(resultsFile, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as FeatureResult)
+    const ledger = new Ledger(join(o.data, 'ledger.jsonl'), o.budget).entries()
+    const rs = readFileSync(resultsFile, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as FeatureResult).map(r => withoutLost(r, o.data, ledger))
     writeFileSync(join(o.data, 'summary.md'), summaryOf(rs))
+    writeFileSync(join(o.data, 'results.json'), JSON.stringify(latest(rs), null, 2) + '\n')
     console.log(summaryOf(rs))
     return
   }
   const ledger = new Ledger(join(o.data, 'ledger.jsonl'), o.budget)
   const caller = new Caller(join(o.data, 'cache'), ledger)
   const jobs: [FeatureTask, ArmKind, number][] = []
-  for (let r = o.repStart; r < o.repStart + o.reps; r++) for (const t of o.tasks) for (const arm of r % 2 ? o.arms : [...o.arms].reverse()) jobs.push([t, arm, r])
+  // A run already in results.jsonl (not an error) is not run again: a stopped pass resumes where it was.
+  const prior = existsSync(resultsFile) ? readFileSync(resultsFile, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as FeatureResult).filter(r => r.outcome !== 'error') : []
+  const done = (t: FeatureTask, arm: ArmKind, r: number) => prior.some(x => x.task === t.id && x.arm === arm && x.rep === r)
+  for (let r = o.repStart; r < o.repStart + o.reps; r++) for (const t of o.tasks) for (const arm of r % 2 ? o.arms : [...o.arms].reverse()) if (!done(t, arm, r)) jobs.push([t, arm, r])
   console.log(`${jobs.length} feature runs; spent so far $${ledger.spent().toFixed(3)} of $${o.budget}`)
   let stop = ''
   let reserved = 0
@@ -263,6 +327,12 @@ async function main() {
       const est = 1.5 * Math.max(0.25, dear) + o.maxSteps * 0.03
       if (ledger.spent() + reserved + est > o.budget) {
         stop = `budget: $${ledger.spent().toFixed(3)} spent; the next run might pass $${o.budget}`
+        break
+      }
+      // A run (setup, task, Claude's answers) can take 20 minutes: none starts on a token that could expire in it.
+      const left = minutesLeft(minimalCredentials(JSON.parse(readFileSync(join(homedir(), '.claude', '.credentials.json'), 'utf8'))))
+      if (left < 30) {
+        stop = `the sign-in's access token has ${Math.round(left)} min left: stopping before a run could outlive it (sign in again, then resume with --rep-start)`
         break
       }
       reserved += est

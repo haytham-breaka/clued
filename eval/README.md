@@ -255,7 +255,7 @@ node --no-warnings eval/run.ts --set long --scenarios long-55 --arms A,B --reps 
 
 ## Live: the real Claude Code next to clued
 
-`live/` plays the same things in the real interactive Claude Code TUI (`plain`) and in clued on the real Claude Code (`clued`), each in its own tmux server, and reads what is on the screens. It answers the critique that the visibility eval's plain screen is the eval's own drawing, and that a reader who can scroll and search might do as well in Claude Code. Results are under "Live (pilot)" in RESULTS.md.
+`live/` plays the same things in the real interactive Claude Code TUI (`plain`) and in clued on the real Claude Code (`clued`), each in its own tmux server, and reads what is on the screens. It answers the critique that the visibility eval's plain screen is the eval's own drawing, and that a reader who can scroll and search might do as well in Claude Code. Results are in RESULTS.md: the pilot under "Four new evals: pilot only", the full pass under "The real Claude Code next to clued (2026-12-02)".
 
 ```sh
 # real screens and the reader that scrolls and searches (#2 and #1)
@@ -278,6 +278,14 @@ node --no-warnings eval/live/features.ts --summary --data ~/clued-eval-data/<dat
   - `agent`: a setup message has Claude start a background agent on a bug (an email without @); the task is what it changed and whether it finished. The check is against `git diff` after the setup: each changed file named, the exception it raises, what it rejects, and "finished".
   - `background`: a setup message has Claude run `./scripts/integration.sh` in the background (25 s, then one failing test, exit 1); the task is its result. The check: failed, the test's name, and expected/got.
   - Setup cost is logged apart from the task; the task's Claude cost and tokens are the calls made after the task starts.
+- **The harness's own failures, and what it does about them.**
+  - A `claude -p` call (reader, AI user, judge) sometimes hangs with no output. It times out after 90 s and is tried again, up to 3 times, each try in the ledger; a step whose call never answered is lost.
+  - Models sometimes answer in tool-call markup (`<invoke name="key"><parameter name="key">Enter</parameter></invoke>`) instead of the JSON asked for. The parser (`usability/core.ts` `parseReply`) reads that markup as the action it names, and prefers JSON when both are there.
+  - Scoring leaves lost steps out: a step whose call hung or whose answer could not be read counts in neither steps nor time (`lostOf`, `withoutLost`), and the summaries say how many there were.
+  - The screen the models read (`core.ts` `plainScreen`) comes from tmux's styled capture. Grey text in Claude Code's empty input box (a suggested next message such as "run the tests", or "Press up to edit queued messages") is marked `[grey, not typed: …]`, as a person sees it is grey; in plain text it looks typed.
+  - The temp `HOME` turns off claude.ai's connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`, `disableClaudeAiConnectors`), which Claude Code otherwise lists to Claude as deferred tools in both arms.
+  - Setup waits for Claude Code's task notification; when none comes, for the integration script's marker file (30 s after it) or, for the agent, a git diff that has not changed for 60 s.
+  - Two runners can share one data folder: each run is claimed with a `.claim` file (the runner's pid), taken over when that process is gone. Finished runs are skipped, so a resumed pass redoes only what is missing or ended in a harness error (`latest` keeps the last result per run).
 - **Budget, ledger and cache** (`calls.ts`), as in the other evals: every model call and every live session is logged in `<data>/ledger.jsonl`; a call or run starts only if spent + in flight + 1.5 × the dearest of its kind (a live run: 1.5 × the dearest session, at least $0.03 a message, plus its readers) stays under `--budget`. Judge and glance answers are cached by prompt, so re-scoring is free. Concurrency is at most 2.
 - **Raw data** (screens, session files, the AI's steps and answers, the ledger) goes to `--data`, never into the repo; `results.json` and `summary.md` there hold ids, states, counts and scores.
 - **Tests.** `tests/unit/live-eval.test.ts` covers the deterministic parts: the session reader, usage and cost, busy and ready, stitching, ANSI to HTML, the reader's task, parsing, refusals, find and scoring, the PR and its checks, the sign-in copy (with a made-up credentials file in `/tmp`) and the ledger.

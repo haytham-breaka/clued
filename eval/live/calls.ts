@@ -50,10 +50,10 @@ function cleanEnv(): NodeJS.ProcessEnv {
   return env
 }
 
-export type CallResult = { text: string; costUsd: number; ms: number; tokensIn: number; tokensOut: number; error?: string; cached?: boolean }
+export type CallResult = { text: string; costUsd: number; ms: number; tokensIn: number; tokensOut: number; error?: string; cached?: boolean; /** Time lost to tries that hung. */ lostMs?: number }
 
 /** One `claude -p` call: no tools, its own system prompt, no settings, MCP servers or session files. */
-export async function claudeCall(model: string, system: string, prompt: string, capUsd: number): Promise<CallResult> {
+export async function claudeCall(model: string, system: string, prompt: string, capUsd: number, timeoutMs = 90_000): Promise<CallResult> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'clued-live-call-')))
   const t0 = Date.now()
   try {
@@ -62,7 +62,7 @@ export async function claudeCall(model: string, system: string, prompt: string, 
       let out = ''
       p.stdout.setEncoding('utf8')
       p.stdout.on('data', (c: string) => (out += c))
-      const timer = setTimeout(() => p.kill('SIGTERM'), 240_000)
+      const timer = setTimeout(() => p.kill('SIGTERM'), timeoutMs)
       p.on('exit', () => {
         clearTimeout(timer)
         res(out)
@@ -105,8 +105,17 @@ export class Caller {
       this.stopped ||= `budget: $${this.ledger.spent().toFixed(4)} spent; the next ${kind} call might pass the $${this.ledger.cap} cap`
       return undefined
     }
-    const r = await claudeCall(model, system, prompt, Math.max(0.1, this.ledger.estimate(kind, floor) * 4))
-    this.ledger.add({ kind, key, model, costUsd: r.costUsd, ms: r.ms, tokensIn: r.tokensIn, tokensOut: r.tokensOut, ...(r.error ? { error: r.error.slice(0, 200) } : {}) })
+    // `claude -p` sometimes hangs with no output: such a call is tried again (up to 3 times), each logged,
+    // so a hang doesn't cost the caller a step. The result says how many tries it took and their time.
+    let r: CallResult = { text: '', costUsd: 0, ms: 0, tokensIn: 0, tokensOut: 0, error: 'not called' }
+    let lost = 0
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      r = await claudeCall(model, system, prompt, Math.max(0.1, this.ledger.estimate(kind, floor) * 4))
+      this.ledger.add({ kind, key, model, costUsd: r.costUsd, ms: r.ms, tokensIn: r.tokensIn, tokensOut: r.tokensOut, attempt, ...(r.error ? { error: r.error.slice(0, 200) } : {}) })
+      if (!r.error || r.text) break
+      lost += r.ms
+    }
+    if (lost) r = { ...r, lostMs: lost }
     if (!r.error) writeFileSync(file, JSON.stringify(r))
     return r
   }

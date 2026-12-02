@@ -38,10 +38,79 @@ export function firstJson(text: string): unknown {
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : undefined)
 
-/** The AI user's answer: its short note, whether it says it is unsure, and one action. Throws on nonsense. */
-export function parseReply(text: string): Reply {
-  const o = firstJson(text) as Record<string, any>
-  const a = (o.action ?? {}) as Record<string, any>
+const asObject = (v: unknown): Record<string, any> | undefined => {
+  if (typeof v !== 'string') return undefined
+  try {
+    const o = JSON.parse(v)
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** An unnamed call's action, from the one parameter that names it (`key`, `text`, `answer`…). */
+const IMPLIED: [string, string][] = [['key', 'key'], ['text', 'type'], ['answer', 'done'], ['reason', 'give_up'], ['dir', 'scroll'], ['label', 'click']]
+const implied = (params: Record<string, string>) => {
+  const hit = IMPLIED.find(([p]) => params[p] != null)
+  return hit ? { ...params, type: hit[1] } : undefined
+}
+
+/**
+ * The tool-call markup a model sometimes writes instead of the JSON asked for
+ * (`<invoke name="key"><parameter name="key">Enter</parameter></invoke>`), as the objects that JSON
+ * would have been: one per call, in order. The action may be the call's name, a `type` parameter, or
+ * JSON in an `action` (or `type`) parameter.
+ */
+export function invokeObjects(text: string): Record<string, any>[] {
+  const calls = text.split(/<invoke\b/).slice(1)
+  const chunks = calls.length ? calls.map(c => `<invoke${c}`) : /<parameter\b/.test(text) ? [text] : []
+  const out: Record<string, any>[] = []
+  for (const c of chunks) {
+    const params: Record<string, string> = {}
+    for (const m of c.matchAll(/<parameter\s+name="([^"]+)"\s*>([\s\S]*?)<\/parameter>/g)) params[m[1]!] ??= m[2]!.trim()
+    const { thought = '', confused, action: inAction, ...rest } = params
+    const named = c.match(/^<invoke\s+name="([^"]*)"/)?.[1]
+    // The whole reply as JSON in one parameter.
+    const whole = asObject(inAction) ?? asObject(rest.type)
+    if (whole?.action) {
+      out.push(whole)
+      continue
+    }
+    const action =
+      asObject(inAction) ??
+      asObject(rest.type) ??
+      asObject(c.match(/^<invoke\s+name=(\{[\s\S]*?\})\s*>/)?.[1]) ??
+      (rest.type ? rest : named ? { ...rest, type: named } : inAction ? { type: inAction } : implied(rest))
+    if (action) out.push({ thought, confused: confused === 'true', action })
+  }
+  return out
+}
+
+/** What a reply may hold, to try in order: its first JSON object, then its tool-call markup's calls. Throws when it holds neither. */
+export function replyObjects(text: string): Record<string, any>[] {
+  // The JSON outside any markup (JSON inside a call's parameter is that call's), then the markup's calls.
+  const calls = invokeObjects(text)
+  const out: Record<string, any>[] = []
+  let err: unknown
+  try {
+    const o = firstJson(calls.length || /<parameter\b/.test(text) ? text.replace(/<invoke\b[\s\S]*?<\/invoke>|<parameter\b[\s\S]*?<\/parameter>/g, '') : text)
+    if (o && typeof o === 'object' && !Array.isArray(o)) out.push(o as Record<string, any>)
+  } catch (e) {
+    err = e
+  }
+  out.push(...calls)
+  if (out.length) return out
+  throw err
+}
+
+/** The action in a reply object: under `action`, or the object itself when it names a type, or a bare type. */
+export function actionOf(o: Record<string, any>): Record<string, any> {
+  const a = o.action ?? (o.type != null ? o : {})
+  return typeof a === 'string' ? { type: a } : (a as Record<string, any>)
+}
+
+function replyOf(o: Record<string, any>): Reply {
+  const a = actionOf(o)
   const type = String(a.type ?? '').toLowerCase().replace(/[\s-]/g, '_')
   const at = { ...(a.label != null ? { label: String(a.label) } : {}), ...(num(a.nth) != null ? { nth: num(a.nth) } : {}), ...(num(a.row) != null ? { row: num(a.row) } : {}), ...(num(a.col) != null ? { col: num(a.col) } : {}) }
   let action: Action
@@ -56,7 +125,30 @@ export function parseReply(text: string): Reply {
   else throw new Error(`unknown action type ${JSON.stringify(a.type)}`)
   if ((action.type === 'click' || action.type === 'hover') && action.label == null && (action.row == null || action.col == null)) throw new Error(`${action.type} needs a label or a row and col`)
   if (action.type === 'type' && !action.text) throw new Error('type needs text')
-  return { thought: String(o.thought ?? ''), confused: o.confused === true, action }
+  if (action.type === 'key' && !action.key.trim()) throw new Error('key needs a key')
+  if (action.type === 'done' && !action.answer) throw new Error('done needs an answer')
+  return { thought: String(o.thought ?? ''), confused: o.confused === true || o.confused === 'true', action }
+}
+
+/** The first of `objects` that `read` accepts; the first one's error when none is. */
+export function firstValid<T>(objects: Record<string, any>[], read: (o: Record<string, any>) => T): T {
+  let first: unknown
+  for (const o of objects) {
+    try {
+      return read(o)
+    } catch (e) {
+      first ??= e
+    }
+  }
+  throw first
+}
+
+/**
+ * The AI user's answer: its short note, whether it says it is unsure, and one action. Reads the JSON
+ * asked for, or tool-call markup when a model writes that instead. Throws on nonsense.
+ */
+export function parseReply(text: string): Reply {
+  return firstValid(replyObjects(text), replyOf)
 }
 
 const NAMED: Record<string, string> = {

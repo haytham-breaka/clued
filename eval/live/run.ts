@@ -16,7 +16,7 @@
 // See eval/README.md ("Live").
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -285,6 +285,29 @@ async function playArm(sc: LiveScenario, arm: ArmKind, rep: number, o: Opts, led
   return run
 }
 
+/** Takes a run for this process (a `.claim` with its pid; one whose process is gone doesn't count). */
+export function claim(dir: string, pid = process.pid): boolean {
+  mkdirSync(dir, { recursive: true })
+  const f = join(dir, '.claim')
+  for (let i = 0; i < 2; i++) {
+    try {
+      writeFileSync(f, String(pid), { flag: 'wx' })
+      return true
+    } catch {
+      const other = Number(readFileSync(f, 'utf8'))
+      if (other === pid) return true
+      let alive = false
+      try {
+        process.kill(other, 0)
+        alive = true
+      } catch {}
+      if (alive) return false
+      rmSync(f, { force: true })
+    }
+  }
+  return false
+}
+
 async function play(o: Opts) {
   mkdirSync(o.data, { recursive: true })
   const ledger = new Ledger(join(o.data, 'ledger.jsonl'), o.budget)
@@ -292,13 +315,20 @@ async function play(o: Opts) {
   const all = loadLiveScenarios()
   const scs = o.scenarios.map(id => all.find(s => s.id === id) ?? (() => { throw new Error(`no playable scenario ${id} (quotes and reactions can't be played live)`) })())
   const jobs: [LiveScenario, ArmKind, number][] = []
-  for (let r = o.repStart; r < o.repStart + o.reps; r++) for (const sc of scs) for (const arm of r % 2 ? o.arms : [...o.arms].reverse()) jobs.push([sc, arm, r])
+  // A run already done (its run.json, no error) is not run again: a stopped pass resumes where it was.
+  const done = (sc: LiveScenario, arm: ArmKind, r: number) => {
+    const f = join(o.data, 'runs', `${sc.id}-${arm}-r${r}`, 'run.json')
+    return existsSync(f) && !JSON.parse(readFileSync(f, 'utf8')).error
+  }
+  for (let r = o.repStart; r < o.repStart + o.reps; r++) for (const sc of scs) for (const arm of r % 2 ? o.arms : [...o.arms].reverse()) if (!done(sc, arm, r)) jobs.push([sc, arm, r])
   console.log(`${jobs.length} live runs, ${o.model}, readers ${o.readers.join(',') || 'none'}; spent so far $${ledger.spent().toFixed(3)} of $${o.budget}`)
   let stop = ''
   let reserved = 0
   const worker = async () => {
     while (jobs.length && !stop) {
       const [sc, arm, rep] = jobs.shift()!
+      // Another process on the same data may have done or taken it meanwhile (a second runner for concurrency).
+      if (done(sc, arm, rep) || !claim(join(o.data, 'runs', `${sc.id}-${arm}-r${rep}`))) continue
       // A session's estimate: 1.5 × the dearest so far (at least $0.03 a message), plus its readers.
       const est = Math.max(0.03 * sc.messages.length, 1.5 * Math.max(0, ...ledger.entries().filter(e => e.kind === 'session').map(e => e.costUsd))) + o.readers.length * o.readerSteps * 0.015
       if (ledger.spent() + reserved + est > o.budget) {
@@ -332,6 +362,17 @@ export function asSaved(r: LiveRun, events: { t: number; e: any }[]): SavedRun {
     sent: r.sent.map(s => ({ ...s })), texts: [], results: events.filter(x => x.e.type === 'result').map(x => ({ t: x.t, text: x.e.result })),
     score: { messages: [] },
   }
+}
+
+/**
+ * A lost step: the model call hung (`claude -p` gave no output, before calls were retried) or its answer
+ * could not be read (tool-call markup instead of JSON, before the parser took that). The harness's, not
+ * the reader's: left out of steps and time.
+ */
+export const isLost = (did: string) => /^could not read the answer/.test(did)
+export function lostOf(steps: { did: string; ms: number }[], wallMs: number) {
+  const lost = steps.filter(s => isLost(s.did))
+  return { steps: steps.length - lost.length, lost: lost.length, seconds: (wallMs - lost.reduce((n, s) => n + s.ms, 0)) / 1000 }
 }
 
 const parseJson = (s: string | undefined): any => {
@@ -456,7 +497,7 @@ async function score(o: Opts, flags: Set<string>, get: (k: string) => string | u
       }
 
   // The scrolling reader.
-  const readerRows = preps.flatMap(prep => prep.r.readers.map(x => ({ arm: prep.r.arm, scenario: prep.sc.id, run: prep.key, model: x.model, x, s: scoreReader(x.answer, x.target, { messages: prep.sc.messages.filter(m => prep.saved.sent.some(s => s.id === m.id)) }, prep.truth) })))
+  const readerRows = preps.flatMap(prep => prep.r.readers.map(x => ({ arm: prep.r.arm, scenario: prep.sc.id, run: prep.key, model: x.model, x, ...lostOf(x.steps, x.ms), s: scoreReader(x.answer, x.target, { messages: prep.sc.messages.filter(m => prep.saved.sent.some(s => s.id === m.id)) }, prep.truth) })))
   const readerSummary: Record<string, unknown> = {}
   for (const model of new Set(readerRows.map(x => x.model)))
     for (const arm of ['clued', 'plain'] as const) {
@@ -473,8 +514,9 @@ async function score(o: Opts, flags: Set<string>, get: (k: string) => string | u
         answerFound: rate(x => x.s.found),
         openPerMessage: mean(xs.map(x => x.s.openRight / x.s.openOf)),
         openExact: rate(x => x.s.openExact),
-        steps: mean(xs.map(x => x.x.steps.length)),
-        seconds: mean(xs.map(x => x.x.ms / 1000)),
+        steps: mean(xs.map(x => x.steps)),
+        seconds: mean(xs.map(x => x.seconds)),
+        withLostSteps: xs.filter(x => x.lost > 0).length,
         tokensIn: mean(xs.map(x => x.x.tokensIn)),
         tokensOut: mean(xs.map(x => x.x.tokensOut)),
         costUsd: mean(xs.map(x => x.x.costUsd)),
@@ -489,8 +531,8 @@ async function score(o: Opts, flags: Set<string>, get: (k: string) => string | u
       stateRight: compare(rows(x => Number(x.s.stateOk))),
       answerFound: compare(rows(x => (x.s.found === undefined ? NaN : Number(x.s.found)))),
       openPerMessage: compare(rows(x => x.s.openRight / x.s.openOf)),
-      steps: compare(rows(x => x.x.steps.length)),
-      seconds: compare(rows(x => x.x.ms / 1000)),
+      steps: compare(rows(x => x.steps)),
+      seconds: compare(rows(x => x.seconds)),
       tokensIn: compare(rows(x => x.x.tokensIn)),
     }
   }
@@ -507,7 +549,7 @@ async function score(o: Opts, flags: Set<string>, get: (k: string) => string | u
     about: 'Live screens of the real Claude Code TUI and clued: ids, states, counts and scores only (screens and transcripts stay under runs/).',
     runs: preps.length, models: { session: preps[0]?.r.model, glance: glanceModel, truth: truthModel }, claudeVersion: preps[0]?.r.claudeVersion,
     spentUsd: ledger.spent(), cap: o.budget, stopped: caller.stopped, spend, sessions, scores, comparisons, readers: readerSummary, readerComparisons,
-    readerRuns: readerRows.map(x => ({ run: x.run, model: x.model, target: x.x.target, outcome: x.x.outcome, steps: x.x.steps.length, ...x.s, sentToClaude: x.x.sentToClaude })),
+    readerRuns: readerRows.map(x => ({ run: x.run, model: x.model, target: x.x.target, outcome: x.x.outcome, steps: x.steps, lost: x.lost, ...x.s, sentToClaude: x.x.sentToClaude })),
     truth: Object.fromEntries(preps.map(p => [p.key, p.truth.map(({ id, answeredIn, asksIn, resolvedBy, source }) => ({ id, answeredIn, asksIn, resolvedBy, source }))])),
     misses,
   }

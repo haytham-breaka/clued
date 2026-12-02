@@ -44,8 +44,32 @@ describe('reading the AI user', () => {
     assert.equal(parseReply('{"confused":"yes","action":{"type":"wait"}}').confused, false)
   })
 
+  test('tool-call markup written instead of JSON is read as the action it names', () => {
+    const markup = (body: string) => parseReply(body).action
+    assert.deepEqual(markup('<invoke name="key">\n<parameter name="key">Enter</parameter>\n</invoke>\n</invoke>\n<invoke name="wait">\n</invoke>'), { type: 'key', key: 'Enter' })
+    assert.deepEqual(markup('<invoke name="type"><parameter name="text">/tasks</parameter></invoke>'), { type: 'type', text: '/tasks' })
+    assert.deepEqual(markup('<invoke><parameter name="key">Ctrl+O</parameter></invoke>'), { type: 'key', key: 'Ctrl+O' })
+    assert.deepEqual(markup('<parameter name="type">{"type":"type","text":"x"}</parameter>'), { type: 'type', text: 'x' })
+    const r = parseReply('<invoke>\n<parameter name="action">{"type":"key","key":"Ctrl+O"}</parameter>\n<parameter name="thought">Open the transcript.</parameter>\n<parameter name="confused">true</parameter>\n</invoke>')
+    assert.deepEqual(r, { thought: 'Open the transcript.', confused: true, action: { type: 'key', key: 'Ctrl+O' } })
+    // An empty call first, the real one after; JSON after markup.
+    assert.deepEqual(markup('<invoke name="done">\n</invoke>\n<invoke name="done"><parameter name="answer">two files</parameter></invoke>'), { type: 'done', answer: 'two files' })
+    assert.deepEqual(markup('<invoke><parameter name="arguments">{}</parameter></invoke>\n{"thought":"t","action":{"type":"key","key":"Ctrl+O"}}'), { type: 'key', key: 'Ctrl+O' })
+    assert.deepEqual(markup('<parameter name="action">{"thought":"t","action":{"type":"key","key":"Esc"}}</parameter>\n</invoke>'), { type: 'key', key: 'Esc' })
+    // JSON beside markup wins: it is what was asked for.
+    assert.deepEqual(markup('<invoke name="key">\n<parameter name="key">Ctrl+A</parameter>\n</invoke>\njson\n{"thought":"t","action":{"type":"key","key":"Ctrl+K"}}'), { type: 'key', key: 'Ctrl+K' })
+    assert.deepEqual(markup('<invoke name="key">\n</invoke>\n{"action":{"type":"key","key":"Ctrl+O"}}\n</invoke>'), { type: 'key', key: 'Ctrl+O' })
+    // A bare action object, and an action given as its type alone.
+    assert.deepEqual(markup('{"type":"key","key":"Esc"}'), { type: 'key', key: 'Esc' })
+    assert.deepEqual(markup('{"thought":"t","action":"wait"}'), { type: 'wait' })
+    assert.throws(() => parseReply('<invoke name="x">\n</invoke>'), /unknown action type "x"/)
+    assert.throws(() => parseReply('no json here'), /no JSON object/)
+  })
+
   test('nonsense is refused', () => {
     assert.throws(() => parseReply('{"action":{"type":"teleport"}}'), /unknown action/)
+    assert.throws(() => parseReply('{"action":{"type":"done","answer":""}}'), /needs an answer/)
+    assert.throws(() => parseReply('{"action":{"type":"key","key":" "}}'), /needs a key/)
     assert.throws(() => parseReply('{"action":{"type":"click"}}'), /needs a label/)
     assert.throws(() => parseReply('{"action":{"type":"type","text":""}}'), /needs text/)
   })

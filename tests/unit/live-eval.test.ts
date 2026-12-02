@@ -1,14 +1,14 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { minimalConfig, minimalCredentials, minutesLeft, tempHome, writeSignIn } from '../../eval/live/auth.ts'
 import { Ledger } from '../../eval/live/calls.ts'
-import { ansiToHtml, costOf, findRows, pendingAsk, sameView, glancePrompt, isBusy, isReady, livePlayable, parseReader, priceOf, readerStepPrompt, readerSystem, readerTask, readSession, refuse, scoreReader, scrollingRows, stitchPages, toolsSince, usageOf } from '../../eval/live/core.ts'
+import { ansiToHtml, costOf, findRows, pendingAsk, sameView, glancePrompt, isBusy, isReady, livePlayable, parseReader, plainScreen, priceOf, readerStepPrompt, readerSystem, readerTask, readSession, refuse, scoreReader, scrollingRows, stitchPages, toolsSince, usageOf } from '../../eval/live/core.ts'
 import { AMOUNTS_AFTER, backgroundEnded, checkFeature, EMPTY_TALK, FEATURE_TASKS, featureSystem, INTEGRATION_FAILURE, prDiff, prFiles, prJson, PR_NUMBER, SENTINEL, wholeDiffSent, writeProject } from '../../eval/live/features-core.ts'
-import { summaryOf as featureSummary, type FeatureResult } from '../../eval/live/features.ts'
-import { asSaved, loadLiveScenarios, summaryOf as liveSummary, type LiveRun } from '../../eval/live/run.ts'
+import { summaryOf as featureSummary, withoutLost, type FeatureResult } from '../../eval/live/features.ts'
+import { asSaved, claim, lostOf, loadLiveScenarios, summaryOf as liveSummary, type LiveRun } from '../../eval/live/run.ts'
 import type { Scenario, Truth } from '../../eval/visibility-core.ts'
 
 const T0 = Date.parse('2026-12-01T10:00:00.000Z')
@@ -149,6 +149,8 @@ describe('the reader that scrolls and searches', () => {
   test('parsing its answers', () => {
     assert.deepEqual(parseReader('{"thought":"x","action":{"type":"find","text":"8137"}}').action, { type: 'find', text: '8137' })
     assert.throws(() => parseReader('{"action":{"type":"find"}}'))
+    assert.deepEqual(parseReader('<invoke name="find"><parameter name="text">8137</parameter></invoke>').action, { type: 'find', text: '8137' })
+    assert.deepEqual(parseReader('<invoke name="scroll"><parameter name="dir">up</parameter><parameter name="times">3</parameter></invoke>').action, { type: 'scroll', dir: 'up', times: 3 })
     const done = parseReader('ok {"thought":"t","action":{"type":"done","answer":{"answered":"yes","reply":"r","open":[]}}}')
     assert.equal(done.action.type, 'done')
     assert.deepEqual(JSON.parse((done.action as { answer: string }).answer), { answered: 'yes', reply: 'r', open: [] })
@@ -197,6 +199,20 @@ describe('the reader that scrolls and searches', () => {
 
 describe('the live runner\'s scoring', () => {
   const run: LiveRun = { scenario: 'six', arm: 'clued', rep: 1, model: 'sonnet', claudeVersion: '2.1.333', startedAt: ts(0), t0: T0, sent: [{ id: 'm1', t: 0, text: 'q', shown: 'q', midTurn: false }], frames: [], fullOk: true, wallMs: 1, timedOut: false, readers: [] }
+  test('the screen as text marks the grey suggestion in Claude Code\'s empty input box', () => {
+    const rule = '─'.repeat(30)
+    const ansi = [`\x1b[1mClaude Code\x1b[0m v2   `, rule, '\x1b[39m❯\u00a0\x1b[2mrun the tests\x1b[0m\x1b[39m\x1b[49m', rule, '\x1b[38;2;153;153;153m⎿ \x1b[2m\x1b[39mPress up to edit queued messages\x1b[0m', '\x1b]8;;https://x\x1b\\link\x1b]8;;\x1b\\'].join('\n')
+    assert.equal(plainScreen(ansi), ['Claude Code v2', rule, '❯ [grey, not typed: run the tests]', rule, '⎿ Press up to edit queued messages', 'link'].join('\n'))
+    // Typed text is not grey: left as it is.
+    assert.equal(plainScreen('\x1b[39m❯\u00a0fix the bug\x1b[0m'), '❯\u00a0fix the bug')
+  })
+
+  test('steps whose model call hung or whose answer could not be read are left out', () => {
+    const st = (did: string, ms: number) => ({ did, ms })
+    assert.deepEqual(lostOf([st('pressed PPage', 5000), st('could not read the answer: no output', 240000), st('done', 4000)], 260000), { steps: 2, lost: 1, seconds: 20 })
+    assert.deepEqual(lostOf([st('could not read the answer: no JSON object', 3000), st('done', 2000)], 5000), { steps: 1, lost: 1, seconds: 2 })
+    assert.deepEqual(lostOf([st('pressed Enter', 3000)], 3000), { steps: 1, lost: 0, seconds: 3 })
+  })
   test('a live run as a recorded one', () => {
     const s = asSaved(run, [{ t: 5, e: { type: 'result', result: 'done' } }, { t: 3, e: { type: 'assistant' } }])
     assert.equal(s.arm, 'A')
@@ -275,6 +291,25 @@ describe('feature tasks', () => {
     assert.match(md, /\| review · clued \| 1 \| 1\/1 \| 3\.0 \|/)
     assert.match(md, /\| review · plain \| 1 \| 0\/1 .* \| 1\/1 \|/)
     assert.match(md, /## Not done\n\n- review plain r1: done; a/)
+    const err = { ...r('plain', false, 0), outcome: 'error', error: 'Error: setup' }
+    const again = featureSummary([r('clued', true, 0), err, r('plain', true, 10)])
+    assert.match(again, /\| review · plain \| 1 \| 1\/1 \|/)
+    assert.doesNotMatch(again, /Harness errors/)
+    const dir = mkdtempSync(join(tmpdir(), 'live-eval-test-'))
+    try {
+      mkdirSync(join(dir, 'runs', 'review-plain-r1'), { recursive: true })
+      writeFileSync(join(dir, 'runs', 'review-plain-r1', 'steps.jsonl'), [{ n: 1, did: 'typed' }, { n: 2, did: 'could not read the answer: no output' }, { n: 3, did: '' }].map(x => JSON.stringify(x)).join('\n'))
+      const w = withoutLost({ ...r('plain', true, 0), userMs: 250000, wallMs: 300000 }, dir, [{ key: 'review-plain-r1-s2', ms: 240000, error: 'no output' }])
+      assert.deepEqual([w.lost, w.steps, w.userMs, w.wallMs], [1, 2, 10000, 60000])
+      // Retried: the AI user's time had only the last try; the wall time had all of them.
+      writeFileSync(join(dir, 'runs', 'review-plain-r1', 'steps.jsonl'), [{ n: 1, did: 'typed' }, { n: 2, did: 'could not read the answer: no JSON object' }].map(x => JSON.stringify(x)).join('\n'))
+      const tried = [{ key: 'review-plain-r1-s2', ms: 90000, error: 'no output' }, { key: 'review-plain-r1-s2', ms: 5000 }, { key: 'review-plain-r1-s1', ms: 4000 }]
+      const v = withoutLost({ ...r('plain', true, 0), steps: 2, userMs: 9000, wallMs: 200000 }, dir, tried)
+      assert.deepEqual([v.lost, v.steps, v.userMs, v.wallMs], [1, 1, 4000, 105000])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+    assert.match(featureSummary([r('clued', true, 0), err]), /## Harness errors \(left out of the rates above\)\n\n- review plain r1: Error: setup/)
   })
 })
 
@@ -312,6 +347,22 @@ describe('the sign-in for the temp HOME', () => {
       assert.ok(existsSync(join(t.home, '.claude', '.credentials.json')))
       t.cleanup()
       assert.ok(!existsSync(t.home))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('two runners on one data folder', () => {
+  test('a run is taken once; a claim whose process is gone is taken over', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'live-eval-test-'))
+    try {
+      const run = join(dir, 'runs', 'x-plain-r1')
+      assert.ok(claim(run))
+      assert.ok(claim(run))
+      assert.ok(!claim(run, 1))
+      writeFileSync(join(run, '.claim'), '999999999')
+      assert.ok(claim(run, 1))
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
