@@ -10,6 +10,7 @@ import type { LineInfo } from './jsonl.ts'
 import { toolImages } from './tool-images.ts'
 import type { StepImage } from './tool-images.ts'
 import type { AskMark } from './review-ask.ts'
+import type { ReviewHint } from './review-hint.ts'
 import { emptyBoard, keyOf, reactionText, stripTag, tagIds } from '../hooks/model.ts'
 import type { Board } from '../types/index.d.ts'
 import type { ToolUse } from './claude.ts'
@@ -190,6 +191,8 @@ export type Kept = {
   images?: Record<string, string[]>
   /** Messages sent from /review, by turn key: the ask, its PR and what it attached (review-ask.ts). */
   reviewAsks?: Record<string, AskMark[]>
+  /** Messages that named a PR and got the line saying /review shows it (review-hint.ts), by turn key. */
+  reviewHints?: Record<string, ReviewHint>
   /** What Claude has seen of each PR (by its link) in this session: the parts sent, in order. */
   reviewSeen?: Record<string, string[]>
   /**

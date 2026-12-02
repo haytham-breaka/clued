@@ -25,6 +25,7 @@ import { C, cells, clip, keepWithin, lineCells, pad, wrap } from './text.ts'
 import { isRtl } from './bidi.ts'
 import { attachSpans, markFor } from './review-ask.ts'
 import type { AskMark } from './review-ask.ts'
+import { hintLine } from './review-hint.ts'
 import { sizeText } from './jsonl.ts'
 import type { Line, Span, Style } from './text.ts'
 
@@ -37,6 +38,8 @@ export type ChatCtx = {
   away?: { key: string; isNew: boolean; label: string }
   /** A message sent from /review: a click on its 📎 line or its tag opens the review at the part it asked about. */
   openAsk?: (m: AskMark) => void
+  /** A message that names a PR: what /review is given for it, and opening it (the line under it, review-hint.ts). */
+  reviewHint?: (t: Turn) => { arg: string; open: () => void } | undefined
   /** The message Alt+↑/↓ is on: its bubble stands out. */
   picked?: string
   kept: Kept
@@ -669,6 +672,13 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       const actsAt = Math.max(0, Math.min(left + 1, rightAt - lineCells(acts) - 3))
       const shown = steady(acts, ctx.hover === `me:${turn.key}`)
       out.push(shown.length ? [pad(actsAt), ...shown, pad(Math.max(1, rightAt - actsAt - lineCells(shown))), ...foot] : [pad(rightAt), ...foot])
+      // It names a PR: a dim line saying /review shows it here, a click opening it.
+      const hint = ctx.reviewHint?.(turn)
+      if (hint) {
+        const rows = wrap(hintLine(hint.arg, hint.open), Math.max(20, width - 4))
+        const at = Math.max(0, width - 1 - Math.max(...rows.map(lineCells)))
+        for (const l of rows) out.push([pad(at), ...l])
+      }
       mark(`me:${turn.key}`)
     }
 

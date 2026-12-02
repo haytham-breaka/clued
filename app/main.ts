@@ -61,6 +61,8 @@ import { answerConfirm, bannerLine as reviewBanner, buildAsk, NEW as NEW_COMMENT
 import type { Acts as ReviewActs, AskWhat, Pr as ReviewPr, View as ReviewView } from './review.ts'
 import { addSeen, askNote, conversationPart, DRAFT_COMMENT_NOTE, DRAFT_NOTE, draftQuestion, findLine, gitRunner, markFor, markOf, onPrBranch, prLooks, prRef, threadParts, wholeParts } from './review-ask.ts'
 import type { Ask as ReviewAsk, AskMark, PrRef, Sent } from './review-ask.ts'
+import { hintFor, PrFinder, sameUrl } from './review-hint.ts'
+import type { ReviewHint } from './review-hint.ts'
 import { convKey, loadConvs, prKey, saveConvs, sameWhere } from './review-inline.ts'
 import type { Conv, Qa, QaState } from './review-inline.ts'
 import { checksOf, loadReviewing, markDone, noteReview, parseStatus, refreshStatus as refreshPrStatus, reposOf, rowName, STALE_MS, STATUS_FIELDS } from './reviewing.ts'
@@ -2201,6 +2203,43 @@ function openReview(arg: string, opts: { back?: boolean; goal?: ReviewView['goal
   draw()
 }
 
+// ---- The /review hint (review-hint.ts): a line under a message that names a PR ------------------
+
+const prFinder = new PrFinder(gh)
+
+/** A message naming a PR: gh looks it up in the background and, if it finds it, the line under the message says /review shows it here. */
+function reviewHint(turn: Turn, text: string) {
+  const folder = (S.sessionId && lastCwd(cwd, S.sessionId)) || cwd
+  void prFinder.hint(text, folder, reposOf(remotes, reviewing, folder), isPrKnown).then(h => {
+    // Gone meanwhile (another session, /clear), or another message got there first.
+    if (!h || !S.turns.includes(turn) || isPrKnown(h.url)) return
+    S.kept.reviewHints = { ...S.kept.reviewHints, [turn.key]: { at: turn.at, ...h } }
+    keep()
+    draw()
+  })
+}
+
+/** A PR this session knows already: a hint said so, it was asked about from /review, or the review shows it. */
+function isPrKnown(url: string): boolean {
+  const k = S.kept
+  return Object.values(k.reviewHints ?? {}).some(h => sameUrl(h.url, url)) || Object.keys(k.reviewSeen ?? {}).some(u => sameUrl(u, url)) || Object.values(k.reviewAsks ?? {}).some(l => l.some(m => sameUrl(m.url, url))) || [S.review, reviewKept].some(v => !!v?.pr && sameUrl(v.pr.url, url))
+}
+
+/** The hint Enter opens with nothing typed: on the message Alt+↑/↓ picked, else on your latest message, until it is used. */
+function liveHint(): ReviewHint | undefined {
+  if (S.agentView || S.requestView || S.jobView || S.permissions.length || S.replyTo || S.images.length) return undefined
+  const t = S.picked ? S.turns.findLast(x => x.key === S.picked) : S.turns.findLast(x => !x.reaction && !x.followUp && !x.deletes)
+  const h = t && hintFor(S.kept.reviewHints, t.key, t.at)
+  return h && !h.used ? h : undefined
+}
+
+/** Enter or a click on the hint: /review of that PR; Enter no longer opens it after. */
+function openHint(h: ReviewHint) {
+  h.used = true
+  keep()
+  openReview(h.arg)
+}
+
 /** A click on a message sent from the review (its 📎 line, its tag): the review again, at the part it asked about. */
 function openAsk(m: AskMark) {
   openReview(m.url, { goal: { where: m.where ?? { kind: 'review' }, ...(m.sha ? { sha: m.sha } : {}) } })
@@ -3715,6 +3754,8 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
   })
   statusSoon()
   if (S.isDemo && !opts.reaction && !text.startsWith('/')) demoAgents(turn)
+  // It names a PR (not asked from the review, which shows it already): gh looks it up, after it went.
+  if (!opts.reaction && !opts.retry && !opts.deletes && !opts.shell && !text.startsWith('/') && !at.review) reviewHint(turn, text)
   keep()
   draw()
 }
@@ -5340,6 +5381,10 @@ function paint() {
       openChain: openRequest,
       // A message sent from the review: a click on its 📎 line or its tag opens the review there.
       openAsk,
+      reviewHint: t => {
+        const h = hintFor(S.kept.reviewHints, t.key, t.at)
+        return h ? { arg: h.arg, open: () => openHint(h) } : undefined
+      },
       askAgain,
       work: S.kept.work ?? 'folded',
       poke: draw,
@@ -6015,7 +6060,12 @@ function enter() {
   let text = S.text
   if (items.length && !items.includes(text.slice(1).trim())) text = `/${items[S.menuAt] ?? items[0]}`
   text = text.replace(/\s+$/, '')
-  if (!text.trim()) return
+  if (!text.trim()) {
+    // Nothing typed, under a message that names a PR: its hint opens the review.
+    const h = liveHint()
+    if (h) openHint(h)
+    return
+  }
   S.history.push(text)
   S.historyAt = -1
   S.text = ''
