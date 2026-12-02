@@ -2233,6 +2233,12 @@ function liveHint(): ReviewHint | undefined {
   return h && !h.used ? h : undefined
 }
 
+/** The hint Enter would open now: nothing typed and nothing else taking Enter (a search, Claude's question, a picker). Its line ends in "· enter". */
+function enterHint(): ReviewHint | undefined {
+  if (S.text.trim() || S.search || S.asks.length || S.picker || S.modelPicker || S.artFocus || S.review) return undefined
+  return liveHint()
+}
+
 /** Enter or a click on the hint: /review of that PR; Enter no longer opens it after. */
 function openHint(h: ReviewHint) {
   h.used = true
@@ -5007,11 +5013,11 @@ let panelCache: { key: string; at: number; shown: Line[] } | undefined
 const SPIN_SPAN = new RegExp(`^[${SPIN}](?: |$)`)
 /**
  * What, besides chatEpoch, a message's lines in the main chat depend on and can change without a
- * draw: the number of turns (a text delta can start a follow-up), whether Claude works, and the
- * inbox's states, which follow the time.
+ * draw: the number of turns (a text delta can start a follow-up), whether Claude works, the
+ * inbox's states, which follow the time, and the /review hint Enter opens (typing changes it).
  */
-function chatEpochKey(ctx: ChatCtx, lost: Set<Turn>, replyOf: Map<Turn, string>): string {
-  return [chatEpoch, ctx.away ? `${ctx.away.key}${ctx.away.label}` : '', S.turns.length, S.historyFrom, ctx.isWorking, !!ctx.heldBelow, ctx.media?.key ?? '', [...ctx.unread].join(','), [...ctx.waiting].join(','), [...lost].map(t => t.key).join(','), [...replyOf].map(([t, id]) => `${t.key}=${id}`).join(',')].join('|')
+function chatEpochKey(ctx: ChatCtx, lost: Set<Turn>, replyOf: Map<Turn, string>, entering?: ReviewHint): string {
+  return [chatEpoch, entering ? `${entering.at}${entering.url}` : '', ctx.away ? `${ctx.away.key}${ctx.away.label}` : '', S.turns.length, S.historyFrom, ctx.isWorking, !!ctx.heldBelow, ctx.media?.key ?? '', [...ctx.unread].join(','), [...ctx.waiting].join(','), [...lost].map(t => t.key).join(','), [...replyOf].map(([t, id]) => `${t.key}=${id}`).join(',')].join('|')
 }
 /** A line of an earlier frame, its spinners turned to `spin`. */
 function turnSpins(line: Line, spin: string): Line {
@@ -5347,6 +5353,8 @@ function paint() {
   const top = sessBanner ? 2 : banner ? 1 : 0
   S.chatTop = top
   const chatRows = Math.max(3, H - status.length - bottom.lines.length - top)
+  // The hint Enter opens: its line says so, and the chat lays it out again when that changes (typing doesn't draw).
+  const entering = enterHint()
   const ctx: Parameters<typeof chatLines>[0] = {
       turns: S.turns,
       ...(S.awayMark ? { away: S.awayMark } : {}),
@@ -5387,7 +5395,7 @@ function paint() {
       openAsk,
       reviewHint: t => {
         const h = hintFor(S.kept.reviewHints, t.key, t.at)
-        return h ? { arg: h.arg, open: () => openHint(h) } : undefined
+        return h ? { arg: h.arg, open: () => openHint(h), enter: h === entering } : undefined
       },
       askAgain,
       work: S.kept.work ?? 'folded',
@@ -5461,7 +5469,7 @@ function paint() {
           }, { ...ctx, turns: S.turns.filter(t => t.aboutJob === job.toolId) }, cw - 2)
         : req && reqInfo
         ? requestLines(req, reqInfo, { ...ctx, askStatus: () => submit('What is the status of this request?') }, cw - 2)
-        : inside ? agentLines(inside, S.turns.filter(t => t.aboutAgent === inside.id), ctx, cw - 2) : chatLines({ ...ctx, ...(S.historyFrom ? { earlier: { bytes: S.historyFrom, more: loadEarlier } } : {}), cache: { epoch: chatEpochKey(ctx, lostTurns, replyByTurn), segs: turnSegs } }, cw - 2),
+        : inside ? agentLines(inside, S.turns.filter(t => t.aboutAgent === inside.id), ctx, cw - 2) : chatLines({ ...ctx, ...(S.historyFrom ? { earlier: { bytes: S.historyFrom, more: loadEarlier } } : {}), cache: { epoch: chatEpochKey(ctx, lostTurns, replyByTurn, entering), segs: turnSegs } }, cw - 2),
     }
   // Side answers (/btw) sit in the chat itself, after the message that was last when asked.
   const setupView = S.setupView

@@ -1,6 +1,7 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { hintFor, hintLine, hintText, prMentions, PrFinder, reviewArg, sameUrl } from '../../app/review-hint.ts'
+import { ENTER_CUE, hintFor, hintLine, hintText, prMentions, PrFinder, reviewArg, sameUrl } from '../../app/review-hint.ts'
+import { C, lineCells } from '../../app/text.ts'
 import type { Gh, GhResult } from '../../app/review.ts'
 
 const numbers = (text: string) => prMentions(text).map(m => m.url ?? m.number)
@@ -73,6 +74,40 @@ describe('the /review hint: what it says and does', () => {
     for (const s of line) s.action!()
     assert.equal(opened, 3)
     assert.ok(line.some(s => s.text === '/review 214'))
+    assert.ok(!line.some(s => s.text === ENTER_CUE))
+  })
+
+  test('the hint Enter opens ends in a faint "· enter", fainter than its words, and opening the review too', () => {
+    let opened = 0
+    const line = hintLine('214', () => opened++, { enter: true })
+    assert.equal(line.map(s => s.text).join(''), `${hintText('214')} · enter`)
+    const cue = line.at(-1)!
+    assert.equal(cue.text, ' · enter')
+    assert.deepEqual(cue.style, { fg: C.faint })
+    assert.equal(line.find(s => s.text.startsWith(' shows'))!.style!.fg, C.gray)
+    cue.action!()
+    assert.equal(opened, 1)
+  })
+
+  test('narrow: one line within the width, the words cut at a word, the cue kept whole', () => {
+    const text = (l: ReturnType<typeof hintLine>) => l.map(s => s.text).join('')
+    // Room to spare: all of it.
+    assert.equal(text(hintLine('214', () => {}, { width: 200, enter: true })), `${hintText('214')} · enter`)
+    // Exactly the room it needs: all of it.
+    const full = hintText('214').length + ENTER_CUE.length
+    assert.equal(text(hintLine('214', () => {}, { width: full, enter: true })), `${hintText('214')} · enter`)
+    for (const width of [full - 1, 60, 40, 30, 24, 20, 12, 8]) {
+      const l = hintLine('214', () => {}, { width, enter: true })
+      assert.ok(lineCells(l) <= width, `${width}: ${text(l)}`)
+      assert.ok(text(l).endsWith(' · enter'), `${width}: ${text(l)}`)
+    }
+    assert.equal(text(hintLine('214', () => {}, { width: 40, enter: true })), 'Tip: /review 214 shows this PR… · enter')
+    assert.equal(text(hintLine('214', () => {}, { width: full - 1, enter: true })), 'Tip: /review 214 shows this PR here; Claude sees only the parts you ask… · enter')
+    // No room for a word after the command: the command alone, cut if it must be.
+    assert.equal(text(hintLine('214', () => {}, { width: 24, enter: true })), 'Tip: /review 214 · enter')
+    assert.equal(text(hintLine('https://github.com/other/lib/pull/9', () => {}, { width: 30, enter: true })), 'Tip: /review https://… · enter')
+    // Without the cue, the words take its room.
+    assert.equal(text(hintLine('214', () => {}, { width: 40 })), 'Tip: /review 214 shows this PR here…')
   })
 
   test('a message\'s hint by its key and time (another message with the same words is another)', () => {

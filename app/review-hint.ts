@@ -4,11 +4,12 @@
 // eval, eval/RESULTS.md); /review shows the PR here and sends Claude only the parts asked about
 // (about 10k). The message goes to Claude as it is: the PR is looked up with gh in the background
 // once the message is on its way, and the line shows only when gh finds it, once per PR in a session.
-// Enter in an empty box (on your latest message, or the one Alt+↑/↓ picked) or a click opens the review.
+// Enter in an empty box (on your latest message, or the one Alt+↑/↓ picked) or a click opens the review;
+// the line Enter opens ends in a faint "· enter".
 
 import type { Gh } from './review.ts'
-import { C } from './text.ts'
-import type { Line } from './text.ts'
+import { C, cells, clipLine, clipWords, lineCells } from './text.ts'
+import type { Line, Span } from './text.ts'
 
 /** A PR a message names: its number, and for a link, the link and its repository (owner/name, lower-case). */
 export type Mention = { number: number; url?: string; repo?: string }
@@ -72,13 +73,26 @@ export function hintFor(hints: Record<string, ReviewHint> | undefined, key: stri
   return h && Math.abs(h.at - at) < 10 * 60_000 ? h : undefined
 }
 
-/** The hint's line: dim, the command in its colour, all of it opening the review. */
-export function hintLine(arg: string, open: () => void): Line {
-  return [
+/** The key cue at the end of the hint Enter opens: fainter than the hint, as the app's other key cues. */
+export const ENTER_CUE = ' · enter'
+
+/**
+ * The hint's line: dim, the command in its colour, all of it opening the review. `enter`: Enter opens
+ * this one (see enterHint in main.ts), and the line ends in a faint "· enter". One line of at most
+ * `width` cells: the words are cut (at a word where they can be), never the cue.
+ */
+export function hintLine(arg: string, open: () => void, opts: { width?: number; enter?: boolean } = {}): Line {
+  const cue: Span[] = opts.enter ? [{ text: ENTER_CUE, style: { fg: C.faint }, action: open }] : []
+  const room = (opts.width ?? Infinity) - lineCells(cue)
+  const head: Line = [
     { text: 'Tip: ', style: { fg: C.faint }, action: open },
     { text: `/review ${arg}`, style: { fg: C.cyan }, action: open },
-    { text: ' shows this PR here; Claude sees only the parts you ask about', style: { fg: C.gray }, action: open },
   ]
+  const rest = ' shows this PR here; Claude sees only the parts you ask about'
+  const left = room - lineCells(head)
+  const words = cells(rest) <= left ? rest : clipWords(rest, left).replace(/;…$/, '…')
+  if (!words.trim() && left < cells(rest)) return [...clipLine(head, room), ...cue]
+  return [...head, { text: words, style: { fg: C.gray }, action: open }, ...cue]
 }
 
 /** How many PRs of one message are looked up, at most. */

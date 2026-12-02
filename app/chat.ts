@@ -38,8 +38,8 @@ export type ChatCtx = {
   away?: { key: string; isNew: boolean; label: string }
   /** A message sent from /review: a click on its 📎 line or its tag opens the review at the part it asked about. */
   openAsk?: (m: AskMark) => void
-  /** A message that names a PR: what /review is given for it, and opening it (the line under it, review-hint.ts). */
-  reviewHint?: (t: Turn) => { arg: string; open: () => void } | undefined
+  /** A message that names a PR: what /review is given for it, opening it, and whether Enter in the empty box opens it (the line under it, review-hint.ts). */
+  reviewHint?: (t: Turn) => { arg: string; open: () => void; enter?: boolean } | undefined
   /** The message Alt+↑/↓ is on: its bubble stands out. */
   picked?: string
   kept: Kept
@@ -675,9 +675,8 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       // It names a PR: a dim line saying /review shows it here, a click opening it.
       const hint = ctx.reviewHint?.(turn)
       if (hint) {
-        const rows = wrap(hintLine(hint.arg, hint.open), Math.max(20, width - 4))
-        const at = Math.max(0, width - 1 - Math.max(...rows.map(lineCells)))
-        for (const l of rows) out.push([pad(at), ...l])
+        const row = hintLine(hint.arg, hint.open, { width: Math.max(20, width - 4), enter: hint.enter })
+        out.push([pad(Math.max(0, width - 1 - lineCells(row))), ...row])
       }
       mark(`me:${turn.key}`)
     }
