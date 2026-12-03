@@ -616,19 +616,18 @@ const SUB_WORDS: Record<ArtSub, readonly [string, string]> = {
   links: ['Links', '↗'],
   files: ['Files', '▤'],
 }
-/** The sub-tab row's forms, widest first: words (or the open one's word, the others' marks, or marks alone), and the separator. */
-const SUB_FORMS: { word: 'all' | 'open' | 'none'; sep: string }[] = [
+/** The sub-tab row's forms, widest first: words or marks alone, and the separator. */
+const SUB_FORMS: { word: 'all' | 'none'; sep: string }[] = [
   { word: 'all', sep: ' · ' },
   { word: 'all', sep: ' ' },
-  { word: 'open', sep: ' ' },
   { word: 'none', sep: ' ' },
 ]
 
 /**
  * The Artifacts tab's sub-tab row, one line `width` wide: each sub-tab with something, its count
  * (`Artifacts 2 · Images 3 · Links 4 · Files 1`), the open one highlighted, a yellow • after one with
- * something new. Narrower, the separators go, then the words but the open one's, then that one too
- * (`◈ 2 ▢ 3 ↗ 4 ▤ 1`).
+ * something new. Narrower, the separators go, then the words: when they don't all fit, every tab
+ * shows its mark alone (`◈ 2 ▢ 3 ↗ 4 ▤ 1`), the open one highlighted as before.
  */
 export function subRow(subs: { id: ArtSub; count: number; isNew?: boolean }[], open: ArtSub, width: number, click: (s: ArtSub) => void): Line {
   const build = (f: (typeof SUB_FORMS)[number]): Span[] => {
@@ -636,7 +635,7 @@ export function subRow(subs: { id: ArtSub; count: number; isNew?: boolean }[], o
     subs.forEach((t, i) => {
       const isOpen = t.id === open
       if (i) out.push({ text: f.sep, style: { fg: C.faint } })
-      const w = SUB_WORDS[t.id][f.word === 'all' || (f.word === 'open' && isOpen) ? 0 : 1]
+      const w = SUB_WORDS[t.id][f.word === 'all' ? 0 : 1]
       const label = `${w} ${t.count}`
       out.push({ text: isOpen ? ` ${label} ` : label, style: isOpen ? { bold: true, inverse: true } : { fg: C.gray }, action: () => click(t.id) })
       if (t.isNew && !isOpen) out.push({ text: '•', style: { fg: C.yellow, bold: true }, action: () => click(t.id) })

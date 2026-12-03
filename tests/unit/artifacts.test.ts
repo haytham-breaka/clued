@@ -354,10 +354,10 @@ describe('the panel', () => {
     out.lines[head + 2]!.find(s => s.text === '◈ ')!.action!()
     out.lines[head]!.find(s => s.text === '✕ close')!.action!()
     assert.deepEqual(log, ['sub links', 'open d', 'chat d', 'pick d', 'tab '])
-    // Images chosen: its rows, newest first; at the default width its word, the others' marks.
+    // Images chosen: its rows, newest first; at the default width every sub-tab's mark alone, the open one highlighted.
     out = panelLines(ctx({ artifacts: arts(log, { sub: 'images' }), tab: 'artifacts' }), 34)
     t = out.lines.map(plain)
-    assert.equal(t[tab(t) + 1], ' ◈ 1  Images 3  ↗ 1 ▤ 1')
+    assert.equal(t[tab(t) + 1], ' ◈ 1  ▢ 3  ↗ 1 ▤ 1')
     assert.match(t[tab(t) + 2]!, /^ {2}▢ coupon-mobile\.png +15:24 ↩$/)
     assert.match(t[tab(t) + 3]!, /^ {2}▥ p95 latency, before a… 15:24 ↩$/)
     assert.match(t[tab(t) + 4]!, /^ {2}◇ A code moves/)
@@ -382,12 +382,12 @@ describe('the panel', () => {
     assert.equal(t[tab(t) + 1], ' Artifacts 1 ·  Images 3  · Links 1• · Files 1')
   })
 
-  test('narrow: marks with counts on one line, the open one\'s word as long as it fits', () => {
+  test('narrow: marks with counts on one line once the words don\'t all fit', () => {
     const subs = [{ id: 'artifacts' as const, count: 2 }, { id: 'images' as const, count: 3 }, { id: 'links' as const, count: 4, isNew: true }, { id: 'files' as const, count: 1 }]
     const at = (w: number, open: ArtSub = 'artifacts') => plain(subRow(subs, open, w, noop))
     assert.equal(at(60), '  Artifacts 2  · Images 3 · Links 4• · Files 1')
     assert.equal(at(42), '  Artifacts 2  Images 3 Links 4• Files 1')
-    assert.equal(at(33), '  Artifacts 2  ▢ 3 ↗ 4• ▤ 1')
+    assert.equal(at(33), '  ◈ 2  ▢ 3 ↗ 4• ▤ 1')
     assert.equal(at(20, 'images'), ' ◈ 2  ▢ 3  ↗ 4• ▤ 1')
     assert.equal(at(20), '  ◈ 2  ▢ 3 ↗ 4• ▤ 1')
     // Each label clicks to its sub-tab, the • too.
@@ -434,14 +434,14 @@ describe('the panel', () => {
     assert.ok(t.some(l => /^ {2}▢ coupon-mobile\.png/.test(l)))
     assert.ok(t.some(l => /^ ▸◇ A code moves/.test(l)))
     assert.ok(t.some(l => /p95 latency.* removed · undo$/.test(l)), t.join('\n'))
-    assert.equal(t[tab(t) + 1], ' ◈ 1  Images 2  ↗ 1 ▤ 1')
+    assert.equal(t[tab(t) + 1], ' ◈ 1  ▢ 2  ↗ 1 ▤ 1')
     assert.equal(t.at(-1), ' Artifacts 5')
   })
 
   test('narrow: ↩ only, the picked row whole with short actions; the PRs section marks Claude\'s', () => {
     const log: string[] = []
     const t = panelLines(ctx({ tab: 'artifacts', artifacts: arts(log, { sub: 'images', isFocused: true, picked: 'b' }) }), 26).lines.map(plain)
-    assert.equal(t[tab(t) + 1], ' ◈ 1  Images 3  ↗ 1 ▤ 1')
+    assert.equal(t[tab(t) + 1], ' ◈ 1  ▢ 3  ↗ 1 ▤ 1')
     assert.ok(t.some(l => /^ {2}▢ coupon-mobile\.png +↩$/.test(l)))
     const i = t.findIndex(l => l.includes('▸▥'))
     assert.match(t[i]!, /^ ▸▥ p95 latency, before +↩$/)

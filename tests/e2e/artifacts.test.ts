@@ -70,12 +70,12 @@ describe('the Artifacts tab', () => {
       assert.ok(!s.includes('★'))
       // Under its title, the sub-tabs: Artifacts (the claude.ai page) open and first, the others by their
       // marks, each with its count and a • (not seen yet).
-      assert.match(rowOf(s, '▢ 4'), /^ {2}Artifacts 1 {2}▢ 4• ↗ 1• ▤ 2• *│/)
+      assert.match(rowOf(s, '▢ 4'), /^ {2}◈ 1 {2}▢ 4• ↗ 1• ▤ 2• *│/)
       assert.ok(!s.includes('Throughput chart') && !s.includes('Load test report'))
       // A click on Images: the reply's diagram, chart and image (later in the reply first), then the screenshot by its file name.
       await app.click('▢ 4', { area: 'panel' })
       s = panelOf(app, await app.waitFor('▥ Throughput chart'))
-      assert.match(rowOf(s, 'Images 4'), /^ ◈ 1 {2}Images 4 {2}↗ 1• ▤ 2• *│/)
+      assert.match(rowOf(s, '▢ 4'), /^ ◈ 1 {2}▢ 4 {2}↗ 1• ▤ 2• *│/)
       const order = ['◇ A code moves', '▥ Throughput chart', '▣ Checkout and', '▢ home.png'].map(t => s.indexOf(t))
       assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1]!)), s)
       assert.ok(!s.includes('Coupon rules'))
@@ -89,7 +89,7 @@ describe('the Artifacts tab', () => {
       assert.match(s, /▤ summary\.csv/)
       assert.match(s, /created by Claude · no code/)
       assert.ok(!s.includes('gen.md') && !s.includes('notes.txt'))
-      assert.match(rowOf(s, 'Files 2'), /^ ◈ 1 ▢ 4 ↗ 1 {2}Files 2 *│/)
+      assert.match(rowOf(s, '▤ 2'), /^ ◈ 1 ▢ 4 ↗ 1 {2}▤ 2 *│/)
       // The PR gh opened: in the PRs tab, marked, with what gh says of it (merged, dimmed).
       await app.openTab('PRs')
       s = panelOf(app, await app.waitFor('opened by Claude'))
@@ -133,7 +133,7 @@ describe('the Artifacts tab', () => {
       await app.waitFor('Removed from this list only: the file stays on disk')
       s = panelOf(app, await app.waitFor('removed · undo'))
       assert.match(lastRow(s), / Artifacts 7 /)
-      assert.match(s, /Files 1 /)
+      assert.match(s, / ↗ 1 {2}▤ 1 /)
       await app.click('undo', { area: 'panel' })
       await app.waitGone('removed · undo')
       // Back, on one line; a click on its mark opens it again, and Esc closes it.
@@ -164,7 +164,7 @@ describe('the Artifacts tab', () => {
       assert.match(panelOf(app, app.screen()), /▸◈ Coupon rules/)
       app.keys('Right')
       s = await app.waitFor(/▸◇ A code moves/)
-      assert.match(panelOf(app, s), /Images 4 /)
+      assert.match(panelOf(app, s), / ◈ 1 {2}▢ 4 {2}↗/)
       app.keys('Down')
       await app.waitFor(/▸▥ Throughput chart/)
       app.keys('Enter')
@@ -193,7 +193,7 @@ describe('the Artifacts tab', () => {
       await app.openTab('Art')
       s = await app.waitFor('↑↓ move')
       assert.match(panelOf(app, s), /▸▤ /)
-      assert.match(panelOf(app, s), /Files 2 /)
+      assert.match(panelOf(app, s), / ↗ 1 {2}▤ 2 /)
       // Any other key, while it has the keys, types instead; the tab stays open.
       app.type('hello')
       s = await app.waitFor('│ hello')
