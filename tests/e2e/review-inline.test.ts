@@ -60,8 +60,8 @@ describe('/review: asked and answered in place', () => {
       assert.match(s, /│ {2}✻ {2}Claude · . answering…/)
       const line = rowAt(s, ' 42 +')
       app.release('walk')
-      s = await app.waitFor('a cent off')
-      assert.ok(!s.includes('answering…'))
+      // The last words can be drawn before the turn ends: wait for the answer to be done, not only its text.
+      s = await app.waitFor(t => t.includes('a cent off') && !t.includes('answering…'))
       assert.match(s, /│ {2}✻ {2}Claude · just now +↗ in chat/)
       assert.match(s, /│ {5}• taxable is what is left after it/)
       assert.match(s, /│ {5}↩ reply/)
