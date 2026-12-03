@@ -16,6 +16,11 @@
 // but its end may never reach the stream: its notification goes to the agent, and Claude Code
 // writes it in the agent's transcript (an attachment or a hidden message). So the app also reads
 // the agent's calls, results and notifications from that transcript (followAgent in main.ts).
+//
+// A Monitor (Claude's or an agent's) is listed the same way: its call (input: command, description)
+// runs in the background at once, its result says "Monitor started (task b71iunkt5, …)" (and
+// tool_use_result.taskId), each event is a notification with no status (the watch goes on), and its
+// end one with a status ('Monitor "…" stream ended', '… script failed (exit 1)', '… stopped').
 
 import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs'
 import type { ToolUse } from './claude.ts'
@@ -47,6 +52,8 @@ export type Shell = {
   isCut?: boolean
   /** The folder it ran in, when the app knows it (Claude's own commands; an agent may work elsewhere). */
   cwd?: string
+  /** A Monitor's watch, not a Bash command: it is not run again as one. */
+  isMonitor?: boolean
 }
 
 /** Each background command, and the shell calls still waiting for their results (by tool use id). */
@@ -64,7 +71,9 @@ export const SHELL_CUT_KEEP_MS = 60 * 60 * 1000
 export const shownShells = (sh: Shells, now: number) =>
   sh.list.filter(s => s.state === 'running' || now - (s.endedAt ?? now) < (s.isCut ? SHELL_CUT_KEEP_MS : SHELL_KEEP_MS))
 
-const SHELL_TOOLS = new Set(['Bash', 'KillShell', 'TaskStop'])
+const SHELL_TOOLS = new Set(['Bash', 'Monitor', 'KillShell', 'TaskStop'])
+/** The calls that start a command: Bash, and Monitor (always in the background). */
+const RUNS = new Set(['Bash', 'Monitor'])
 const str = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : String(v))
 
 /** What a row calls it: its description, else its command's first line. */
@@ -99,7 +108,7 @@ const find = (sh: Shells, ref: { taskId?: string; toolUseId?: string }) =>
 
 function add(sh: Shells, call: Call): Shell {
   const i = call.input
-  const s: Shell = { id: call.id, command: str(i.command), description: str(i.description), state: 'running', startedAt: call.at, for: call.for, ...(call.by ? { by: call.by } : {}), ...(call.cwd ? { cwd: call.cwd } : {}) }
+  const s: Shell = { id: call.id, command: str(i.command), description: str(i.description), state: 'running', startedAt: call.at, for: call.for, ...(call.by ? { by: call.by } : {}), ...(call.cwd ? { cwd: call.cwd } : {}), ...(call.name === 'Monitor' ? { isMonitor: true } : {}) }
   sh.list.push(s)
   return s
 }
@@ -109,11 +118,11 @@ export function onShellCall(sh: Shells, tool: ToolUse, at: number, ctx: { by?: s
   if (!SHELL_TOOLS.has(tool.name)) return
   const call = { ...tool, ...ctx, at }
   sh.calls.set(tool.id, call)
-  if (tool.name !== 'Bash') return
+  if (!RUNS.has(tool.name)) return
   // Listed already from Claude Code's task event (an agent's): now its command, and who ran it, are known.
   const known = sh.list.find(s => s.id === tool.id)
   if (known) fill(known, call)
-  else if (tool.input.run_in_background === true) add(sh, call)
+  else if (tool.input.run_in_background === true || tool.name === 'Monitor') add(sh, call)
 }
 
 /** What a call tells about a command listed without it. */
@@ -133,6 +142,14 @@ export function onShellResult(sh: Shells, toolId: string, text: string, isError:
   if (!call) return
   sh.calls.delete(toolId)
   const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
+  if (call.name === 'Monitor') {
+    const s = sh.list.find(x => x.id === toolId)
+    if (!s) return
+    const id = str(d.taskId) || text.match(/^\s*Monitor started \(task ([\w-]+)/)?.[1]
+    if (isError || !id) sh.list = sh.list.filter(x => x !== s)
+    else s.taskId = id
+    return
+  }
   if (call.name === 'Bash') {
     let s = sh.list.find(x => x.id === toolId)
     if (isError) {
@@ -192,8 +209,9 @@ export function onShellTask(sh: Shells, e: TaskNews, at: number, ctx: { for: str
     if (code != null && s.state === 'running') s.exitCode = code
     end(s, state, at, e.phase === 'done' ? e.text : undefined)
   }
-  // Its summary comes with the notification, which can follow the update that ended it.
-  if (e.phase === 'done' && e.text && !s.note) {
+  // Its summary comes with the notification, which can follow the update that ended it (a Monitor's
+  // event is no end, and says nothing of how it ended).
+  if (e.phase === 'done' && e.status !== 'event' && e.text && !s.note) {
     s.note = e.text
     s.exitCode ??= exitOf(e.text)
   }
@@ -281,7 +299,7 @@ export const stopText = (s: Shell) =>
   `Please stop the background command “${shellName(s, 80)}”${s.taskId ? ` (task ${s.taskId})` : ''} with TaskStop.`
 
 /** A command that ended without finishing its work (stopped, or by Claude Code's exit, or failed): ↻ run again offers it. */
-export const canRerun = (s: Shell) => s.state === 'stopped' || s.state === 'failed'
+export const canRerun = (s: Shell) => !s.isMonitor && (s.state === 'stopped' || s.state === 'failed')
 
 /** How it ended, for the message: "it failed (exit 2)", "it was stopped when Claude Code exited". */
 const endedHow = (s: Shell) => (s.state === 'failed' ? `it ${shellState(s)}` : `it was ${s.note?.startsWith('stopped') ? s.note : 'stopped'}`)

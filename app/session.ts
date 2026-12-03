@@ -126,8 +126,20 @@ export type Turn = {
   agentEnds?: AgentEnd[]
 }
 
-/** A task notification in the session file: an agent's run ended. */
-export type AgentEnd = { taskId: string; toolUseId?: string; status: string; summary?: string; at: number; after: number }
+/**
+ * A task notification in the session file: an agent's run ended, or a background command's. `isWaiting`:
+ * the agent only stopped its turn, with background work of its own still running (a CI watch, a merge
+ * script, a Monitor); it resumes when that work reports, and the same task id notifies again.
+ * `result`: the agent's own last words then. `status` is 'event' for a Monitor's event (its watch goes on).
+ */
+export type AgentEnd = { taskId: string; toolUseId?: string; status: string; summary?: string; at: number; after: number; isWaiting?: boolean; result?: string }
+
+/**
+ * Claude Code's words for an agent that stopped with its own background work still running: its
+ * summary ('Agent "…" is waiting on its own background work') and its note.
+ */
+export const isWaitingNotice = (summary = '', note = '') =>
+  /\bis waiting on its own background work\s*$/.test(summary) || /stopped with background work of its own still running/.test(note)
 
 /** The task notifications in a message's text (<task-notification> blocks). */
 export function agentEndsIn(text: string, at: number, after: number): AgentEnd[] {
@@ -138,7 +150,11 @@ export function agentEndsIn(text: string, at: number, after: number): AgentEnd[]
     const toolUseId = field('tool-use-id')
     if (!taskId && !toolUseId) continue
     const summary = field('summary')
-    out.push({ taskId, ...(toolUseId ? { toolUseId } : {}), status: field('status') ?? 'completed', ...(summary ? { summary } : {}), at, after })
+    // A Monitor's event says nothing of a status: the watch goes on.
+    const status = field('status') ?? (field('event') != null ? 'event' : 'completed')
+    const result = field('result')
+    const isWaiting = status === 'completed' && isWaitingNotice(summary, field('note'))
+    out.push({ taskId, ...(toolUseId ? { toolUseId } : {}), status, ...(summary ? { summary } : {}), at, after, ...(isWaiting ? { isWaiting } : {}), ...(result ? { result } : {}) })
   }
   return out
 }

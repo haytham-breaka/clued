@@ -91,12 +91,12 @@ import { PLUGIN_COMMANDS, Plugins } from './plugin.ts'
 import { Auth, isAuthError, LOGIN_ARGS, METHODS, NOT_SIGNED_IN } from './login.ts'
 import { cloneDir, fitNotice, isBusy, nextPending, noticeOf, noticeSpans, pollMs, runningWords, settleMs, Updater, viewLines as updateLines, viewText as updateText } from './update.ts'
 import type { ActionId, Follow, Running, View as UpdateView } from './update.ts'
-import type { ClaudeEvent, Usage } from './claude.ts'
+import type { ClaudeEvent, LiveTask, Usage } from './claude.ts'
 import { FOLDED, MIN_FULL, NARROW_AT, PANEL_NARROW, PANEL_WIDE, RECENT_ROWS, ago, panelLines, rowKeyOf, who } from './panel.ts'
 import type { PanelList } from './panel.ts'
 import type { Pulse } from './tasks.ts'
-import { agentFor, agentIdOf, agentsFromTurns, busyFor, canContinue, continueText, endRun, firstTask, handingBack, isQuiet, notifiedFor, nudgeText, pulseOf, QUIET_MS, resume as resumeRun, sendFailed, sendTask, taskArrived, touch, workingFor } from './tasks.ts'
-import { firedKey, followKey, lastCwd, lastUsage, readAgentFile, listSessions, loadKept, newTurn, readHistory, saveKept, toggleSaved } from './session.ts'
+import { agentFor, agentIdOf, agentsFromTurns, busyFor, canContinue, continueText, endRun, firstTask, handingBack, isQuiet, notifiedFor, nudgeText, pulseOf, QUIET_MS, resume as resumeRun, sendFailed, sendTask, stateWords, taskArrived, touch, wait as waitAgent, workingFor } from './tasks.ts'
+import { agentEndsIn, firedKey, followKey, lastCwd, lastUsage, readAgentFile, listSessions, loadKept, newTurn, readHistory, saveKept, toggleSaved } from './session.ts'
 import type { Work } from './session.ts'
 import type { Agent, AgentEntry } from './panel.ts'
 import type { Kept, SessionInfo, Turn } from './session.ts'
@@ -895,6 +895,16 @@ setInterval(followBackgroundAgents, 1000).unref()
 /** A background command this agent started still runs, as far as the app knows. */
 const runsShells = (a: Agent) => S.shells.list.some(x => x.by === a.id && x.state === 'running')
 
+/** The background tasks Claude Code lists as live now (background_tasks_changed). */
+let liveTasks: LiveTask[] = []
+
+/**
+ * Background work of the agent's own still runs: a task Claude Code lists as live names it as its
+ * parent (a command, a Monitor, an agent it started), or a command of its own the app knows runs.
+ * An agent that stops its turn so is waiting on that work, not done: Claude Code wakes it when the work reports.
+ */
+const hasOwnWork = (a: Agent) => (!!a.taskId && liveTasks.some(x => x.parentTaskId === a.taskId)) || runsShells(a)
+
 /** When the Claude Code running now started: an agent's commands from before went with the one before. */
 let claudeAt = 0
 
@@ -922,6 +932,8 @@ function followAgent(a: Agent): boolean {
     if (e.kind === 'result') onShellResult(S.shells, e.id, e.text, e.isError, undefined, e.at)
     if (e.kind === 'step') {
       if (a.log.some(x => 'step' in x && x.step.tool.id === e.tool.id)) continue
+      // Waiting on its own background work, it takes a step: that work reported, and it runs again.
+      if (a.waiting && e.at > a.waiting.since) resumeAgent(a)
       a.steps++
       a.last = stepLabel({ tool: e.tool }, cwd).text
       a.log.push({ step: { tool: e.tool, at: e.at } })
@@ -3546,13 +3558,21 @@ function onEvent(e: ClaudeEvent) {
       const a = (e.toolUseId && S.agents.get(e.toolUseId)) || [...S.agents.values()].find(x => x.taskId && x.taskId === e.taskId)
       if (!a) break
       if (e.taskId) a.taskId = e.taskId
-      // News from an agent that had finished: it was continued (a message to it), so it runs again.
-      if (e.phase !== 'done' && a.state !== 'running') resumeAgent(a)
+      // News from an agent that had finished (continued: a message to it), or that waited on its own
+      // background work (that work reported, and Claude Code woke it): it runs again.
+      if (e.phase !== 'done' && (a.state !== 'running' || a.waiting)) resumeAgent(a)
       if (e.phase === 'progress' && e.lastTool) a.last = e.lastTool
       if (e.phase === 'done') {
         // Its transcript is read once a second: what it did last is read now, so the view never has
         // it handed back before the steps that came first.
         followAgent(a)
+        // Its turn stopped, but background work of its own runs on (Claude Code says so, or lists that
+        // work as live): it waits on it, and resumes when it reports; the same task id notifies again.
+        // (A foreground agent's end is its call's result.)
+        if (e.isWaiting || (e.status === 'completed' && a.isBackground && hasOwnWork(a))) {
+          waitAgent(a, Date.now(), e.text ?? '')
+          break
+        }
         endRun(a, e.status === 'failed' ? 'failed' : e.status === 'stopped' || e.status === 'killed' ? 'stopped' : 'done', Date.now())
         if (e.text) {
           a.last = e.text
@@ -3563,6 +3583,18 @@ function onEvent(e: ClaudeEvent) {
     }
     case 'live-tasks':
       onShellLevel(S.shells, e.ids, Date.now())
+      if (e.tasks) liveTasks = e.tasks
+      break
+    case 'notice':
+      // Claude Code's notice of an agent's stop, as Claude gets it: one that says the agent waits on its
+      // own background work, where the task event alone looked like its end (the same stop: its words,
+      // kept as its result, match), has it waiting again. A notice of an earlier stop (it resumed since) changes nothing.
+      for (const end of agentEndsIn(e.text, Date.now(), 0)) {
+        if (!end.isWaiting) continue
+        const a = [...S.agents.values()].find(x => (end.taskId && x.taskId === end.taskId) || (end.toolUseId && x.id === end.toolUseId))
+        if (!a || a.state !== 'done' || (a.result ?? '').trim() !== (end.result ?? '').trim()) continue
+        waitAgent(a, a.endedAt ?? Date.now(), end.result ?? '')
+      }
       break
     case 'rate': {
       const w = (e.info.unifiedWindows ?? {}) as Record<string, { utilization?: number; resetsAt?: number }>
@@ -3633,6 +3665,7 @@ function onEvent(e: ClaudeEvent) {
             endRun(a, 'stopped', Date.now())
             a.cut = 'exit'
           }
+        liveTasks = []
         // Jobs Claude Code kept only in memory went with it, and so did its background commands.
         onExit(S.jobs, Date.now())
         onShellsExit(S.shells, Date.now())
@@ -3949,12 +3982,12 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
     const inside = opts.agent ? S.agents.get(opts.agent) : at.agent ? S.agents.get(at.agent) : undefined
     if (inside) {
       turn.aboutAgent = inside.id
-      hidden = `${hidden}\nThe user wrote this from inside the view of your agent ${who(inside, S.agents.values())}, "${inside.name}" (${inside.state}; Agent tool use ${inside.id}${inside.taskId ? `, agent id ${inside.taskId}` : ''}): it is about that agent's work. If they want the agent itself to go on, continue it (SendMessage to it, when you can); otherwise answer or do it yourself.`
+      hidden = `${hidden}\nThe user wrote this from inside the view of your agent ${who(inside, S.agents.values())}, "${inside.name}" (${stateWords(inside)}; Agent tool use ${inside.id}${inside.taskId ? `, agent id ${inside.taskId}` : ''}): it is about that agent's work. If they want the agent itself to go on, continue it (SendMessage to it, when you can); otherwise answer or do it yourself.`
     }
     // The names the panel gives your agents, so "ask Jake" means something.
     // At most the AGENTS_NAMED newest, so a session with many agents keeps the note short.
     const named = [...S.agents.values()].filter(a => a.state === 'running' || Date.now() - (a.endedAt ?? 0) < 30 * 60_000).slice(-AGENTS_NAMED)
-    if (named.length && !inside) hidden = `${hidden}\nThe app shows your agents by these names: ${named.map(a => `${who(a, S.agents.values())} = "${preview(a.name, 50)}" (${a.state}; Agent tool use ${a.id}${a.taskId ? `, agent id ${a.taskId}` : ''})`).join('; ')}.`
+    if (named.length && !inside) hidden = `${hidden}\nThe app shows your agents by these names: ${named.map(a => `${who(a, S.agents.values())} = "${preview(a.name, 50)}" (${stateWords(a)}; Agent tool use ${a.id}${a.taskId ? `, agent id ${a.taskId}` : ''})`).join('; ')}.`
     S.kept.board = raised.board
     const first = reply?.quotes[0]
     if (first) S.kept.links[turn.key] = { key: first.key, who: first.who, text: preview(first.text, 60), ...(first.anchor ? { anchor: first.anchor } : {}), ...(reply!.quotes.length > 1 ? { more: reply!.quotes.length - 1, all: reply!.quotes.map(q => ({ anchor: q.anchor ?? `${q.who}:${q.key}`, text: preview(q.text, 120) })) } : {}) }

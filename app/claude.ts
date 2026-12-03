@@ -41,13 +41,23 @@ export type ClaudeEvent =
   /**
    * Background task news from Claude Code: started, progress, a change (updated: its status, or that it
    * went to the background), or finished (status). `type`: local_agent, local_bash (a background shell
-   * command)…; `outputFile`: where a shell command's output goes.
+   * command)…; `outputFile`: where a shell command's output goes. `isWaiting`: an agent's turn stopped,
+   * but it has not ended: it waits on its own background work (summary_ends_in_waiting_note, the note's
+   * line taken off `text`) or on agents it started (waiting_on_agents).
    */
-  | { kind: 'task'; phase: 'started' | 'progress' | 'updated' | 'done'; taskId: string; toolUseId?: string; status?: string; text?: string; lastTool?: string; type?: string; isBackgrounded?: boolean; outputFile?: string; parentTaskId?: string }
-  /** Every background task Claude Code runs now (background_tasks_changed, sent on each change): their ids. */
-  | { kind: 'live-tasks'; ids: string[] }
+  | { kind: 'task'; phase: 'started' | 'progress' | 'updated' | 'done'; taskId: string; toolUseId?: string; status?: string; text?: string; lastTool?: string; type?: string; isBackgrounded?: boolean; outputFile?: string; parentTaskId?: string; isWaiting?: boolean }
+  /**
+   * Every background task Claude Code runs now (background_tasks_changed, sent on each change): their
+   * ids, and each one's type and the task it belongs to (an agent's own command: the agent's id).
+   */
+  | { kind: 'live-tasks'; ids: string[]; tasks?: LiveTask[] }
+  /** A task notification as Claude Code gives it to Claude (the <task-notification> text of a turn it starts). */
+  | { kind: 'notice'; text: string }
   /** Claude Code isn't signed in, or its sign-in ran out: its words ("Not logged in · Please run /login"). */
   | { kind: 'auth-failed'; text: string }
+
+/** A background task Claude Code lists as live: a command, a Monitor, an agent… `parentTaskId`: the agent whose own it is. */
+export type LiveTask = { id: string; type: string; parentTaskId?: string; description?: string }
 
 export type McpServer = { name: string; status: string }
 export type CommandInfo = { name: string; description?: string; argumentHint?: string }
@@ -284,23 +294,32 @@ export class Claude {
           if (typeof e.permissionMode === 'string') emit({ kind: 'mode', mode: e.permissionMode })
         }
         else if (e.subtype === 'compact_boundary') emit({ kind: 'status', text: 'compacted' })
-        else if (e.subtype === 'task_started' || e.subtype === 'task_progress' || e.subtype === 'task_notification')
+        else if (e.subtype === 'task_started' || e.subtype === 'task_progress' || e.subtype === 'task_notification') {
+          // An agent that waits on its own background work: Claude Code's note is the summary's last line.
+          const waitNote = e.subtype === 'task_notification' && e.summary_ends_in_waiting_note === true && typeof e.summary === 'string'
+          const summary = waitNote ? String(e.summary).replace(/\s+$/, '').split('\n').slice(0, -1).join('\n').trim() : e.summary
           emit({
             kind: 'task',
             phase: e.subtype === 'task_started' ? 'started' : e.subtype === 'task_progress' ? 'progress' : 'done',
             taskId: String(e.task_id ?? ''),
             ...(e.tool_use_id ? { toolUseId: String(e.tool_use_id) } : {}),
             ...(e.status ? { status: String(e.status) } : {}),
-            ...(e.summary || e.description ? { text: String(e.summary ?? e.description) } : {}),
+            ...(summary || e.description ? { text: String(summary ?? e.description) } : {}),
             ...(e.last_tool_name ? { lastTool: String(e.last_tool_name) } : {}),
             ...(e.task_type ? { type: String(e.task_type) } : {}),
             ...(typeof e.is_backgrounded === 'boolean' ? { isBackgrounded: e.is_backgrounded } : {}),
             ...(e.output_file ? { outputFile: String(e.output_file) } : {}),
             // An agent's own task (its background command): the agent's id.
             ...(e.parent_task_id ? { parentTaskId: String(e.parent_task_id) } : {}),
+            ...(waitNote || (e.subtype === 'task_notification' && e.waiting_on_agents === true) ? { isWaiting: true } : {}),
           })
-        else if (e.subtype === 'background_tasks_changed' && Array.isArray(e.tasks))
-          emit({ kind: 'live-tasks', ids: e.tasks.map((x: any) => String(x?.task_id ?? '')).filter(Boolean) })
+        }
+        else if (e.subtype === 'background_tasks_changed' && Array.isArray(e.tasks)) {
+          const tasks: LiveTask[] = e.tasks
+            .filter((x: any) => x?.task_id)
+            .map((x: any) => ({ id: String(x.task_id), type: String(x.task_type ?? ''), ...(x.parent_task_id ? { parentTaskId: String(x.parent_task_id) } : {}), ...(x.description ? { description: String(x.description) } : {}) }))
+          emit({ kind: 'live-tasks', ids: tasks.map(x => x.id), tasks })
+        }
         else if (e.subtype === 'task_updated' && e.patch && typeof e.patch === 'object')
           emit({
             kind: 'task',
@@ -339,6 +358,14 @@ export class Claude {
         return
       }
       case 'user': {
+        // A turn Claude Code starts on a task notification (an agent stopped, a command ended): its text
+        // says more than the task event (an agent waiting on its own background work says so). Only
+        // Claude Code's own: a message of yours that quotes one is echoed as a replay, with no such origin.
+        if (!e.parent_tool_use_id && (e.origin?.kind === 'task-notification' || !e.isReplay)) {
+          const c = e.message?.content
+          const text = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b: any) => b?.type === 'text').map((b: any) => String(b.text)).join('\n') : ''
+          if (text.includes('<task-notification>')) emit({ kind: 'notice', text })
+        }
         if (e.isReplay) {
           if (e.uuid) emit({ kind: 'received', uuid: String(e.uuid) })
           return

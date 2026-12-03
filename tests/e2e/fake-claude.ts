@@ -216,6 +216,15 @@ const agentLines = {
     { type: 'user', isSidechain: true, rowSource: 'harness', message: { content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } },
   ],
 }
+/**
+ * Claude Code's notice of an agent's stop, as Claude gets it (and the session file keeps it): waiting on
+ * its own background work, or finished. Its words are its own; the rest is Claude Code's, as of 2.1.33x.
+ */
+const agentNotice = (taskId: string, toolUseId: string, name: string, words: string, isWaiting: boolean) =>
+  `<task-notification>\n<task-id>${taskId}</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<output-file>${dir}/tasks/${taskId}.output</output-file>\n<status>completed</status>\n` +
+  `<summary>Agent "${name}" ${isWaiting ? 'is waiting on its own background work' : 'finished'}</summary>\n` +
+  `<note>${isWaiting ? 'This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim.' : 'A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.'}</note>\n` +
+  `<result>${words}</result>\n<usage><subagent_tokens>1200</subagent_tokens><tool_uses>3</tool_uses><duration_ms>9000</duration_ms></usage>\n</task-notification>`
 /** `data`: the structured result Claude Code sends beside the text (tool_use_result). */
 const toolResult = (id: string, content: unknown, isError = false, parent?: string, data?: unknown) => {
   out({ type: 'user', ...(parent ? { parent_tool_use_id: parent } : {}), message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] }, ...(data ? { tool_use_result: data } : {}) })
@@ -724,6 +733,78 @@ async function scenario(m: Msg) {
     out({ type: 'system', subtype: 'task_notification', task_id: 'bagent9', tool_use_id: 'ar-b1', status: 'failed', output_file: file, summary: 'Background command "Build the app" failed with exit code 1' })
     toolResult('ar-1', 'The build failed.')
     return finish(m, 'The build helper says the build failed.')
+  }
+  // An agent that stops its turn with its own background command still running (Claude Code 2.1.33x):
+  // the task_notification of its stop says "completed" with its own words as the summary, while
+  // background_tasks_changed still lists its command (its parent: the agent); Claude's turn on it
+  // starts with the <task-notification> that says it waits. CI ends (only its transcript says so),
+  // Claude Code wakes it (task_started again), it merges, and its next stop is its end.
+  if (t.includes('agent waits on its own work')) {
+    const file = `${claudeHome}/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}/subagents/agent-wo-7.jsonl`
+    mkdirSync(dirname(file), { recursive: true })
+    const line = (o: unknown) => appendFileSync(file, JSON.stringify({ timestamp: new Date().toISOString(), isSidechain: true, ...(o as object) }) + '\n')
+    const output = `${dir}/tasks/bwo1.output`
+    mkdirSync(`${dir}/tasks`, { recursive: true })
+    writeFileSync(output, '')
+    tool('wo-1', 'Agent', { description: 'Land the PR', subagent_type: 'general-purpose', prompt: 'Land PR 9 once CI is green.', run_in_background: true })
+    out({ type: 'system', subtype: 'task_started', task_id: 'wo-7', tool_use_id: 'wo-1', description: 'Land the PR', task_type: 'local_agent', is_backgrounded: true })
+    toolResult('wo-1', 'Async agent launched successfully. agentId: wo-7')
+    line({ type: 'user', message: { content: 'Land PR 9 once CI is green.' } })
+    line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'wo-b1', name: 'Bash', input: { command: 'gh pr checks 9 --watch', description: 'Watch CI', run_in_background: true } }] } })
+    out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'wo-7', task_type: 'local_agent', description: 'Land the PR' }, { task_id: 'bwo1', task_type: 'local_bash', description: 'Watch CI', parent_task_id: 'wo-7' }] })
+    out({ type: 'system', subtype: 'task_started', task_id: 'bwo1', tool_use_id: 'wo-b1', description: 'Watch CI', task_type: 'local_bash', is_backgrounded: true, owned_by_subagent: true, parent_task_id: 'wo-7' })
+    line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'wo-b1', content: `Command running in background with ID: bwo1. Output is being written to: ${output}. You will be notified when it completes.` }] } })
+    finish(m, 'Started the PR helper.', 'claude')
+    await release('wo-stop', 20_000)
+    line({ type: 'assistant', message: { content: [{ type: 'text', text: "I'll wait for CI to finish." }] } })
+    out({ type: 'system', subtype: 'task_notification', task_id: 'wo-7', tool_use_id: 'wo-1', status: 'completed', output_file: '', summary: "I'll wait for CI to finish." })
+    out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'bwo1', task_type: 'local_bash', description: 'Watch CI', parent_task_id: 'wo-7' }] })
+    out({ type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user', content: agentNotice('wo-7', 'wo-1', 'Land the PR', "I'll wait for CI to finish.", true) } })
+    say('Noted: the PR helper waits on CI.')
+    result()
+    await release('wo-ci', 20_000)
+    appendFileSync(output, 'All checks were successful\n\n[exited with code 0]\n')
+    line({ type: 'attachment', attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: `<task-notification>\n<task-id>bwo1</task-id>\n<tool-use-id>wo-b1</tool-use-id>\n<output-file>${output}</output-file>\n<status>completed</status>\n<summary>Background command "Watch CI" completed (exit code 0)</summary>\n</task-notification>` } })
+    out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'wo-7', task_type: 'local_agent', description: 'Land the PR' }] })
+    out({ type: 'system', subtype: 'task_started', task_id: 'wo-7', tool_use_id: 'wo-1', description: 'Land the PR', task_type: 'local_agent', is_backgrounded: true })
+    line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'wo-s2', name: 'Bash', input: { command: 'gh pr merge 9 --squash', description: 'Merge PR 9' } }] } })
+    line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'wo-s2', content: 'Merged.' }] } })
+    await release('wo-done', 20_000)
+    line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Merged PR 9.' }] } })
+    out({ type: 'system', subtype: 'task_notification', task_id: 'wo-7', tool_use_id: 'wo-1', status: 'completed', output_file: '', summary: 'Merged PR 9.' })
+    out({ type: 'system', subtype: 'background_tasks_changed', tasks: [] })
+    out({ type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user', content: agentNotice('wo-7', 'wo-1', 'Land the PR', 'Merged PR 9.', false) } })
+    say(`<<reply ${m.topic}>>\nPR 9 is merged.\n${tag([{ id: m.topic, status: 'done' }])}`)
+    return result()
+  }
+  // An agent whose stop Claude Code marks as a wait only in the notice Claude gets (no command of its
+  // own the app knows of): its task_notification alone looks like its end. Claude then sends it a
+  // message (SendMessage), which wakes it, and its next stop is its end.
+  if (t.includes('agent says it waits')) {
+    const file = `${claudeHome}/projects/${process.cwd().replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}/subagents/agent-wn-4.jsonl`
+    mkdirSync(dirname(file), { recursive: true })
+    const line = (o: unknown) => appendFileSync(file, JSON.stringify({ timestamp: new Date().toISOString(), isSidechain: true, ...(o as object) }) + '\n')
+    tool('wn-1', 'Agent', { description: 'Run the evals', subagent_type: 'general-purpose', prompt: 'Run the evals and report the pass rate.', run_in_background: true })
+    toolResult('wn-1', 'Async agent launched successfully. agentId: wn-4')
+    line({ type: 'user', message: { content: 'Run the evals and report the pass rate.' } })
+    finish(m, 'Started the eval runner.', 'claude')
+    await release('wn-stop', 20_000)
+    line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Waiting on the eval run.\nIt takes about ten minutes.' }] } })
+    out({ type: 'system', subtype: 'task_notification', task_id: 'wn-4', tool_use_id: 'wn-1', status: 'completed', output_file: '', summary: 'Waiting on the eval run.\nIt takes about ten minutes.' })
+    await release('wn-notice', 20_000)
+    out({ type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user', content: agentNotice('wn-4', 'wn-1', 'Run the evals', 'Waiting on the eval run.\nIt takes about ten minutes.', true) } })
+    say('The eval runner waits on its run.')
+    result()
+    await release('wn-send', 20_000)
+    tool('wn-sm', 'SendMessage', { to: 'wn-4', summary: 'Report the pass rate', message: 'Report the pass rate when the run ends.' })
+    toolResult('wn-sm', 'Message sent to wn-4.')
+    line(agentLines.sent('Report the pass rate when the run ends.'))
+    say('Asked it for the pass rate.')
+    result()
+    await release('wn-done', 20_000)
+    out({ type: 'system', subtype: 'task_notification', task_id: 'wn-4', tool_use_id: 'wn-1', status: 'completed', output_file: '', summary: 'Pass rate 92%.' })
+    say(`<<reply ${m.topic}>>\nThe evals pass at 92%.\n${tag([{ id: m.topic, status: 'done' }])}`)
+    return result()
   }
   // A background agent's own background commands, as Claude Code 2.1 shows them: each one's
   // task_started (owned by the agent, its parent), but the end of the first reaches only the agent,

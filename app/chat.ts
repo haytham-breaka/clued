@@ -12,7 +12,7 @@ import type { Lang, Row } from './code.ts'
 import type { Kept, Step, Turn, Work } from './session.ts'
 import { ago, roleOf } from './panel.ts'
 import type { Agent } from './panel.ts'
-import { canContinue, currentTask, cutLabel, isQuiet, pulseOf, todosOf } from './tasks.ts'
+import { canContinue, currentTask, cutLabel, isQuiet, isWaiting, pulseOf, stateWord, todosOf } from './tasks.ts'
 import type { AgentTask, Todo } from './tasks.ts'
 import { clock, cronWords, jobMark, scheduleLine, stateLabel } from './scheduled.ts'
 import type { Job } from './scheduled.ts'
@@ -1091,7 +1091,7 @@ export function agentLines(a: Agent, about: Turn[], ctx: ChatCtx, width: number)
 
   // The agent, like a contact.
   out.push([])
-  const state = a.state === 'running' ? ` is working… ${secs(ctx.now - a.startedAt)}` : ` · ${a.state}${a.endedAt ? ` after ${secs(a.endedAt - a.startedAt)}` : ''}`
+  const state = isWaiting(a) ? ` is waiting on its background work · ${secs(ctx.now - a.waiting!.since)}` : a.state === 'running' ? ` is working… ${secs(ctx.now - a.startedAt)}` : ` · ${a.state}${a.endedAt ? ` after ${secs(a.endedAt - a.startedAt)}` : ''}`
   out.push([
     pad(1),
     a.asker ? { text: ' ✻ ', style: { bg: C.claude, fg: 231, bold: true } } : { text: ' ◇ ', style: { bg: C.magenta, fg: 16, bold: true } },
@@ -1140,6 +1140,12 @@ export function agentLines(a: Agent, about: Turn[], ctx: ChatCtx, width: number)
     const tag: Span = { text: ok ? (a.resultLabel ?? '✓ handed back to Claude') : '✕ failed', style: { fg: ok ? C.green : C.red, bold: true } }
     out.push(...bubble(body, Math.max(snug(body, max), cells(tag.text) + 1), IN, { fg: ok ? C.green : C.red }, undefined, undefined, tag))
     out.push([pad(IN + 2), { text: '⧉ copy', style: { fg: C.gray }, action: () => ctx.copy(a.result ?? '') }])
+  } else if (isWaiting(a)) {
+    // Its turn stopped with its own background work running: it resumes when that work reports.
+    const w = a.waiting!
+    live.push([pad(IN), { text: `◷ waiting on its own background work for ${ago(ctx.now - w.since)}: it goes on when that work reports.`, style: { fg: C.blue } }])
+    if (w.note) live.push([pad(IN + 2), { text: clip(`“${w.note}”`, width - 4 - IN), style: { fg: C.gray, italic: true } }])
+    out.push(...live)
   } else if (a.state === 'running') {
     // How long it has run, and how it is doing now: the tool it waits on, or its last step.
     const now = ctx.now
@@ -1204,8 +1210,8 @@ export function requestLines(req: Turn, info: RequestInfo, ctx: ChatCtx & { askS
   out.push(head)
   if (info.isStale) out.push([pad(2), { text: 'Claude said it still owes work here, but nothing is running on it right now. Ask for its status, or add to it below.', style: { fg: C.gray } }])
   for (const a of info.agents) {
-    const icon = a.state === 'running' ? '◐' : a.state === 'done' ? '✓' : a.state === 'failed' ? '✕' : '■'
-    out.push([pad(4), { text: `${icon} ◇ ${a.person ? `${a.person} (${roleOf(a.type)}) · ` : ''}${a.name}`, style: { fg: C.magenta }, action: () => ctx.openAgent(a.id) }, { text: `  ${a.state}`, style: { fg: C.faint } }])
+    const icon = isWaiting(a) ? '◷' : a.state === 'running' ? '◐' : a.state === 'done' ? '✓' : a.state === 'failed' ? '✕' : '■'
+    out.push([pad(4), { text: `${icon} ◇ ${a.person ? `${a.person} (${roleOf(a.type)}) · ` : ''}${a.name}`, style: { fg: C.magenta }, action: () => ctx.openAgent(a.id) }, { text: `  ${stateWord(a)}`, style: { fg: C.faint } }])
   }
   const rest = chatLines({ ...ctx, turns: info.turns, showMessage: t => info.keys.has(t.key), showPart: p => p.to.some(id => info.ids.includes(id)) }, width)
   const base = out.length

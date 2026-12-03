@@ -11,7 +11,7 @@ import type { SysEntry } from './system-jobs.ts'
 import { canRerun, shellName, shellState } from './shells.ts'
 import type { Shell } from './shells.ts'
 import type { Saved, Step, Turn, Work } from './session.ts'
-import { canContinue, currentTask, cutCause, cutLabel, pulseOf, workingFor } from './tasks.ts'
+import { canContinue, currentTask, cutCause, cutLabel, isWaiting, pulseOf, workingFor } from './tasks.ts'
 import { reviewRow, shownReviews } from './reviewing.ts'
 import type { Reviewing } from './reviewing.ts'
 import type { AgentTask, Pulse } from './tasks.ts'
@@ -61,6 +61,12 @@ export type Agent = {
   lastStepAt?: number
   /** Stopped mid-run because the Claude Code it ran in ended: by /reload, or otherwise. */
   cut?: 'reload' | 'exit'
+  /**
+   * Its turn stopped with background work of its own still running (a CI watch, a merge script, a
+   * Monitor): it is still on its work (state 'running') and resumes when that work reports. Since
+   * when, and its own words as it stopped.
+   */
+  waiting?: { since: number; note: string }
 }
 
 const NAMES = ['James', 'Jake', 'Maya', 'Leo', 'Nora', 'Omar', 'Zoe', 'Ravi', 'Lina', 'Theo', 'Ivy', 'Sami', 'Ezra', 'Mia', 'Hugo', 'Yara', 'Finn', 'Aria', 'Kai', 'Rosa']
@@ -94,7 +100,7 @@ export function who(a: Agent, all: Iterable<Agent>): string {
 /**
  * Who is on a message now: Claude (its turn is for it), then each running agent working for it, or for
  * a message of the same request (one merged into it), as "Maya", or "Maya · task 2" when it has several
- * tasks and this message is in that one; then "bg" for a background command Claude itself runs for it
+ * tasks and this message is in that one ("Maya · waiting" while it waits on its own background work); then "bg" for a background command Claude itself runs for it
  * (one an agent runs is that agent's work).
  */
 export function workersOf(m: MessageRef, main: { for: string[] } | undefined, agents: Agent[], messages: MessageRef[], shells: readonly Shell[] = []): string[] {
@@ -107,7 +113,8 @@ export function workersOf(m: MessageRef, main: { for: string[] } | undefined, ag
     if (a.state !== 'running' || !workingFor(a).some(k => group.has(k))) continue
     who(a, agents)
     const n = a.tasks.length > 1 ? a.tasks.findIndex(t => t.state === 'running' && t.for.some(k => group.has(k))) : -1
-    out.push(n >= 0 ? `${a.person} · task ${n + 1}` : a.person!)
+    // One waiting on its own background work is still on it: "Maya · waiting".
+    out.push(`${a.person}${n >= 0 ? ` · task ${n + 1}` : ''}${isWaiting(a) ? ' · waiting' : ''}`)
   }
   if (shells.some(s => s.state === 'running' && !s.by && s.for.some(k => group.has(k)))) out.push('bg')
   return out
@@ -115,6 +122,10 @@ export function workersOf(m: MessageRef, main: { for: string[] } | undefined, ag
 
 /** One thing in an agent's own chat: words it wrote, or a tool it used. */
 export type AgentEntry = { text: string } | { step: Step }
+
+/** The Agents header with some waiting on their own background work: "2 running · 1 waiting", shorter where it must be. */
+const waitingHead = (running: number, waiting: number, room: number) =>
+  [`${running} running · ${waiting} waiting`, `${running} run · ${waiting} waiting`, `${waiting} waiting`].filter((t, i) => running || i === 2).find(t => cells(t) <= room) ?? `${waiting} waiting`
 
 /** Finished agents stay listed this long. */
 const AGENT_KEEP_MS = 10 * 60 * 1000
@@ -822,14 +833,18 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     ], [{ text: leadNote, style: { fg: p.main?.pulse?.kind === 'quiet' || p.main?.pulse?.kind === 'you' ? C.yellow : p.main ? C.cyan : C.faint }, action: open }]))
     if (p.main) about(rows, p.main.for, p.main.last, false, open)
     own(0, 'main', leadMark)
-    const running = shownAgents.filter(a => a.state === 'running').length + (p.main ? 1 : 0)
+    // One waiting on its own background work (its turn stopped, its CI watch or merge script runs on)
+    // is still at work: counted apart, and listed with what it waits on.
+    const waitingN = shownAgents.filter(isWaiting).length
+    const running = shownAgents.filter(a => a.state === 'running' && !a.waiting).length + (p.main ? 1 : 0)
     for (const a of shownAgents) {
-      const icon = a.state === 'running' ? { t: '◐', fg: C.cyan } : a.state === 'done' ? { t: '✓', fg: C.green } : a.state === 'failed' ? { t: '✕', fg: C.red } : { t: '■', fg: C.gray }
+      const waits = isWaiting(a)
+      const icon = waits ? { t: '◷', fg: C.blue } : a.state === 'running' ? { t: '◐', fg: C.cyan } : a.state === 'done' ? { t: '✓', fg: C.green } : a.state === 'failed' ? { t: '✕', fg: C.red } : { t: '■', fg: C.gray }
       // The agent itself opens its own chat: what it was asked, what it did, what it handed back.
       const open = () => p.openAgent(a.id)
       const isOn = p.agentView === a.id
       // Running: the tool it waits on, else how long since its last step; quiet (yellow) after QUIET_MS.
-      const pulse = a.state === 'running' ? pulseOf(a, now) : undefined
+      const pulse = a.state === 'running' && !waits ? pulseOf(a, now) : undefined
       const tasks = a.tasks.length
       // Several tasks: how many run now (more than one), else how many it was given.
       const runningTasks = a.state === 'running' ? a.tasks.filter(t => t.state === 'running').length : 0
@@ -839,8 +854,10 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       // Else the short one, else (a tool) just how long; quiet always says so.
       const fits = (t: string) => named + 1 + cells(t) <= iw
       const notes = pulse ? [pulseText(pulse, now), pulseText(pulse, now, undefined, true), ago(now - pulse.since)] : []
+      // Waiting: says so, and for how long (its name shortens first); narrow, its ◷ says it waits.
+      const waited = waits ? ago(now - a.waiting!.since) : ''
       // Narrow: its mark says how it ended, the note only when.
-      const right = !pulse ? `${isNarrow ? '' : `${a.state} `}${ago(now - (a.endedAt ?? now))} ago` : pulse.kind === 'quiet' ? notes[0]! : notes.find(fits) ?? notes[2]!
+      const right = waits ? (isNarrow ? waited : `waiting ${waited}`) : !pulse ? `${isNarrow ? '' : `${a.state} `}${ago(now - (a.endedAt ?? now))} ago` : pulse.kind === 'quiet' ? notes[0]! : notes.find(fits) ?? notes[2]!
       const from = rows.length
       const agentMark: Span = { text: `${icon.t} `, style: { fg: icon.fg }, action: open }
       rows.push(row(iw, [
@@ -851,14 +868,16 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
         { text: taskNote, style: { fg: C.magenta, dim: a.state !== 'running' }, action: open },
         { text: slide(` · ${a.name}`, p.hscroll), style: { fg: C.gray, dim: a.state !== 'running' }, action: open },
         { text: a.isBackground ? ' bg' : '', style: { fg: C.faint } },
-      ], [{ text: right, style: { fg: pulse?.kind === 'quiet' ? C.yellow : pulse ? C.cyan : C.faint } }]))
-      const last = a.state === 'running' ? (a.last ? `${a.last}${a.steps > 1 ? ` (${a.steps} steps)` : ''}` : 'starting') : ''
+      ], [{ text: right, style: { fg: pulse?.kind === 'quiet' ? C.yellow : pulse ? C.cyan : waits ? C.blue : C.faint } }]))
+      const last = waits ? '' : a.state === 'running' ? (a.last ? `${a.last}${a.steps > 1 ? ` (${a.steps} steps)` : ''}` : 'starting') : ''
       if (tasks > 1) {
         // The task it is on (the newest running one, else the last it had); its messages are in its view.
         const n = currentTask(a)
         rows.push(row(iw, [{ text: '   ' }, { text: slide(`↳ task ${n + 1} of ${tasks}: ${a.tasks[n]!.title}`, p.hscroll), style: { fg: C.gray, dim: a.state !== 'running' }, action: open }]))
         about(rows, [], last, false, open)
       } else about(rows, a.for, last, a.state !== 'running', open)
+      // Waiting: its own words as it stopped ("waiting · I'll wait for CI to finish."), in its ◷'s color.
+      if (waits) rows.push(row(iw, [{ text: '   ' }, { text: slide(`waiting · ${a.waiting!.note || 'on its own background work'}`, p.hscroll), style: { fg: C.blue }, action: open }]))
       // Stopped by Claude Code's exit (a /reload): say so, and offer to go on. ▶ continue is on the
       // right, so it stays whole when the row is cut; where the words don't fit beside it, only what
       // stopped it (the ■ above says stopped), and a row cut even so shows whole once its mark is clicked.
@@ -868,13 +887,25 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
         const label = cells(cutLabel(a)) <= room ? cutLabel(a) : cutCause(a)
         rows.push(row(iw, [{ text: '   ' }, { text: label, style: { fg: C.gray }, action: open }], go))
       }
+      // Waiting: the background commands of its own it waits on, as under Background (a click opens one).
+      if (waits)
+        for (const { shell: s } of (p.shells ?? []).filter(x => x.shell.by === a.id && x.shell.state === 'running')) {
+          const go = () => p.openShell?.(s.id)
+          rows.push(row(iw, [
+            { text: '   ' },
+            { text: '◐ ', style: { fg: C.cyan }, action: go },
+            { text: slide(shellName(s, 80), p.hscroll), style: { fg: p.jobView === s.id ? C.cyan : undefined }, action: go },
+          ], [{ text: `${isNarrow ? '' : 'running '}${ago(now - s.startedAt)}`, style: { fg: C.cyan }, action: go }]))
+          const cmd = s.command.trim().split('\n')[0]!
+          if (cmd && s.description.trim()) rows.push(row(iw, [{ text: '     ' }, { text: slide(`$ ${cmd}`, p.hscroll), style: { fg: C.faint }, action: go }]))
+        }
       own(from, a.id, agentMark)
     }
     const stopped = shownAgents.filter(a => a.state === 'stopped' && a.cut).length
     sections.push({
       id: 'agents',
       cap: 12,
-      header: [row(width, [{ text: 'Agents', style: { bold: true, fg: C.magenta } }], [{ text: running ? `${running} working` : stopped ? `${stopped} stopped` : 'all done', style: { fg: running ? C.cyan : stopped ? C.gray : C.faint } }])],
+      header: [row(width, [{ text: 'Agents', style: { bold: true, fg: C.magenta } }], [{ text: waitingN ? waitingHead(running, waitingN, width - cells('Agents') - 1) : running ? `${running} working` : stopped ? `${stopped} stopped` : 'all done', style: { fg: running || waitingN ? C.cyan : stopped ? C.gray : C.faint } }])],
       rows,
       keys,
     })

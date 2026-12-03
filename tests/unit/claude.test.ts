@@ -28,7 +28,10 @@ const events = [
   { type: 'system', subtype: 'task_notification', task_id: 'b1', tool_use_id: 'u9', status: 'completed', output_file: '/tmp/b1.output', summary: 'Background command "Run tests" completed (exit code 0)' },
   // An agent's: its parent is the agent's task. And the set of live background tasks, after a change.
   { type: 'system', subtype: 'task_started', task_id: 'b2', tool_use_id: 'u8', description: 'Wait for CI', task_type: 'local_bash', is_backgrounded: true, owned_by_subagent: true, parent_task_id: 't1' },
-  { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 't1', task_type: 'local_agent' }, { task_id: 'b2', task_type: 'local_bash', parent_task_id: 't1' }, {}, null] },
+  // An agent that stopped its turn but has not ended: Claude Code's note ends its summary, or it waits on agents it started.
+  { type: 'system', subtype: 'task_notification', task_id: 't1', tool_use_id: 'a1', status: 'completed', summary: "I'll wait for CI.\nThis agent has not reported yet: it is waiting on its own background work.\n", summary_ends_in_waiting_note: true },
+  { type: 'system', subtype: 'task_notification', task_id: 't3', status: 'completed', summary: 'Started two helpers.', waiting_on_agents: true },
+  { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 't1', task_type: 'local_agent' }, { task_id: 'b2', task_type: 'local_bash', parent_task_id: 't1', description: 'Wait for CI' }, {}, null] },
   { type: 'system', subtype: 'background_tasks_changed' },
   { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hel' } } },
   { type: 'stream_event', parent_tool_use_id: 'a1', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'sub' } } },
@@ -46,6 +49,9 @@ const events = [
   // Claude Code's echo of a message it took in (--replay-user-messages); one without an id says nothing.
   { type: 'user', isReplay: true, uuid: 'u-1', message: { content: 'hi' } },
   { type: 'user', isReplay: true, message: { content: [{ type: 'text', text: 'hi' }] } },
+  // A turn Claude Code starts on a task notification: its text; one of yours that quotes one is only an echo.
+  { type: 'user', origin: { kind: 'task-notification' }, isReplay: true, uuid: 'u-n', message: { content: [{ type: 'text', text: '<task-notification>\n<task-id>t1</task-id>\n</task-notification>' }] } },
+  { type: 'user', isReplay: true, uuid: 'u-q', message: { content: 'what does <task-notification> mean?' } },
   // A scheduling call's result, with its structured form; a job firing (only "started" with a source counts).
   { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'Scheduled recurring job 72deb24a (Every minute).' }] }, tool_use_result: { id: '72deb24a', nextFireAt: 5 } },
   { type: 'user', parent_tool_use_id: 'a1', message: { content: [{ type: 'tool_result', tool_use_id: 'c2', content: 'Cancelled job 72deb24a.' }] }, tool_use_result: { id: '72deb24a' } },
@@ -110,9 +116,9 @@ test('Claude: spawns claude headless, reads every kind of event, writes messages
 
   const kinds = got.map(e => e.kind)
   assert.deepEqual(kinds, [
-    'init', 'init', 'status', 'status', 'task', 'task', 'task', 'task', 'task', 'task', 'task', 'task', 'task', 'live-tasks', 'text-delta', 'output-tokens',
+    'init', 'init', 'status', 'status', 'task', 'task', 'task', 'task', 'task', 'task', 'task', 'task', 'task', 'task', 'task', 'live-tasks', 'text-delta', 'output-tokens',
     'usage', 'text', 'tool', 'tool', 'auth-failed', 'agent-step', 'agent-text', 'tool-result', 'tool-result', 'tool-result',
-    'agent-tool-result', 'received', 'tool-result', 'agent-tool-result', 'fired', 'rate', 'rate', 'permission', 'permission', 'result', 'result', 'exit',
+    'agent-tool-result', 'received', 'notice', 'received', 'received', 'tool-result', 'agent-tool-result', 'fired', 'rate', 'rate', 'permission', 'permission', 'result', 'result', 'exit',
   ])
   const by = <K extends ClaudeEvent['kind']>(k: K, n = 0) => got.filter(e => e.kind === k)[n] as Extract<ClaudeEvent, { kind: K }>
   assert.deepEqual(by('init'), { kind: 'init', sessionId: 's9', model: 'm', cwd: '/tmp/w', commands: ['compact', '7'], permissionMode: 'plan' })
@@ -127,7 +133,11 @@ test('Claude: spawns claude headless, reads every kind of event, writes messages
   assert.deepEqual(by('task', 6), { kind: 'task', phase: 'updated', taskId: 'b1', isBackgrounded: true })
   assert.deepEqual(by('task', 7), { kind: 'task', phase: 'done', taskId: 'b1', toolUseId: 'u9', status: 'completed', text: 'Background command "Run tests" completed (exit code 0)', outputFile: '/tmp/b1.output' })
   assert.deepEqual(by('task', 8), { kind: 'task', phase: 'started', taskId: 'b2', toolUseId: 'u8', text: 'Wait for CI', type: 'local_bash', isBackgrounded: true, parentTaskId: 't1' })
-  assert.deepEqual(by('live-tasks'), { kind: 'live-tasks', ids: ['t1', 'b2'] })
+  assert.deepEqual(by('task', 9), { kind: 'task', phase: 'done', taskId: 't1', toolUseId: 'a1', status: 'completed', text: "I'll wait for CI.", isWaiting: true })
+  assert.deepEqual(by('task', 10), { kind: 'task', phase: 'done', taskId: 't3', status: 'completed', text: 'Started two helpers.', isWaiting: true })
+  assert.deepEqual(by('live-tasks'), { kind: 'live-tasks', ids: ['t1', 'b2'], tasks: [{ id: 't1', type: 'local_agent' }, { id: 'b2', type: 'local_bash', parentTaskId: 't1', description: 'Wait for CI' }] })
+  assert.deepEqual(by('notice'), { kind: 'notice', text: '<task-notification>\n<task-id>t1</task-id>\n</task-notification>' })
+  assert.equal(got.filter(e => e.kind === 'notice').length, 1)
   assert.deepEqual(by('text-delta'), { kind: 'text-delta', text: 'Hel' })
   assert.deepEqual(by('output-tokens'), { kind: 'output-tokens', tokens: 12 })
   assert.deepEqual(by('tool', 1), { kind: 'tool', tool: { id: 'u2', name: 'Read', input: {} } })

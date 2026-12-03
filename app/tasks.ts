@@ -25,6 +25,8 @@ export type AgentTask = {
   logAt?: number
   /** Its arrival was seen in the agent's own transcript. */
   isSeen?: boolean
+  /** When the run that covered it ended (a stop taken for an end is undone by it). */
+  endedAt?: number
 }
 
 export type Todo = { content: string; status: 'pending' | 'in_progress' | 'completed'; activeForm?: string }
@@ -100,6 +102,7 @@ export function agentIdOf(text: string | undefined, data?: unknown, strict = fal
 export function resume(a: Agent, at: number) {
   a.state = 'running'
   delete a.cut
+  delete a.waiting
   a.startedAt = at
   delete a.endedAt
   delete a.result
@@ -117,7 +120,8 @@ export function resume(a: Agent, at: number) {
  * that had finished, it continues it, and the task runs from now.
  */
 export function sendTask(a: Agent, input: Record<string, unknown>, at: number, forKeys: string[], toolId?: string): AgentTask {
-  const isBusy = a.state === 'running'
+  // One waiting on its own background work has stopped its turn: the message resumes it.
+  const isBusy = a.state === 'running' && !a.waiting
   const task: AgentTask = {
     title: taskTitle(input),
     text: messageText(input.message),
@@ -193,7 +197,7 @@ export function busyFor(agents: Iterable<Agent>, shells: readonly Shell[], now: 
 }
 
 /** A running background agent that has gone quiet: Claude can check on it and send it a message. */
-export const isQuiet = (a: Agent, now: number) => a.state === 'running' && a.isBackground && !!a.taskId && pulseOf(a, now).kind === 'quiet'
+export const isQuiet = (a: Agent, now: number) => a.state === 'running' && !a.waiting && a.isBackground && !!a.taskId && pulseOf(a, now).kind === 'quiet'
 
 /** Your message asking Claude to check on an agent that has gone quiet. */
 export const nudgeText = (a: Agent, name: string, quietFor: string) =>
@@ -203,8 +207,48 @@ export const nudgeText = (a: Agent, name: string, quietFor: string) =>
 export function endRun(a: Agent, state: 'done' | 'failed' | 'stopped', at: number) {
   a.state = state
   a.endedAt = at
-  for (const t of a.tasks) if (t.state === 'running') t.state = state
+  delete a.waiting
+  for (const t of a.tasks)
+    if (t.state === 'running') {
+      t.state = state
+      t.endedAt = at
+    }
 }
+
+// ---- Waiting on its own background work ------------------------------------------------
+
+/**
+ * The agent stopped its turn with background work of its own still running (a CI watch, a merge
+ * script, an eval run, a Monitor): Claude Code wakes it when that work reports, so it is still on
+ * its tasks. `note`: its own words as it stopped ("I'll wait for CI"). A stop the app took for an
+ * end (Claude Code's word that it waits came after) is undone: it and the tasks that run covered run on.
+ */
+export function wait(a: Agent, at: number, note: string) {
+  if (a.state !== 'running') {
+    const ended = a.endedAt
+    a.state = 'running'
+    delete a.endedAt
+    delete a.result
+    for (const t of a.tasks)
+      if (t.endedAt != null && t.endedAt === ended && t.state !== 'queued') {
+        t.state = 'running'
+        delete t.endedAt
+      }
+  }
+  a.waiting = { since: at, note: firstWords(note) }
+}
+
+/** Its stop note as a line: the first non-empty line, at most 200 characters. */
+const firstWords = (t: string) => preview(t.split('\n').map(x => x.trim()).find(Boolean) ?? '', 200)
+
+/** It waits on its own background work (its turn has stopped, its work runs on). */
+export const isWaiting = (a: Agent) => a.state === 'running' && !!a.waiting
+
+/** Where it stands, in words for Claude: "running", "waiting on its background work", "done"… */
+export const stateWords = (a: Agent) => (isWaiting(a) ? 'waiting on its background work' : a.state)
+
+/** Where it stands, in a word for a row: "waiting" for one waiting on its background work. */
+export const stateWord = (a: Agent) => (isWaiting(a) ? 'waiting' : a.state)
 
 /** The SendMessage that sent a task failed: the task failed, and an agent it alone was running for ends again. */
 export function sendFailed(a: Agent, toolId: string, at: number) {
@@ -313,7 +357,12 @@ export function agentsFromTurns(turns: Turn[]): Agent[] {
       for (const e of ends) {
         if (e.after !== n) continue
         const a = [...agents.values()].find(x => (e.taskId && x.taskId === e.taskId) || (e.toolUseId && x.id === e.toolUseId))
-        if (!a || a.state !== 'running') continue
+        if (!a || a.state !== 'running' || e.status === 'event') continue
+        // It only stopped its turn: its own background work runs on, and it with it.
+        if (e.isWaiting) {
+          wait(a, e.at, e.result ?? '')
+          continue
+        }
         ended(a, e.status === 'failed' ? 'failed' : e.status === 'killed' || e.status === 'stopped' ? 'stopped' : 'done', e.at)
         if (e.summary) a.result = e.summary
       }
