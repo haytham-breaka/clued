@@ -189,7 +189,7 @@ export class Btw {
     // Dimmed: Claude's words, but not a reply in the conversation. A side question that failed keeps
     // the words that came before (they were on screen), its error under them.
     const body: Line[] = [
-      ...(a.answer ? markdown(a.answer, bodyW, d.copy).map(l => l.map(s => ({ ...s, style: { ...s.style, fg: s.style?.bg != null ? s.style.fg : C.gray } }))) : []),
+      ...(a.answer ? markdown(a.answer, bodyW, d.copy).map(l => l.map(s => ({ ...s, style: { ...s.style, fg: s.style?.bg != null || s.link ? s.style?.fg : C.gray } }))) : []),
       ...(a.state === 'asking' ? [[{ text: `${d.spin} thinking about it aside…`, style: { fg: C.faint, italic: true } }]] : []),
       ...(a.state === 'failed' ? wrap([{ text: `✕ ${a.error}`, style: { fg: C.red } }], bodyW) : []),
     ]

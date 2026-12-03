@@ -1,5 +1,5 @@
 // Markdown to styled terminal lines: headings, lists, quotes, code blocks, tables,
-// inline `code`, **bold**, *italic*, [links](url). Enough for Claude's answers.
+// inline `code`, **bold**, *italic*, [links](url) and bare URLs (a click opens them: links.ts). Enough for Claude's answers.
 
 import { C, cells, clipLine, lineCells, pad, remember, wrap } from './text.ts'
 import type { Line, Span, Style } from './text.ts'
@@ -7,6 +7,7 @@ import { clean, hardWrap, highlight, K, langOf } from './code.ts'
 import { arabicMode, bidiLine, bidiMode, isRtl } from './bidi.ts'
 import { localPath } from './inline-images.ts'
 import { diffBlock, viewsKey } from './patch.ts'
+import { AUTOLINK, BARE_URL, isWebUrl, LINK, linkSpan, trimUrl } from './links.ts'
 
 /**
  * Images in markdown (inline-images.ts gives these): `image` lays out `![alt](src)` under its
@@ -39,8 +40,8 @@ let copyNow: ((text: string) => void) | undefined
 let openNow: ((path: string) => void) | undefined
 
 const INLINE = /(`+)([^`]+?)\1|\*\*([^*]+)\*\*|__([^_]+)__|(?<![\w*])\*([^*\s][^*]*?)\*(?!\w)|(?<!\w)_([^_\s][^_]*?)_(?!\w)|\[([^\]]+)\]\(([^)\s]+)\)|~~([^~]+)~~/
-/** Inline markdown, an image last (`!` before a link). */
-const INLINE_ALL = new RegExp(`${INLINE.source}|${IMAGE.source}`, 'g')
+/** Inline markdown, an image last (`!` before a link), then `<https://…>` and a bare URL. */
+const INLINE_ALL = new RegExp(`${INLINE.source}|${IMAGE.source}|${AUTOLINK.source}|(${BARE_URL.source})`, 'g')
 
 /** Inline markdown in one paragraph to spans. */
 export function inline(text: string, base: Style = {}): Span[] {
@@ -57,10 +58,26 @@ export function inline(text: string, base: Style = {}): Span[] {
     else if (m[3] != null || m[4] != null) out.push(...inline(m[3] ?? m[4]!, { ...base, bold: true }))
     else if (m[5] != null || m[6] != null) out.push(...inline(m[5] ?? m[6]!, { ...base, italic: true }))
     else if (m[7] != null) {
-      out.push({ text: m[7], style: { ...base, fg: C.blue, underline: true } })
-      if (m[8] !== m[7] && !/^#/.test(m[8]!)) out.push({ text: ` (${m[8]})`, style: { ...base, fg: C.gray } })
+      // A web link's title opens it, and so does its URL beside it; any other target is only shown.
+      const url = m[8]!
+      const web = isWebUrl(url)
+      out.push(web ? linkSpan(m[7], url, { ...base, ...LINK }, false) : { text: m[7], style: { ...base, ...LINK } })
+      if (url !== m[7] && !/^#/.test(url)) {
+        if (!web) out.push({ text: ` (${url})`, style: { ...base, fg: C.gray } })
+        else out.push({ text: ' (', style: { ...base, fg: C.gray } }, linkSpan(url, url, { ...base, fg: C.gray }), { text: ')', style: { ...base, fg: C.gray } })
+      }
     } else if (m[9] != null) out.push({ text: m[9], style: { ...base, dim: true } })
     else if (m[11] != null) out.push(...imageLink(m[10]!, m[11], base))
+    else {
+      // A URL: `<…>` drawn without its brackets; a bare one without the punctuation that ends its sentence.
+      const url = m[12] ?? trimUrl(m[13]!)
+      if (!isWebUrl(url)) out.push({ text: m[0], style: base })
+      else {
+        out.push(linkSpan(url, url, { ...base, ...LINK }))
+        const rest = m[12] != null ? '' : m[0].slice(url.length)
+        if (rest) out.push({ text: rest, style: base })
+      }
+    }
     at = m.index! + m[0].length
   }
   if (at < text.length) out.push({ text: text.slice(at), style: base })

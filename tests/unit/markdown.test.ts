@@ -17,7 +17,9 @@ describe('inline', () => {
     assert.equal(by('j')?.style?.italic, true)
     assert.equal(by('u')?.style?.bold, true)
     assert.equal(by('t')?.style?.underline, true)
-    assert.ok(by(' (https://example.com)'))
+    // The URL beside its title: gray, and a link too.
+    assert.equal(by('https://example.com')?.link, 'https://example.com')
+    assert.equal(by('https://example.com')?.style?.fg, 245)
     assert.ok(!spans.some(s => s.text === ' (#here)'))
     assert.equal(by('gone')?.style?.dim, true)
   })

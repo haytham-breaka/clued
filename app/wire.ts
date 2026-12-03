@@ -126,6 +126,7 @@ export const TERM_KEYS = [
   'CLUED_IMAGES',
   'CLUED_IMAGE_CELL',
   'CLUED_CLIPBOARD',
+  'CLUED_HYPERLINKS',
 ] as const
 
 /** The terminal's keys of an environment (those set), as a hello carries them. */

@@ -107,6 +107,7 @@ import type { Work } from './session.ts'
 import type { Agent, AgentEntry } from './panel.ts'
 import type { Kept, SessionInfo, Turn } from './session.ts'
 import { C, cellText, cells, charCells, clip, clipLine, fitHint, lineCells, markCells, pad, sgr, wrap } from './text.ts'
+import { hostOf, hyperlinks, onLinkClick, openUrl, osc8 } from './links.ts'
 import { ALIASES, commandEnd, menuNames, menuRows, styleHead, styleLaidHead } from './command.ts'
 import { bidiMode, bidiSpan, cursorCell, detectArabic, detectMode, hasRtl, holdColumns, indexAt, inputRow, LTR_BLANK, modeSequences, paragraphDir, setArabicMode, setBidiMode } from './bidi.ts'
 import type { Hint, Line, Span } from './text.ts'
@@ -522,6 +523,8 @@ const activeMs = Number(process.env.CLUED_ACTIVE_MS) || ACTIVE_MS
  */
 let termEnv: Record<string, string | undefined> = process.env
 let IS_WT = !!process.env.WT_SESSION
+/** The terminal takes OSC 8 hyperlinks: a link's cells carry one too (links.ts). */
+let HYPERLINKS = hyperlinks(process.env)
 /** Windows Terminal: this tab's id, ending its title as an invisible tag, so a click on a toast finds the tab. */
 let TAB_ID = IS_WT ? tabId(process.env.WT_SESSION!) : ''
 const folder = () => cwd.split('/').pop() || cwd
@@ -5448,6 +5451,20 @@ function openImage(path: string, name: string) {
   toast(`Opening ${name}…`)
 }
 
+/**
+ * A link in Claude's words, clicked: it opens in the default browser, and the status line says so; when
+ * it can't, it says why and the link goes on the clipboard, to paste in a browser.
+ */
+function openLink(url: string) {
+  interop()
+  const host = hostOf(url)
+  void openUrl(urlOpener(url, process.platform, IS_WSL)).then(r => {
+    if (r.ok) toast(`↗ opened ${host}`)
+    else copyText(url, `Couldn't open ${host}: ${r.error}. The link is on your clipboard.`)
+  })
+}
+onLinkClick(openLink)
+
 /** Images and diagrams in Claude's replies, drawn in the chat (inline-images.ts); a click opens one. */
 const inlineImages = new InlineImages({ hint: () => hintOnce('diagrams'), onChange: () => draw(), open: path => openImage(path, 'the image'), size: () => ({ cols: width(), rows: height() }) })
 /** The kitty keyboard protocol, where the terminal has it: ⌥⌫ apart from ⌫ (keys.ts). */
@@ -5788,8 +5805,9 @@ function lineText(line: Line, w: number, row: number, x: number): string {
   for (const sp of clipLine(line, w).map(bidiSpan)) {
     const cw = cells(sp.text)
     if (sp.action && cw) regions.push({ row, x0: x + used + 1, x1: x + used + cw, action: sp.action })
-    // An image's cells it is already drawn in: stepped over, not wiped.
-    s += sgr(sp.style) + (sp.image?.skip ? `\x1b[${cw}C` : edges && sp.edge ? sp.text.replace(' ', LTR_BLANK) : sp.text)
+    // An image's cells it is already drawn in: stepped over, not wiped. A link's: its hyperlink too, in no cells.
+    const text = sp.image?.skip ? `\x1b[${cw}C` : edges && sp.edge ? sp.text.replace(' ', LTR_BLANK) : sp.text
+    s += sgr(sp.style) + (HYPERLINKS && sp.link && cw ? osc8(sp.link, text) : text)
     used += cw
   }
   return s + sgr() + ' '.repeat(Math.max(0, w - used))
@@ -7738,6 +7756,7 @@ function takeTerminal(t: Term, ask = true) {
   setArabicMode(detectArabic(t.env))
   BIDI_SEQ = modeSequences(t.env)
   IS_WT = !!t.env.WT_SESSION
+  HYPERLINKS = hyperlinks(t.env)
   TAB_ID = IS_WT ? tabId(t.env.WT_SESSION!) : ''
   keyProto.leave()
   keyProto = new KeyProtocol({ write: s => out.write(s), mode: keysMode(t.env), ...(t.isLocal ? { proc: process } : {}) })

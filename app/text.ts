@@ -18,9 +18,10 @@ export type Style = {
  * `ltr`: kept left to right inside right-to-left text (inline code). `units`: the span is drawn
  * reordered (bidi.ts), and these are its cells' characters as written; `rtl`: its paragraph reads
  * right to left, so its line goes on the right. `image`: the span's cells are row `row` of an image
- * (inline-images.ts); `skip`: it is on screen already, so the frame steps over its cells.
+ * (inline-images.ts); `skip`: it is on screen already, so the frame steps over its cells. `link`: the
+ * URL it opens (links.ts), for the terminal's own hyperlink (OSC 8).
  */
-export type Span = { text: string; style?: Style; action?: () => void; noCopy?: boolean; ltr?: boolean; units?: Unit[]; rtl?: boolean; edge?: boolean; image?: { id: string; row: number; skip?: boolean } }
+export type Span = { text: string; style?: Style; action?: () => void; noCopy?: boolean; ltr?: boolean; units?: Unit[]; rtl?: boolean; edge?: boolean; image?: { id: string; row: number; skip?: boolean }; link?: string }
 export type Line = Span[]
 
 export const C = {

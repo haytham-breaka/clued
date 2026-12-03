@@ -78,3 +78,5 @@ Where Enter picks or starts something rather than sends (the game, `/setup`, the
 Drag over the chat or the input box to select text; it's copied when you let go. A double-click selects a word, a path or a URL. With text selected, Ctrl+C copies it again and Esc drops it. In the input box, typing or Backspace replaces the selection.
 
 To select across the panel too, hold ⌥ (Option) in iTerm2 or Shift in Windows Terminal: the terminal then selects instead of the app.
+
+A click on a link in Claude's words opens it in your browser; a drag over it still selects its text.

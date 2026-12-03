@@ -94,6 +94,19 @@ describe('btw', () => {
     assert.equal(cleanAnswer('a <clued>{"open'), 'a')
   })
 
+  test('a link in the answer keeps its blue and opens on a click; the rest is dimmed', () => {
+    const { btw, sides } = harness()
+    const a = btw.ask('where?', { sessionId: '', model: '', cwd: CWD, after: '' })
+    sides[0]!.emit({ kind: 'text', text: 'See https://example.com/x.' })
+    sides[0]!.emit(result(''))
+    const spans = btw.lines(a, 60, draw).flat()
+    const link = spans.find(s => s.link)!
+    assert.equal(link.text, 'https://example.com/x')
+    assert.equal(link.style?.fg, 75)
+    assert.ok(link.action)
+    assert.equal(spans.find(s => s.text.startsWith('See'))?.style?.fg, 245)
+  })
+
   test('failures: an error result, an empty one, an exit before answering', () => {
     const { btw, sides } = harness()
     const at = { sessionId: '', model: '', cwd: CWD, after: '' }
