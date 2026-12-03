@@ -21,6 +21,11 @@ export type Topic = {
   answerGuessed?: true
   /** While it waits on you: the messages (keys) whose reply asked, so the others in the topic don't show ✋. */
   askedBy?: string[]
+  /**
+   * You dismissed it from Not started: Claude no longer owes it, whatever its tags say, until a message
+   * of yours joins it again.
+   */
+  dropped?: true
   updatedAt: number
 }
 

@@ -349,6 +349,12 @@ export type PanelCtx = {
   topicTitle?: (id: string) => string | undefined
   startRequest?: (m: MessageRef) => void
   /**
+   * ✕ on a Not started row: you dropped that request (Claude is told with your next message). While
+   * `justDropped` is set, the section says so under its rows, with undo.
+   */
+  dropRequest?: (m: MessageRef) => void
+  justDropped?: { undo: () => void }
+  /**
    * The PRs you are reviewing (every one opened with /review, till marked done): `here` the
    * repositories this folder is (others are named with theirs); a click opens one, `✓ done` (on the
    * row under the pointer, `hover`, in place of its note) takes it off the list.
@@ -400,6 +406,8 @@ function stamp(at: number, now: number): string {
 }
 
 const mark = { claude: '⏳', progress: '▶', me: '✋', done: '✓', failed: '✕', none: '○', lost: '⚠' } as const
+/** A message whose request you dismissed from Not started: done, but not answered. */
+const DROPPED = '⊘'
 const markFg = { claude: C.cyan, progress: C.cyan, me: C.yellow, done: C.faint, failed: C.red, none: C.faint, lost: C.red } as const
 
 /** What the marks of your messages mean (the ? in their header). A click anywhere on it closes it. */
@@ -414,6 +422,7 @@ function legendLines(width: number, close: () => void): Line[] {
     item(mark.me, markFg.me, 'waiting on you'),
     item(mark.done, C.gray, 'done'),
     item(mark.failed, markFg.failed, 'failed'),
+    item(DROPPED, C.faint, 'dismissed: you dropped it'),
     item(mark.none, C.gray, 'not answered'),
     item('⚠', C.red, 'reply lost'),
     row(width, [{ text: '  ↩ ', style: { fg: C.faint }, action: close }, { text: 'replied  ', style: { fg: C.gray }, action: close }, { text: '↻ ', style: { fg: C.faint }, action: close }, { text: 'status', style: { fg: C.gray }, action: close }]),
@@ -540,6 +549,14 @@ function slide(text: string, n: number): string {
   let i = 0
   while (i < chars.length && skipped < n) skipped += cells(chars[i++]!)
   return '‹' + chars.slice(i).join('')
+}
+
+/** Under Not started, a few seconds after a dismissal: "dismissed: Claude is told with your next message · undo". */
+function dropLine(width: number, undo: () => void): Line {
+  const words: Span[] = [{ text: '  dismissed: ', style: { fg: C.gray } }, { text: 'Claude is told with your next message', style: { fg: C.faint } }]
+  const end: Span[] = [{ text: ' · ', style: { fg: C.faint } }, { text: 'undo', style: { fg: C.cyan, bold: true }, action: undo }]
+  const w = [...words, ...end].reduce((n, sp) => n + cells(sp.text), 0)
+  return w <= width ? row(width, [...words, ...end]) : row(width, words, end.map(sp => ({ ...sp, text: sp.text.trimStart() })))
 }
 
 /** How long something has waited, in its largest unit: "40s", "12m", "3h", "2d". */
@@ -1008,24 +1025,31 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     ...(p.main?.for ?? []).flatMap(k => [k, p.turnOf(k)?.aboutRequest ?? '']),
   ])
   const idle = notStarted(messages, onIt)
-  if (idle.length)
+  if (idle.length || p.justDropped)
     sections.push({
       id: 'notstarted',
       cap: 5,
-      header: [row(width, [{ text: 'Not started', style: { bold: true, fg: C.yellow } }], [{ text: String(idle.length), style: { fg: C.yellow, bold: true } }])],
+      header: [row(width, [{ text: 'Not started', style: { bold: true, fg: C.yellow } }], idle.length ? [{ text: String(idle.length), style: { fg: C.yellow, bold: true } }] : [])],
       rows: idle.map(m => {
         const open = () => p.openRequest(m.turn)
+        const drop = p.dropRequest ? () => p.dropRequest!(m) : undefined
         const title = (m.homeId && p.topicTitle?.(m.homeId)) || (m.topicId && p.topicTitle?.(m.topicId)) || preview(m.turn.text, 200)
         return row(iw, [
+          // ✕ on the left drops it, as on a question waiting on you.
+          ...(drop ? [{ text: ' ✕', style: { fg: C.gray }, action: drop }] : []),
           { text: ' ▷ ', style: { fg: C.yellow }, action: open },
           ...imageSpans(slide(title, p.hscroll), imagesOf(m.turn), undefined, open),
         ], [
           // Claude idle: ▶ start begins it now. Claude busy: + queue sends it to wait its turn (Claude reads
-          // it at its next step).
-          ...(p.startRequest ? [p.isWorking ? { text: '+ queue', style: { fg: C.gray }, action: () => p.startRequest!(m) } : { text: '▶ start', style: { fg: C.cyan }, action: () => p.startRequest!(m) }, ...(isNarrow ? [] : [{ text: ' ' }])] : []),
+          // it at its next step). ✕ dismiss beside it (narrow, the ✕ on the left alone), then how long.
+          ...(p.startRequest ? [p.isWorking ? { text: '+ queue', style: { fg: C.gray }, action: () => p.startRequest!(m) } : { text: '▶ start', style: { fg: C.cyan }, action: () => p.startRequest!(m) }] : []),
+          ...(drop && !isNarrow ? [{ text: '✕ dismiss', style: { fg: C.gray }, action: drop }] : []),
           ...(isNarrow ? [] : [{ text: waited(now - m.updatedAt), style: { fg: C.faint }, action: open }]),
-        ])
+        ].flatMap((sp: Span, i) => (i ? [{ text: ' ' }, sp] : [sp])))
       }),
+      // Just dropped: it left the list; for a few seconds, what happens next and undo (kept whole at the
+      // right when the words don't fit).
+      ...(p.justDropped ? { footer: [dropLine(width, p.justDropped.undo)] } : {}),
     })
 
   // ---- Your recent messages: in progress, then in queue, then the rest newest first.
@@ -1061,7 +1085,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
         }
         const line = row(iw, [
           { text: isOn ? '▸' : isPicked ? '›' : ' ', style: { fg: isPicked ? C.yellow : C.blue, bold: true }, action: open },
-          { text: m.active ? (p.spin ?? mark[m.state]) : mark[m.state], style: { fg: markFg[m.state] }, action: chain },
+          { text: m.active ? (p.spin ?? mark[m.state]) : m.dropped ? DROPPED : mark[m.state], style: { fg: m.dropped ? C.faint : markFg[m.state] }, action: chain },
           { text: ' ', action: open },
           ...imageSpans(slide(preview(m.turn.text, 200), p.hscroll), imagesOf(m.turn), { dim: m.state === 'done' && !isOn && !isPicked, bold: isOn || isPicked, fg: isOn ? C.blue : isPicked ? C.yellow : undefined }, open),
         ], [{ text: m.state === 'lost' ? 'reply lost' : m.active ? busyNote : m.queued ? 'in queue' : m.stale ? 'waiting' : isNarrow ? (m.event === 'replied' ? '↩' : m.event === 'status' ? '↻' : '') : `${m.event === 'replied' ? '↩ ' : m.event === 'status' ? '↻ ' : ''}${stamp(m.updatedAt, now)}`, style: { fg: m.state === 'lost' ? C.red : m.active || m.queued ? C.cyan : C.faint }, action: open }])

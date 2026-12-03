@@ -1278,7 +1278,8 @@ export function agentLines(a: Agent, about: Turn[], ctx: ChatCtx, width: number)
 
 // ---- Inside a request: its whole chain ---------------------------------------------------
 
-export type RequestInfo = { state: string; mark: string; isStale: boolean; ids: string[]; agents: Agent[]; turns: Turn[]; keys: ReadonlySet<string> }
+/** `dropped`: you dismissed it from Not started (whether Claude was told yet), and bringing it back. */
+export type RequestInfo = { state: string; mark: string; isStale: boolean; ids: string[]; agents: Agent[]; turns: Turn[]; keys: ReadonlySet<string>; dropped?: { isTold: boolean; restore: () => void } }
 
 /**
  * One request's story: where it stands (with "ask for status" while it is not done), the agents on it,
@@ -1286,11 +1287,16 @@ export type RequestInfo = { state: string; mark: string; isStale: boolean; ids: 
  */
 export function requestLines(req: Turn, info: RequestInfo, ctx: ChatCtx & { askStatus: () => void }, width: number): { lines: Line[]; anchors: Record<string, number>; owners: string[] } {
   const out: Line[] = [[]]
-  const head: Span[] = [pad(2), { text: `${info.mark} ${info.state}`, style: { bold: true, fg: info.isStale ? C.gray : info.state === 'done' ? C.green : C.cyan } }]
+  const head: Span[] = [pad(2), { text: `${info.mark} ${info.state}`, style: { bold: true, fg: info.isStale || info.dropped ? C.gray : info.state === 'done' ? C.green : C.cyan } }]
   const replies = info.turns.reduce((n, t) => n + (t.parts ?? []).filter(p => p.to.some(id => info.ids.includes(id))).length, 0)
   head.push({ text: `  ·  ${replies} repl${replies === 1 ? 'y' : 'ies'}${info.agents.length ? ` · ${info.agents.length} agent${info.agents.length === 1 ? '' : 's'}` : ''}`, style: { fg: C.gray } })
-  if (info.state !== 'done') head.push({ text: '   ' }, { text: ' ask for status ', style: { inverse: true, fg: C.yellow }, action: ctx.askStatus })
+  if (info.dropped) head.push({ text: '   ' }, { text: ' ↺ restore ', style: { inverse: true, fg: C.cyan }, action: info.dropped.restore })
+  else if (info.state !== 'done') head.push({ text: '   ' }, { text: ' ask for status ', style: { inverse: true, fg: C.yellow }, action: ctx.askStatus })
   out.push(head)
+  if (info.dropped) {
+    const why = info.dropped.isTold ? 'Claude was told to drop it. ↺ restore lists it again; ▶ start there asks Claude to do it after all.' : 'Claude is told with your next message. ↺ restore lists it again, and Claude never hears of it.'
+    out.push(...wrap([{ text: `You dismissed it from Not started: ${why}`, style: { fg: C.gray } }], Math.max(10, width - 4)).map(l => [pad(2), ...l]))
+  }
   if (info.isStale) out.push([pad(2), { text: 'Claude said it still owes work here, but nothing is running on it right now. Ask for its status, or add to it below.', style: { fg: C.gray } }])
   for (const a of info.agents) {
     const icon = isWaiting(a) ? '◷' : a.state === 'running' ? '◐' : a.state === 'done' ? '✓' : a.state === 'failed' ? '✕' : '■'

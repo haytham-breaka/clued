@@ -65,6 +65,16 @@ export function deletedPrompt(id: string, text: string): string {
   return `The user deleted their message ${id} (“${preview(text, 60)}”) before you read it: ignore it. Don't answer it, act on it or mention it.`
 }
 
+/**
+ * The line your next message carries for requests you dismissed from Not started: Claude drops them
+ * (`id`, the topic; `title`, its name or the message's start).
+ */
+export function droppedNote(drops: { id: string; title: string }[]): string {
+  const many = drops.length > 1
+  const list = drops.map(d => `${d.id} (“${preview(d.title, 60)}”)`).join(', ')
+  return `The user dismissed their request${many ? 's' : ''} ${list}: don't do that work, and stop reporting ${many ? 'them' : 'it'} as owed (tag ${many ? 'them' : 'it'} "done").`
+}
+
 /** The topic id a deletedPrompt() is about (the session file has only its text), or undefined. */
 export function deletedAsked(text: string): string | undefined {
   return text.match(/^The user deleted their message (T\d+) \(/)?.[1]
@@ -289,6 +299,8 @@ export type MessageRef = {
   active?: boolean
   stale?: boolean
   queued?: boolean
+  /** Done because you dismissed it from Not started, not because Claude finished it (shown ⊘). */
+  dropped?: boolean
   /** The topic it lives in now (the one it merged into, when it did). */
   homeId?: string
   /** When it last moved, and how: you sent it, Claude replied to it, or its status changed. */
@@ -468,7 +480,8 @@ export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, li
     const guessed = !!topic?.answerGuessed && live.isWorking
     const isBusy = live.busy.has(turn.key) || (!!topic && busyTopics.has(topic.id)) || guessed
     // "claude" after a settled tag means Claude still owes work: an "OK, I'll do it" is not done.
-    const owes = !!topic && !topic.isProvisional && topic.status === 'claude'
+    // One you dismissed from Not started is owed no more, whatever Claude's tags said since.
+    const owes = !!topic && !topic.isProvisional && topic.status === 'claude' && !topic.dropped
     const reply = replyId ? partById.get(replyId) : undefined
     // A topic waiting on you shows ✋ on the messages whose reply asked (askedBy). Boards from before
     // that: a follow-up merged in waits only if its own latest reply asks something.
@@ -495,7 +508,8 @@ export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, li
     const later = state === 'done' && reply && questionOf(reply.part.text) ? answeredLater.get(turn.key) : undefined
     const after = later && reply && (indexOf.get(later.turn)! - indexOf.get(reply.turn)! || later.index - reply.index) > 0
     const settledBy = after ? { id: later!.id, text: later!.part.text } : undefined
-    messages.push({ turn, topicId, state, replyId, ...(reply ? { replyText: reply.part.text } : {}), ...(settledBy ? { settledBy } : {}), updatedAt, event, ...(active ? { active } : {}), ...(stale ? { stale } : {}), ...(queued ? { queued } : {}), ...(topic ? { homeId: topic.id } : {}) })
+    const dropped = state === 'done' && !!topic?.dropped
+    messages.push({ turn, topicId, state, replyId, ...(reply ? { replyText: reply.part.text } : {}), ...(settledBy ? { settledBy } : {}), updatedAt, event, ...(active ? { active } : {}), ...(stale ? { stale } : {}), ...(queued ? { queued } : {}), ...(dropped ? { dropped } : {}), ...(topic ? { homeId: topic.id } : {}) })
   })
   // What is being worked on first, then what waits in queue (oldest first: Claude takes them in
   // order), then what Claude still owes with nothing on it ("waiting"), then the rest by newest

@@ -262,6 +262,8 @@ export function settleTurn(board: Board, answer: string, now: number, opts: { fl
       // guessed to answer) unless the tag settles that topic itself.
       const stillAsks = !touched.has(into.id) && (into.status === 'me' || !!into.answerGuessed)
       into.messageKeys.push(...topic.messageKeys)
+      // A request you dismissed and wrote about again is yours again.
+      delete into.dropped
       if (!raisedNow.has(into.id)) fresh.set(into.id, [...(fresh.get(into.id) ?? []), ...topic.messageKeys])
       drop(topic)
       if (stillAsks && entry.status !== 'me') held.add(into.id)

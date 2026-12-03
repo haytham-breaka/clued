@@ -49,8 +49,8 @@ import { canRerun, newShells, onShellCall, onShellLevel, onShellResult, onShells
 import type { Job } from './scheduled.ts'
 import { claudeCodeOwn, entryMark, SYSTEM_LOOK_MS, SystemJobs } from './system-jobs.ts'
 import type { SysEntry } from './system-jobs.ts'
-import { assignParts, deletedPrompt, hasMarks, inbox, isForYou, lostRepliesPrompt, matches, partId, partPrints, questionOf, questionsOf, readByTime, shownSoFar, splitAnswer, stripMarks } from './inbox.ts'
-import type { Inbox, PartRef } from './inbox.ts'
+import { assignParts, deletedPrompt, droppedNote, hasMarks, inbox, isForYou, lostRepliesPrompt, matches, partId, partPrints, questionOf, questionsOf, readByTime, shownSoFar, splitAnswer, stripMarks } from './inbox.ts'
+import type { Inbox, MessageRef, PartRef } from './inbox.ts'
 import { Claude } from './claude.ts'
 import { choice, currentAt, effortLabel, move, newPicker, parseModels, pickerLines, shiftEffort } from './models.ts'
 import type { Model, Picker } from './models.ts'
@@ -795,6 +795,64 @@ function dismiss(partIds: string[]) {
   keep()
   toast(hit.length > 1 ? `Dismissed ${hit.length} questions. Claude won't wait for them.` : 'Dismissed. Claude won\'t wait for an answer.')
   draw()
+}
+
+/**
+ * The request you dismissed from Not started last, while "dismissed … · undo" shows under it: the row
+ * it was, and whether a ▶ start of it was taken out of the queue (undo queues it again).
+ */
+let dropJust: { id: string; at: number; m: MessageRef; unqueued: boolean } | null = null
+const dropShown = () => (dropJust && Date.now() - dropJust.at < UNDO_MS ? dropJust : null)
+
+/** A ▶ start the panel sent (startRequest): the words it sends for a request. */
+const startText = (m: MessageRef) => `Please start on ${m.topicId ?? `“${preview(m.turn.text, 60)}”`} now.`
+
+/**
+ * ✕ on a Not started row: you drop the request. It counts as done (⊘), whatever Claude's tags say,
+ * until you write about it again; your next message tells Claude (S.kept.drops). A ▶ start of it still
+ * in queue is taken out (or, too late for that, Claude is told to ignore it).
+ */
+function dropRequest(m: MessageRef) {
+  const id = m.homeId ?? m.topicId
+  const topic = id ? S.kept.board.topics.find(t => t.id === id) : undefined
+  if (!topic || topic.dropped) return
+  const now = Date.now()
+  S.kept.board = { ...S.kept.board, topics: S.kept.board.topics.map(t => (t === topic ? { ...t, dropped: true as const, updatedAt: now } : t)) }
+  S.kept.drops = [...(S.kept.drops ?? []).filter(x => x !== topic.id), topic.id]
+  const starts = S.turns.filter(t => t.queued && !t.isDone && t.delivery === 'sent' && !t.deleted && !!t.aboutRequest && topic.messageKeys.includes(t.aboutRequest) && /^Please start on .+ now\.$/.test(t.text))
+  for (const t of starts) unsend(t, true)
+  dropJust = { id: topic.id, at: now, m, unqueued: starts.length > 0 }
+  logSend('drop', { topic: topic.id, ...(starts.length ? { unqueued: starts.length } : {}) })
+  keep()
+  setTimeout(() => draw(), UNDO_MS + 50)
+  draw()
+}
+
+/**
+ * A dismissed request back under Not started: undo (while it shows), or ↺ restore in its view. Not
+ * told yet, Claude never hears of it; told already, ▶ start asks Claude to do it after all.
+ */
+function restoreRequest(id: string, owed = true) {
+  const topic = S.kept.board.topics.find(t => t.id === id)
+  if (!topic?.dropped) return
+  const { dropped: _, ...back } = topic
+  // Claude may have settled it as done since it was told: it is owed again (`owed`; a message about it
+  // leaves that to Claude's reply).
+  S.kept.board = { ...S.kept.board, topics: S.kept.board.topics.map(t => (t === topic ? { ...back, status: owed && back.status === 'done' ? ('claude' as const) : back.status, updatedAt: Date.now() } : t)) }
+  if (S.kept.drops?.includes(id)) S.kept.drops = S.kept.drops.filter(x => x !== id)
+  if (dropJust?.id === id) dropJust = null
+  logSend('undrop', { topic: id })
+  keep()
+  draw()
+}
+
+/** undo under Not started: the request you just dismissed is back, its ▶ start in queue again too. */
+function undoDrop() {
+  const d = dropShown()
+  if (!d) return
+  dropJust = null
+  restoreRequest(d.id)
+  if (d.unqueued && S.isWorking) submit(startText(d.m), { about: d.m.turn.key })
 }
 
 function keep() {
@@ -2880,9 +2938,12 @@ function requestInfo(req: Turn): RequestInfo {
   const turns = S.turns.filter(t => keys.has(t.key) || t.followUp?.some(k => keys.has(k)) || t.parts?.some(p => p.to.some(id => ids.has(id))))
   const agents = [...S.agents.values()].filter(a => a.for.some(k => keys.has(k)))
   const ref = S.box.messages.find(m => m.turn === req)
-  const state = ref?.active ? 'in progress' : ref?.queued ? 'in queue' : ref?.stale ? 'waiting for Claude' : ({ claude: 'waiting', progress: 'in progress', me: 'needs you', done: 'done', failed: 'failed', none: 'not answered', lost: 'reply lost' } as const)[ref?.state ?? 'claude']
-  const mark = ref?.active ? SPIN[S.spinAt % SPIN.length]! : ({ claude: '⏳', progress: '▶', me: '✋', done: '✓', failed: '✕', none: '○', lost: '⚠' } as const)[ref?.state ?? 'claude']
-  return { state, mark, isStale: !!ref?.stale, ids: [...ids], agents, turns, keys }
+  const state = ref?.active ? 'in progress' : ref?.queued ? 'in queue' : ref?.stale ? 'waiting for Claude' : ref?.dropped ? 'dismissed' : ({ claude: 'waiting', progress: 'in progress', me: 'needs you', done: 'done', failed: 'failed', none: 'not answered', lost: 'reply lost' } as const)[ref?.state ?? 'claude']
+  const mark = ref?.active ? SPIN[S.spinAt % SPIN.length]! : ref?.dropped ? '⊘' : ({ claude: '⏳', progress: '▶', me: '✋', done: '✓', failed: '✕', none: '○', lost: '⚠' } as const)[ref?.state ?? 'claude']
+  // Dismissed from Not started: whether Claude knows yet, and ↺ restore.
+  const home = ref?.dropped ? (ref.homeId ?? ref.topicId) : undefined
+  const dropped = home ? { isTold: !S.kept.drops?.includes(home), restore: () => restoreRequest(home) } : undefined
+  return { state, mark, isStale: !!ref?.stale, ids: [...ids], agents, turns, keys, ...(dropped ? { dropped } : {}) }
 }
 
 // ---- Inside a scheduled job ------------------------------------------------------------
@@ -4090,7 +4151,11 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
     // Without a quote it is a guess: if the reply's tag doesn't take it up, the question is open again.
     const guess = !quoted.length ? { answerGuessed: true as const } : {}
     S.kept.board = { ...S.kept.board, topics: S.kept.board.topics.map(t => (t.status === 'me' && answered.has(t.id) ? { ...t, status: 'claude' as const, updatedAt: now, ...guess } : t)) }
-    if (from) sentFrom.set(turn, { from, reopens: asked.filter(t => answered.has(t.id)).map(t => t.id), heard: [...(S.kept.heard ?? [])], dismissed: [...dismissed] })
+    if (from) sentFrom.set(turn, { from, reopens: asked.filter(t => answered.has(t.id)).map(t => t.id), heard: [...(S.kept.heard ?? [])], dismissed: [...dismissed], drops: [...(S.kept.drops ?? [])] })
+    // Written inside a request you dismissed: it is yours again (Claude isn't told to drop it).
+    const inDropped = opts.about ?? at.about
+    const home = inDropped ? S.kept.board.topics.find(t => t.dropped && t.messageKeys.includes(inDropped)) : undefined
+    if (home) restoreRequest(home.id, false)
     const raised = raiseTopic(S.kept.board, { text, key: turn.key, replyTo: null }, now)
     turn.topicId = raised.topicId
     hidden = flatBrief(raised.board, raised.topicId, reply?.quotes ?? [])
@@ -4163,6 +4228,13 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
       hidden += `\nThe user dismissed your question${dismissed.length > 1 ? 's' : ''} on ${dismissed.join(', ')} without answering: don't wait for an answer, and ask again only if it still matters.`
       dismissed = []
     }
+    // Requests you dismissed from Not started (and haven't brought back): Claude drops them.
+    const drops = (S.kept.drops ?? []).flatMap(id => {
+      const t = S.kept.board.topics.find(x => x.id === id)
+      return t?.dropped ? [{ id, title: t.title }] : []
+    })
+    if (drops.length) hidden += `\n${droppedNote(drops)}`
+    if (S.kept.drops) delete S.kept.drops
     if (S.kept.heard?.length) {
       hidden += `\nSince your last reply the user reacted: ${S.kept.heard.map(h => h.text).join('; ')}. Mention it only if it matters.`
       S.kept.heard = []
@@ -4522,7 +4594,7 @@ function putBack(text: string, from: From) {
  * What a message you wrote changed as it went to Claude Code, to undo if it is taken back: where it
  * was written, the questions it answered, and the reactions and dismissals its note carried.
  */
-const sentFrom = new WeakMap<Turn, { from: From; reopens: string[]; heard: NonNullable<Kept['heard']>; dismissed: string[] }>()
+const sentFrom = new WeakMap<Turn, { from: From; reopens: string[]; heard: NonNullable<Kept['heard']>; dismissed: string[]; drops: string[] }>()
 
 /** Your newest message: a turn you wrote and sent (not a reaction, a command or the app's own). */
 const lastSent = () => S.turns.findLast(t => sentFrom.has(t))
@@ -4592,6 +4664,8 @@ function withdraw(turn: Turn, back = true): From {
   delete S.kept.links[turn.key]
   if (S.kept.images?.[turn.key]) S.kept.images = Object.fromEntries(Object.entries(S.kept.images).filter(([k]) => k !== turn.key))
   dismissed = [...was.dismissed, ...dismissed]
+  const drops = [...new Set([...was.drops, ...(S.kept.drops ?? [])])]
+  if (drops.length) S.kept.drops = drops
   S.kept.heard = [...was.heard, ...(S.kept.heard ?? [])]
   if (back) {
     putBack(turn.text, was.from)
@@ -4607,9 +4681,10 @@ function withdraw(turn: Turn, back = true): From {
  * Code can drop a message from its queue (its cancel_async_message control request): then Claude
  * never sees it. When that comes too late (Claude Code took it in meanwhile), or this Claude Code
  * can't, the message is already Claude's: the app tells Claude, in a short note sent right behind
- * it, to ignore it. Either way it shows as deleted and leaves the panel.
+ * it, to ignore it. Either way it shows as deleted and leaves the panel. `quiet`: no toast (the
+ * Not started section says what happened).
  */
-function unsend(turn: Turn) {
+function unsend(turn: Turn, quiet = false) {
   const claude = S.claude
   if (turn.delivery !== 'sent' || turn.deleting || turn.deleted || !turn.uuid || !turn.topicId || !claude) return
   turn.deleting = true
@@ -4631,7 +4706,8 @@ function unsend(turn: Turn) {
     // Nothing more to do on it, for Claude or for you.
     S.kept.board = { ...S.kept.board, topics: S.kept.board.topics.map(t => (t.id === turn.topicId ? { ...t, status: 'done' as const, updatedAt: Date.now() } : t)) }
     keep()
-    toast(cancelled ? 'Deleted. Claude Code dropped it before Claude read it.' : 'Deleted. It had reached Claude Code, so Claude was told to ignore it.')
+    if (!quiet) toast(cancelled ? 'Deleted. Claude Code dropped it before Claude read it.' : 'Deleted. It had reached Claude Code, so Claude was told to ignore it.')
+    else draw()
   })
   draw()
 }
@@ -5864,7 +5940,9 @@ function paint() {
         next: nextUnread,
         topicTitle: id => S.kept.board.topics.find(t => t.id === id)?.title,
         // Asks Claude, visibly, to start on it now: sent as part of that request.
-        startRequest: m => submit(`Please start on ${m.topicId ?? `“${preview(m.turn.text, 60)}”`} now.`, { about: m.turn.key }),
+        startRequest: m => submit(startText(m), { about: m.turn.key }),
+        dropRequest,
+        ...(dropShown() ? { justDropped: { undo: undoDrop } } : {}),
         ...(prs.list.length ? { reviews: { list: prs.list, byClaude: prs.byClaude, here: reposOf(remotes, reviewing, (S.sessionId && lastCwd(cwd, S.sessionId)) || cwd), open: (url: string) => openReview(url), done: reviewDone } } : {}),
         artifacts: (() => {
           const just = artJust()
@@ -5985,7 +6063,7 @@ function paint() {
         { text: '← back', style: { fg: C.cyan, bold: true }, action: closeAgent },
         { text: ' ', style: {} },
         { text: ` ▣ Request ${req.topicId ?? ''} `, style: { bg: C.blue, fg: 16, bold: true } },
-        { text: ` ${reqInfo.mark} ${reqInfo.state}  `, style: { fg: reqInfo.isStale ? C.gray : C.cyan, bold: true } },
+        { text: ` ${reqInfo.mark} ${reqInfo.state}  `, style: { fg: reqInfo.isStale || reqInfo.dropped ? C.gray : C.cyan, bold: true } },
         ...messageLink(req, 50),
       ]
     : inside

@@ -177,6 +177,11 @@ export type Kept = {
    * session never gets them. `id`: the message reacted to (as in `reactions`).
    */
   heard?: { id: string; emoji: string; text: string }[]
+  /**
+   * Requests you dismissed from Not started (topic ids) that Claude hasn't been told about yet: your
+   * next message tells it to drop them. Kept like `heard`.
+   */
+  drops?: string[]
   /** Reply parts you have read (`<turn key>:<index>`). */
   read?: string[]
   /** Their fingerprints (partPrints in inbox.ts): a part read stays read if its id changes. */

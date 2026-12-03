@@ -183,7 +183,7 @@ describe('not started', () => {
       await app.send('please do it later')
       let s = await app.waitFor('Not started')
       assert.match(rowOf(s, 'Not started'), /Not started +1│/)
-      assert.match(rowOf(s, '▷ Topic T1'), /▷ Topic T1 +▶ start \d+s│/)
+      assert.match(rowOf(s, '▷ Topic T1'), /✕ ▷ Topic T1 +▶ start ✕ dismiss \d+s│/)
       // A click opens its request.
       await app.click('Topic T1', { area: 'panel' })
       s = await app.waitFor('▣ Request T1')
@@ -225,7 +225,7 @@ describe('not started', () => {
       // Claude busy with another message: it can't start now.
       await app.send('hold on')
       // Once Claude is on its step (its "Slow work"): until then the panel's rows still move, under the click.
-      s = await app.waitFor(s => /▷ Topic T1 +\+ queue \d+s│/.test(s) && s.includes('Slow work'))
+      s = await app.waitFor(s => /▷ Topic T1 +\+ queue ✕ dismiss \d+s│/.test(s) && s.includes('Slow work'))
       assert.ok(!rowOf(s, '▷ Topic T1').includes('▶ start'))
       await app.click('+ queue', { area: 'panel' })
       // Claude is still on "hold on": the start request waits in queue until Claude Code takes it in.
