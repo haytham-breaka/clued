@@ -11,6 +11,8 @@ clued -c               # continue this folder's last session
 clued --resume         # pick a session
 clued --resume <id>    # open that session
 clued --model opus     # any other flag goes to claude
+clued --permission-mode auto                   # start in a permission mode
+clued --allow-dangerously-skip-permissions     # bypass permissions joins Shift+Tab's modes
 clued setup            # install the optional extras, each after a y
 clued feedback [text]  # report a bug or suggest an idea: a preview, then GitHub's new-issue page opens for you to submit
 ```

@@ -636,10 +636,63 @@ describe('app', () => {
       await app.waitFor('⏵⏵ accept edits on (shift+tab to cycle)')
       app.keys('BTab')
       await app.waitFor('⏸ plan mode on')
-      // Only the modes Claude Code started in or reported join the cycle: back to the default.
+      // Auto comes next, as in Claude Code, though the session didn't start in it.
+      app.keys('BTab')
+      await app.waitFor('⏵⏵ auto mode on')
+      // No bypass without its launch flag: back to the default.
       app.keys('BTab')
       await app.waitFor('default mode: asks before edits')
-      assert.match(app.read('claude.log'), /"subtype":"set_permission_mode","mode":"plan"/)
+      const log = app.read('claude.log')
+      assert.match(log, /"subtype":"set_permission_mode","mode":"plan"/)
+      assert.match(log, /"subtype":"set_permission_mode","mode":"auto"/)
+      assert.doesNotMatch(log, /"mode":"bypassPermissions"/)
+    }))
+
+  test('launched with --allow-dangerously-skip-permissions, bypass joins the cycle and shows with no status event', () =>
+    withApp({ args: ['--allow-dangerously-skip-permissions'] }, async app => {
+      await app.waitFor('default mode: asks before edits and commands')
+      // Passed through to Claude Code.
+      assert.match(app.read('claude.log'), /"--allow-dangerously-skip-permissions"/)
+      for (const row of ['accept edits on', 'plan mode on', 'auto mode on']) {
+        app.keys('BTab')
+        await app.waitFor(row)
+      }
+      // Claude Code says yes and sends no status event: its answer alone moves the mode row.
+      app.keys('BTab')
+      await app.waitFor('⏵⏵ bypass permissions on (shift+tab to cycle)')
+      app.keys('BTab')
+      await app.waitFor('default mode: asks before edits')
+    }))
+
+  test('a mode Claude Code refuses: its reason in a toast, and Shift+Tab passes it by after', () =>
+    withApp({ env: { FAKE_NO_AUTO: '1' } }, async app => {
+      await app.waitFor('default mode: asks before edits and commands')
+      app.keys('BTab')
+      await app.waitFor('accept edits on')
+      app.keys('BTab')
+      await app.waitFor('plan mode on')
+      app.keys('BTab')
+      await app.waitFor('Claude Code can\'t switch to auto mode: Cannot set permission mode to auto')
+      assert.match(app.screen(), /⏸ plan mode on/)
+      // From plan, the next is the default now; auto isn't asked for again.
+      app.keys('BTab')
+      await app.waitFor('default mode: asks before edits')
+      for (const row of ['accept edits on', 'plan mode on', 'default mode: asks']) {
+        app.keys('BTab')
+        await app.waitFor(row)
+      }
+      assert.equal(app.read('claude.log').split('"mode":"auto"').length - 1, 1)
+    }))
+
+  test('a mode switch Claude Code never answers: a toast says so, and the mode stays', () =>
+    withApp({ env: { FAKE_MODE_SILENT: '1' } }, async app => {
+      await app.waitFor('default mode: asks before edits and commands')
+      app.keys('BTab')
+      await app.waitFor('Claude Code didn\'t answer the switch to accept edits.')
+      assert.match(app.screen(), /default mode: asks before edits/)
+      // Not refused: it is asked for again.
+      app.keys('BTab')
+      await app.waitFor(() => app.read('claude.log').split('"mode":"acceptEdits"').length - 1 === 2)
     }))
 
   test('the status line gets the folder Claude Code is in now, and the project folder', () =>

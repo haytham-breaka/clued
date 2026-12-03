@@ -21,7 +21,7 @@ Back to the [README](../README.md) · [Using clued](usage.md) · [Commands](comm
 | Ctrl+N | next unread reply |
 | Ctrl+O | show or hide Claude's steps |
 | Tab | while Claude works on a message of yours: your newest message in queue (or in its hold) goes into that work at once (`↪ add to current`); one just added there that Claude hasn't read yet goes back to wait for a turn of its own (`↪ send as its own turn instead`). See [Sending while Claude works](usage.md#sending-while-claude-works). With the command list open, Tab picks the command |
-| Shift+Tab | next permission mode (default, accept edits, plan, and bypass or auto when you started in it), shown under the status line |
+| Shift+Tab | next permission mode, shown under the status line: default, accept edits, plan, auto, then bypass permissions when Claude Code was launched with `--allow-dangerously-skip-permissions` or `--dangerously-skip-permissions` (clued passes both through: `clued --allow-dangerously-skip-permissions`), and any other mode the session started in (`clued --permission-mode <mode>`) or Claude Code reported. A mode Claude Code refuses (auto when your account doesn't have it, say) shows its reason in a toast and is skipped for the rest of the session; a switch it doesn't answer within 3 s says so in a toast |
 | ↑ in an empty box | take back your last message to edit, while Claude hasn't read it: in its hold time, in queue, or queued in Claude Code. Its text, images and reply come back in the box. Once Claude has it, ↑ goes to earlier messages |
 | ↑ / ↓ | move between rows of a long message; from the top row, earlier messages |
 | Ctrl+← / Ctrl+→, Alt+← / Alt+→ (⌥← / ⌥→) | jump words |

@@ -1390,9 +1390,16 @@ createInterface({ input: process.stdin }).on('line', line => {
       }
     }
     if (e.request?.subtype === 'get_settings') answer({ effective: {}, applied: { model, effort } })
-    if (e.request?.subtype === 'set_permission_mode') {
-      out({ type: 'control_response', response: { subtype: 'success', request_id: e.request_id, response: { mode: e.request.mode } } })
-      out({ type: 'system', subtype: 'status', status: null, permissionMode: e.request.mode })
+    // As a real Claude Code (2.1.334) does: the answer names the mode, then a status event says it,
+    // except for bypassPermissions, which gets none. FAKE_NO_AUTO=1: an account without auto mode.
+    // FAKE_MODE_SILENT=1: a Claude Code that never answers.
+    if (e.request?.subtype === 'set_permission_mode' && !process.env.FAKE_MODE_SILENT) {
+      const mode = e.request.mode
+      if (mode === 'auto' && process.env.FAKE_NO_AUTO) refuse('Cannot set permission mode to auto', 'auto_mode_unavailable')
+      else {
+        answer({ mode })
+        if (mode !== 'bypassPermissions') out({ type: 'system', subtype: 'status', status: null, permissionMode: mode })
+      }
     }
     return
   }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Claude } from '../../app/claude.ts'
+import { Claude, NOT_RUNNING } from '../../app/claude.ts'
 import type { Answer, ClaudeEvent } from '../../app/claude.ts'
 import { choice, currentAt, effortLabel, efforts, move, newPicker, parseModels, pickerLines, shiftEffort } from '../../app/models.ts'
 import { lineCells } from '../../app/text.ts'
@@ -142,6 +142,8 @@ createInterface({ input: process.stdin }).on('line', l => {
   else if (r.subtype === 'set_model') out({ type: 'control_response', response: { subtype: 'error', request_id: id, error: "Model '" + r.model + "' not found", error_code: 'not_found' } })
   else if (r.subtype === 'apply_flag_settings') out({ type: 'control_response', response: { subtype: 'success', request_id: id } })
   else if (r.subtype === 'get_settings') out({ type: 'control_response', response: { subtype: 'error', request_id: id } })
+  else if (r.subtype === 'set_permission_mode' && r.mode === 'auto') out({ type: 'control_response', response: { subtype: 'error', request_id: id, error: 'Cannot set permission mode to auto', error_code: 'auto_mode_unavailable' } })
+  else if (r.subtype === 'set_permission_mode') out({ type: 'control_response', response: { subtype: 'success', request_id: id, response: { mode: r.mode } } })
 }).on('close', () => process.exit(0))
 `)
 writeFileSync(join(dir, 'claude'), `#!/bin/sh\nexec node ${JSON.stringify(fake)} "$@"\n`)
@@ -162,7 +164,11 @@ test('Claude: setModel, setEffort and settings send their control requests and g
   assert.deepEqual(await ask(d => claude.setModel('nope', d)), { ok: false, error: "Model 'nope' not found", code: 'not_found' })
   assert.deepEqual(await ask(d => claude.setEffort('low', d)), { ok: true, response: {} })
   assert.deepEqual(await ask(d => claude.settings(d)), { ok: false, error: 'Claude Code refused' })
+  // set_permission_mode: the mode in effect, or Claude Code's reason and code.
+  assert.deepEqual(await ask(d => claude.setMode('bypassPermissions', d)), { ok: true, response: { mode: 'bypassPermissions' } })
+  assert.deepEqual(await ask(d => claude.setMode('auto', d)), { ok: false, error: 'Cannot set permission mode to auto', code: 'auto_mode_unavailable' })
   claude!.close()
   await exited
-  assert.deepEqual(await ask(d => claude.setModel('sonnet', d)), { ok: false, error: 'Claude Code is not running' })
+  assert.deepEqual(await ask(d => claude.setModel('sonnet', d)), { ok: false, error: 'Claude Code is not running', code: NOT_RUNNING })
+  assert.deepEqual(await ask(d => claude.setMode('plan', d)), { ok: false, error: 'Claude Code is not running', code: NOT_RUNNING })
 })

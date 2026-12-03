@@ -51,7 +51,7 @@ import { claudeCodeOwn, entryMark, SYSTEM_LOOK_MS, SystemJobs } from './system-j
 import type { SysEntry } from './system-jobs.ts'
 import { assignParts, deletedPrompt, droppedNote, hasMarks, inbox, isForYou, lostRepliesPrompt, matches, partId, partPrints, questionOf, questionsOf, readByTime, shownSoFar, splitAnswer, stripMarks } from './inbox.ts'
 import type { Inbox, MessageRef, PartRef } from './inbox.ts'
-import { Claude } from './claude.ts'
+import { Claude, NO_ANSWER, NOT_RUNNING } from './claude.ts'
 import { choice, currentAt, effortLabel, move, newPicker, parseModels, pickerLines, shiftEffort } from './models.ts'
 import type { Model, Picker } from './models.ts'
 import { imageSpans, openerFor } from './images.ts'
@@ -3678,8 +3678,7 @@ function onEvent(e: ClaudeEvent) {
       }
       S.model = e.model
       S.commands = e.commands
-      S.permissionMode = e.permissionMode
-      if (e.permissionMode) seenModes.add(e.permissionMode)
+      modeIs(e.permissionMode)
       break
     case 'text-delta':
       if (t) t.live += e.text
@@ -3911,8 +3910,7 @@ function onEvent(e: ClaudeEvent) {
       notifyWait(`perm:${e.requestId}`, `Claude wants to use ${e.tool} · ${folder()}`, preview(String(e.input.description ?? e.input.command ?? e.input.file_path ?? e.input.url ?? ''), 200))
       break
     case 'mode':
-      S.permissionMode = e.mode
-      seenModes.add(e.mode)
+      modeIs(e.mode)
       statusSoon()
       break
     case 'ask': {
@@ -4998,8 +4996,19 @@ function statusSoon() {
 setInterval(() => refreshStatus(), 15_000).unref()
 // ---- Permission mode ------------------------------------------------------------------
 
-/** The modes Shift+Tab goes through: Claude Code's three, plus any it started in or reported (bypass, auto…). */
+/** The modes Claude Code started in, reported, or switched to: they stay in the cycle. */
 const seenModes = new Set<string>()
+/** The modes Claude Code refused this session (auto off for this account…): Shift+Tab passes them by. */
+const refusedModes = new Set<string>()
+/** Claude Code was launched so that bypassPermissions can be turned on (clued passes these flags through). */
+const mayBypass = () => passArgs.includes('--allow-dangerously-skip-permissions') || passArgs.includes('--dangerously-skip-permissions')
+/** A mode Claude Code is in now: it can be, so it joins the cycle again. */
+function modeIs(mode: string) {
+  S.permissionMode = mode
+  if (!mode) return
+  seenModes.add(mode)
+  refusedModes.delete(mode)
+}
 const MODE_ORDER = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions', 'dontAsk']
 const MODES: Record<string, { label: string; fg: number }> = {
   default: { label: '⏵ default mode: asks before edits and commands', fg: C.gray },
@@ -5009,12 +5018,42 @@ const MODES: Record<string, { label: string; fg: number }> = {
   bypassPermissions: { label: '⏵⏵ bypass permissions on', fg: C.red },
   dontAsk: { label: '⏵⏵ don\'t ask on', fg: C.red },
 }
+/**
+ * The modes Shift+Tab goes through, as in Claude Code: default, accept edits, plan, auto; bypass when
+ * Claude Code was launched with its flag; any other it started in or reported. Not one it refused.
+ */
+function cycleModes(): string[] {
+  return MODE_ORDER.filter(m => m === 'default' || (!refusedModes.has(m) && (['acceptEdits', 'plan', 'auto'].includes(m) || seenModes.has(m) || (m === 'bypassPermissions' && mayBypass()))))
+}
 function cycleMode() {
   if (!S.claude) return toast('Claude Code is not running.')
-  const modes = MODE_ORDER.filter(m => ['default', 'acceptEdits', 'plan'].includes(m) || seenModes.has(m))
+  const modes = cycleModes()
   const next = modes[(modes.indexOf(S.permissionMode || 'default') + 1) % modes.length]!
-  S.claude.setMode(next)
+  switchMode(next)
 }
+/**
+ * Asks Claude Code for `mode`. Its answer names the mode in effect (shown at once: bypass sends no
+ * status event); a refusal shows Claude Code's reason, and the mode leaves the cycle for this session.
+ */
+function switchMode(mode: string) {
+  const claude = S.claude
+  if (!claude) return toast('Claude Code is not running.')
+  const name = modeName(mode)
+  claude.setMode(mode, r => {
+    if (S.claude !== claude) return
+    if (r.ok) {
+      modeIs(typeof r.response?.mode === 'string' && r.response.mode ? r.response.mode : mode)
+      statusSoon()
+      return draw()
+    }
+    if (r.code === NO_ANSWER) return toast(`Claude Code didn't answer the switch to ${name}.`)
+    if (r.code === NOT_RUNNING) return toast('Claude Code is not running.')
+    if (mode !== 'default') refusedModes.add(mode)
+    toast(`Claude Code can't switch to ${name}: ${r.error}`)
+  })
+}
+/** A mode in words, for a toast: "auto mode", "bypass permissions"… */
+const modeName = (mode: string) => ({ default: 'default mode', acceptEdits: 'accept edits', plan: 'plan mode', auto: 'auto mode', bypassPermissions: 'bypass permissions', dontAsk: 'don\'t ask' } as Record<string, string>)[mode] ?? `${mode} mode`
 /**
  * The line under the status line, as in Claude Code: the permission mode, and how to change it. On
  * its right, quietly, the update notice (update.ts), when there is one: at screen row `row`, the
@@ -6606,7 +6645,7 @@ function localCtx(): LocalCtx {
     permissionMode: S.permissionMode,
     setMode: mode => {
       if (!S.claude) start(S.sessionId || undefined)
-      S.claude!.setMode(mode)
+      switchMode(mode)
     },
     send: text => sendTyped(text),
     sessionId: S.sessionId,

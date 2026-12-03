@@ -72,6 +72,9 @@ export type Hello = {
 
 /** A control request's answer: Claude Code's response, or why there is none (`code`: Claude Code's error_code). */
 export type Answer = { ok: true; response: any } | { ok: false; error: string; code?: string }
+/** The app's own codes on an Answer that never came from Claude Code: no answer in time, or no Claude Code. */
+export const NO_ANSWER = 'clued_no_answer'
+export const NOT_RUNNING = 'clued_not_running'
 
 export type Usage = { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
 
@@ -144,9 +147,14 @@ export class Claude {
     this.write({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: '', ...(uuid ? { uuid } : {}) }, sent)
   }
 
-  /** default, acceptEdits, plan, bypassPermissions…: Claude Code answers with a status event. */
-  setMode(mode: string) {
-    this.write({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'set_permission_mode', mode } })
+  /**
+   * default, acceptEdits, plan, auto, bypassPermissions…: `done` gets Claude Code's answer, whose
+   * `mode` is the one in effect now (it may differ from the one asked for), or why it refused
+   * (auto not on this account, bypass not launched with its flag…; `code` is its error_code).
+   * A status event often follows, but not for every mode (none for bypassPermissions).
+   */
+  setMode(mode: string, done: (r: Answer) => void = () => {}) {
+    this.control({ subtype: 'set_permission_mode', mode }, 3000, done)
   }
 
   /**
@@ -223,8 +231,8 @@ export class Claude {
       done(r)
     }
     this.answers.set(id, r => end(r?.subtype === 'success' ? { ok: true, response: r.response ?? {} } : { ok: false, error: String(r?.error ?? 'Claude Code refused'), ...(r?.error_code ? { code: String(r.error_code) } : {}) }))
-    setTimeout(() => end({ ok: false, error: 'no answer from Claude Code' }), ms).unref()
-    if (!this.proc.stdin.writable) return end({ ok: false, error: 'Claude Code is not running' })
+    setTimeout(() => end({ ok: false, error: 'no answer from Claude Code', code: NO_ANSWER }), ms).unref()
+    if (!this.proc.stdin.writable) return end({ ok: false, error: 'Claude Code is not running', code: NOT_RUNNING })
     this.write({ type: 'control_request', request_id: id, request })
   }
 

@@ -53,6 +53,8 @@ clued new              # a new session in this folder
 clued -c               # continue this folder's last session
 clued --resume         # pick a session
 clued --model opus     # any other flag goes to claude
+clued --permission-mode auto                   # start in a permission mode
+clued --allow-dangerously-skip-permissions     # bypass permissions joins Shift+Tab's modes
 clued ls               # the sessions running in the background
 clued --account work   # a session as another Claude account (/login add adds one)
 ```
