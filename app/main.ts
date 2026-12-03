@@ -39,7 +39,7 @@ import {
 import { writeAtomic } from './atomic.ts'
 import { agentLines, chatLines, heldLines, jobLines, requestLines, revealPart, shellLines, stepLabel, systemLines } from './chat.ts'
 import type { ChatCtx, TurnCache } from './chat.ts'
-import { answer, answeredInput, askLines, DISMISSED, newAsk, pick } from './ask.ts'
+import { answer, answeredInput, askLines, current as askNow, DISMISSED, newAsk, otherHint, pick, takesTyped, typedOther } from './ask.ts'
 import type { Ask } from './ask.ts'
 import type { RequestInfo } from './chat.ts'
 import { cancelText, jobMark, jobName, jobsFromTurns, newJobs, onCall, onExit, onFire, onResult, shownJobs, stateLabel, tick } from './scheduled.ts'
@@ -5172,6 +5172,7 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
   }
   // Claude's question
   const ask = perm ? undefined : S.asks[0]
+  if (ask) syncAsk(ask)
   if (ask) L.push(...askLines(ask, w, { pick: n => pickAsk(n), send: () => sendAsk(), dismiss: () => dismissAsk() }))
   // /model's card
   if (S.modelPicker) {
@@ -5282,6 +5283,7 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
     : sysE ? h('Ask Claude about this entry', ', or to change it', back)
     : shell ? h('Ask Claude about this command', '', back)
     : writing ? h('Write your reply', ': nothing is posted until you post it', ['Enter keeps it as a draft', 6], ['Esc cancels', 8])
+    : ask?.other ? { lead: [{ text: otherHint(ask, inner), keep: 9 }], tips: [{ text: 'Enter sends', keep: 3 }, { text: 'Esc dismisses the question', keep: 8 }] }
     : ask ? { lead: [{ text: 'Pick an answer above', keep: 9 }, { text: ', or type your own here', keep: 6 }], tips: [{ text: 'Enter sends', keep: 3 }, { text: 'Esc dismisses the question', keep: 8 }] }
     : S.reviewBack && !S.agentView && !S.requestView && !S.jobView ? h(`Message Claude about PR #${S.reviewBack.pr.number} …`, '', ['/ commands', 5], ['Esc back to the review', 7])
     : S.isWorking ? { ...h('Claude is working…', ' you can still send messages', ['Esc interrupts', 8], ['Ctrl+G to play', 7]), gap: ' ' }
@@ -6038,20 +6040,38 @@ function answerPermission(allow: boolean) {
   draw()
 }
 
+/** What was in the box when the card last looked (by question): new text there is choosing ✎ Other. */
+let askSeen = ''
+
+/** Typing in the box while Claude's question is open chooses ✎ Other on it (ask.ts typedOther). */
+function syncAsk(a: Ask) {
+  const seen = `${a.requestId}\n${a.at}\n${S.text}`
+  if (seen === askSeen) return
+  askSeen = seen
+  if (S.text.trim()) typedOther(a)
+}
+
+/** A number or a click on the card: an option, or ✎ Other, which gives the input box the keys. */
 function pickAsk(n: number) {
   const a = S.asks[0]
-  if (a) pick(a, n)
+  if (a) {
+    syncAsk(a)
+    if (pick(a, n) && a.other && n === askNow(a).options.length) S.artFocus = false
+  }
   draw()
 }
 
-/** Enter on Claude's question: what's typed in the box is the answer, else the options picked on the card. */
+/** Enter on Claude's question: the options picked on the card, and what's typed in the box when ✎ Other is chosen (or nothing is picked). */
 function sendAsk() {
   const a = S.asks[0]
   if (!a) return
+  syncAsk(a)
   const typed = S.text.trim()
+  const used = !!typed && takesTyped(a)
   const r = answer(a, typed)
   if (r === 'empty') return toast('Pick an option, or type your own answer.')
-  if (typed) {
+  if (r === 'type') return toast('Type your answer in the box, or pick one of the options.')
+  if (used) {
     S.text = ''
     S.cursor = 0
   }
@@ -6521,7 +6541,9 @@ function keyIn(k: string) {
   if (S.permissions.length && (k === 'y' || k === 'Y' || k === 'n' || k === 'N')) return answerPermission(k.toLowerCase() === 'y')
   // Claude's question: a number picks an option, unless you are typing your own answer.
   const asking = !S.permissions.length && S.asks.length > 0 && !S.search
-  if (asking && !S.text && /^[1-9]$/.test(k)) return pickAsk(Number(k) - 1)
+  // Once ✎ Other is the one answer, the keys are the box's: digits too.
+  const ownWords = asking && S.asks[0]!.other && !askNow(S.asks[0]!).multiSelect
+  if (asking && !S.text && !ownWords && /^[1-9]$/.test(k)) return pickAsk(Number(k) - 1)
 
   const items = menuItems()
   switch (k) {

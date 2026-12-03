@@ -158,6 +158,52 @@ describe('app', () => {
       assert.deepEqual(d.response.response, { behavior: 'deny', message: 'The user dismissed the question without answering it.' })
     }))
 
+  test('AskUserQuestion: ✎ Other, by number or click, takes your own words as the answer to that question', () =>
+    withApp({ height: 44 }, async app => {
+      const answers = () => app.claudeLog().filter(e => e.type === 'control_response').at(-1).response.response.updatedInput.answers
+      await app.send('offer choices please')
+      let s = await app.waitFor('❓ Claude asks')
+      assert.match(s, /3  ○ ✎ Other  type your own answer/)
+      assert.match(s, /1–3 or click to choose, or just type your own answer, then Enter\./)
+      // Its number: the box takes the answer, and says whose it is. Digits are the box's now.
+      app.type('3')
+      s = await app.waitFor('3  ● ✎ Other')
+      await app.waitFor('Your answer to “Database”…')
+      app.keys('Enter')
+      await app.waitFor('Type your answer in the box, or pick one of the options.')
+      await app.send('2 servers of MySQL')
+      s = await app.waitFor('question 2 of 2')
+      assert.match(s, /✓ Database: 2 servers of MySQL/)
+      assert.match(s, /4  ☐ ✎ Other/)
+      assert.match(s, /1–4 or click to tick/)
+      // Several allowed: Other ticked along with an option; the typed words go after it.
+      await app.click('Backups', { area: 'chat' })
+      await app.waitFor('☑ Backups')
+      await app.click('✎ Other', { area: 'chat' })
+      await app.waitFor('4  ☑ ✎ Other')
+      await app.waitFor('Your answer to “Extras”…')
+      await app.send('Tracing')
+      s = await app.waitFor('You chose: 2 servers of MySQL / Backups, Tracing')
+      assert.ok(!s.includes('❓ Claude asks'))
+      assert.deepEqual(answers(), { 'Which database should we use?': '2 servers of MySQL', 'Which extras do you want?': 'Backups, Tracing' })
+      // A click on Other, then a number with the box empty still ticks (several allowed), and typing ticks Other.
+      await app.send('offer choices again')
+      await app.waitFor('question 1 of 2')
+      await app.click('✎ Other', { area: 'chat' })
+      await app.waitFor('3  ● ✎ Other')
+      await app.send('CockroachDB')
+      await app.waitFor('✓ Database: CockroachDB')
+      app.type('3')
+      await app.waitFor('☑ Logs')
+      app.type('Alerts')
+      await app.waitFor('4  ☑ ✎ Other')
+      app.keys('Enter')
+      await app.waitFor('You chose: CockroachDB / Logs, Alerts')
+      assert.deepEqual(answers(), { 'Which database should we use?': 'CockroachDB', 'Which extras do you want?': 'Logs, Alerts' })
+      // The answers went as the tool's result, not as a message of yours.
+      assert.ok(!app.sent().some(m => /CockroachDB|Alerts|Tracing/.test(m.text)))
+    }))
+
   test('a long command in a permission prompt is cut, with a way to copy it whole', () =>
     withApp({}, async app => {
       await app.send('need long permission')

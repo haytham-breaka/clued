@@ -2,7 +2,9 @@
 // answer Claude Code wants back. Claude Code asks the app for permission to run the tool; the app
 // allows it with the tool's input plus `answers`, by question text: one option's label, several
 // labels joined with ", " (multiSelect), or the user's own words. Claude then reads
-// `"<question>"="<answer>"` as the tool's result.
+// `"<question>"="<answer>"` as the tool's result. Every question ends with a row of the app's own,
+// ✎ Other, as Claude Code's does: the user's own words, typed in the input box. On a multiSelect
+// question they go after the options ticked with it (Claude Code sends the same).
 
 import { C, cells, clip, lineCells, pad, wrap } from './text.ts'
 import type { Line, Span } from './text.ts'
@@ -17,6 +19,8 @@ export type Ask = {
   at: number
   /** The options picked on it (indexes, in the order the card lists them). */
   picks: number[]
+  /** ✎ Other is chosen (ticked, with several allowed): the answer typed in the input box. */
+  other: boolean
   /** Answers so far, by question text. */
   answers: Record<string, string>
 }
@@ -42,35 +46,80 @@ export function questionsIn(input: Record<string, unknown>): AskQuestion[] {
 /** A card for the request, or undefined when its input holds no question. */
 export function newAsk(requestId: string, input: Record<string, unknown>): Ask | undefined {
   const questions = questionsIn(input)
-  return questions.length ? { requestId, input, questions, at: 0, picks: [], answers: {} } : undefined
+  return questions.length ? { requestId, input, questions, at: 0, picks: [], other: false, answers: {} } : undefined
 }
 
 export const current = (a: Ask) => a.questions[a.at]!
 
-/** Picks option n (from 0) on the current question: the only pick, or toggled when several are allowed. */
+/**
+ * Picks option n (from 0) on the current question: the only pick, or toggled when several are allowed.
+ * n one past the last option is ✎ Other.
+ */
 export function pick(a: Ask, n: number): boolean {
   const q = current(a)
-  if (n < 0 || n >= q.options.length) return false
-  if (!q.multiSelect) a.picks = [n]
-  else a.picks = a.picks.includes(n) ? a.picks.filter(x => x !== n) : [...a.picks, n].sort((x, y) => x - y)
+  if (n < 0 || n > q.options.length) return false
+  if (n === q.options.length) {
+    if (q.multiSelect) a.other = !a.other
+    else {
+      a.other = true
+      a.picks = []
+    }
+    return true
+  }
+  if (!q.multiSelect) {
+    a.picks = [n]
+    a.other = false
+  } else a.picks = a.picks.includes(n) ? a.picks.filter(x => x !== n) : [...a.picks, n].sort((x, y) => x - y)
   return true
 }
 
+/** The user typed in the input box while the card is open: that is choosing ✎ Other. */
+export function typedOther(a: Ask) {
+  a.other = true
+  if (!current(a).multiSelect) a.picks = []
+}
+
+/** Whether Enter answers with what is typed in the box: ✎ Other is chosen, or no option is. */
+export const takesTyped = (a: Ask) => a.other || !a.picks.length
+
 /**
- * Answers the current question: with `typed` (the user's own answer) when there is any, else with the
- * picked options. 'empty' when there is neither, 'next' when another question follows, 'done' after the last.
+ * Answers the current question: the picked option, or the user's own answer (`typed`) when ✎ Other is
+ * chosen or nothing is picked; several allowed, the ticked options and then the typed answer. 'empty'
+ * when there is nothing to send, 'type' when ✎ Other is chosen with nothing typed, 'next' when another
+ * question follows, 'done' after the last.
  */
-export function answer(a: Ask, typed = ''): 'empty' | 'next' | 'done' {
+export function answer(a: Ask, typed = ''): 'empty' | 'type' | 'next' | 'done' {
   const q = current(a)
-  const text = typed.trim() || a.picks.map(i => q.options[i]!.label).join(', ')
+  const own = takesTyped(a) ? typed.trim() : ''
+  if (a.other && !own) return 'type'
+  const text = [...a.picks.map(i => q.options[i]!.label), ...(own ? [own] : [])].join(', ')
   if (!text) return 'empty'
   a.answers[q.question] = text
   a.picks = []
+  a.other = false
   if (a.at + 1 < a.questions.length) {
     a.at++
     return 'next'
   }
   return 'done'
+}
+
+/** The input box's hint once ✎ Other is chosen: whose answer it takes. */
+export function otherHint(a: Ask, room: number): string {
+  const q = current(a)
+  return `Your answer to “${clip(q.header || q.question, Math.max(8, room - 20))}”…`
+}
+
+/** The line under the options, the longest that fits in `w` cells (the shortest wraps). */
+export function footHint(q: AskQuestion, w: number): string {
+  const keys = `1–${q.options.length + 1}`
+  const tries = [
+    q.multiSelect ? `${keys} or click to tick each one that applies, or just type your own answer, then Enter.` : `${keys} or click to choose, or just type your own answer, then Enter.`,
+    q.multiSelect ? `${keys} or click to tick, or just type your own answer, then Enter.` : `${keys} or click, or type your own answer, then Enter.`,
+    `${keys} or click, or type your own, then Enter.`,
+    `${keys} or type, then Enter.`,
+  ]
+  return tries.find(t => cells(t) <= w) ?? tries.at(-1)!
 }
 
 /** The input Claude Code runs the tool with: the original one, plus the answers. */
@@ -94,19 +143,19 @@ export function askLines(a: Ask, w: number, on: { pick: (n: number) => void; sen
     for (const l of wrap([{ text: `✓ ${done.header || done.question}: `, style: { fg: C.green } }, { text: a.answers[done.question] ?? '', style: { fg: C.gray } }], inner)) L.push([bar, ...l])
   const chip: Span[] = q.header ? [{ text: ` ${q.header} `, style: { bg: C.yellow, fg: 16, bold: true } }, { text: ' ' }] : []
   for (const l of wrap([...chip, { text: q.question, style: { bold: true } }], inner)) L.push([bar, ...l])
-  q.options.forEach((o, i) => {
-    const isOn = a.picks.includes(i)
-    const mark = q.multiSelect ? (isOn ? '☑' : '☐') : isOn ? '●' : '○'
-    const act = () => on.pick(i)
-    const head: Span = { text: ` ${i + 1}  ${mark} `, style: isOn ? { fg: C.cyan, bold: true } : { fg: C.gray }, action: act }
+  const row = (n: number, isOn: boolean, mark: string, label: string, description: string) => {
+    const act = () => on.pick(n)
+    const head: Span = { text: ` ${n + 1}  ${mark} `, style: isOn ? { fg: C.cyan, bold: true } : { fg: C.gray }, action: act }
     const indent = [pad(cells(head.text))]
-    const body: Span[] = [{ text: o.label, style: isOn ? { fg: C.cyan, bold: true } : { bold: true }, action: act }]
-    if (o.description) body.push({ text: `  ${o.description}`, style: { fg: C.gray }, action: act })
+    const body: Span[] = [{ text: label, style: isOn ? { fg: C.cyan, bold: true } : { bold: true }, action: act }]
+    if (description) body.push({ text: `  ${description}`, style: { fg: C.gray }, action: act })
     wrap([head, ...body], inner, indent).forEach(l => L.push([bar, ...l.map(s => ({ ...s, action: act }))]))
-  })
-  const keys = q.options.length > 1 ? `1-${q.options.length}` : '1'
-  const hint = q.multiSelect ? `${keys} or click to tick each one that applies, then Enter.` : `${keys} or click to choose, then Enter.`
-  for (const l of wrap([{ text: `${hint} Or type your own answer below.`, style: { fg: C.faint } }], inner)) L.push([bar, ...l])
+  }
+  const markOf = (isOn: boolean) => (q.multiSelect ? (isOn ? '☑' : '☐') : isOn ? '●' : '○')
+  q.options.forEach((o, i) => row(i, a.picks.includes(i), markOf(a.picks.includes(i)), o.label, o.description))
+  // The user's own words, always last: as Claude Code's own card has it.
+  row(q.options.length, a.other, markOf(a.other), '✎ Other', 'type your own answer')
+  for (const l of wrap([{ text: footHint(q, inner), style: { fg: C.faint } }], inner)) L.push([bar, ...l])
   L.push([
     { text: '╰─ ', style: edge },
     { text: n > 1 && a.at + 1 < n ? ' Next (Enter) ' : ' Send (Enter) ', style: { bg: C.green, fg: 16, bold: true }, action: on.send },

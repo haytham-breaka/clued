@@ -28,7 +28,7 @@ Back to the [README](../README.md) · [Using clued](usage.md) · [Commands](comm
 | Ctrl+V or Alt+V | add the image on the clipboard |
 | PgUp / PgDn | scroll |
 
-On a question card, a number picks an option and Enter sends it. Esc dismisses the question, and also closes what a command like `/status` shows.
+On a question card, a number picks an option and Enter sends it. The last number is `✎ Other`: what you type in the box is then your answer (typing alone chooses it too), and with one answer allowed, digits go to the box from then on. Esc dismisses the question, and also closes what a command like `/status` shows.
 
 In the panel's **Artifacts** tab, once a click on the tab (or on a row's mark) gave it the keys: ↑↓ move through its rows, Enter opens the one picked, `j` goes to it in the chat, `x` or Delete removes it from the tab (nothing is deleted), `u` brings back the one removed last, and Esc goes back to typing (and closes the row's details). Any other key goes back to typing too, and types.
 
