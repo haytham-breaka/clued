@@ -625,6 +625,23 @@ export function reactionSignal(emoji: string, isAsking: boolean): ReactionSignal
   return 'fyi'
 }
 
+/**
+ * The status line a click on a reaction shows at once, saying what comes of it: Claude gets it now
+ * (a yes, a no, explain again; `busy`: at its next step, as it works), or with your next message (fyi).
+ */
+export function reactionStatus(emoji: string, signal: ReactionSignal, opts: { asking?: boolean; busy?: boolean } = {}): string {
+  if (signal === 'fyi') return `${emoji} noted: Claude sees it with your next message`
+  const what = signal === 'go' ? 'takes it as a yes' : signal === 'explain' ? 'explains it again, more simply' : opts.asking ? 'takes it as a no' : "asks what's wrong with it"
+  return `${emoji} sent: Claude ${what}${opts.busy ? ', at its next step' : ''}`
+}
+
+/**
+ * A second click takes a reaction back: before Claude heard of it (`pending`, an fyi waiting for your
+ * next message) it never hears of it; otherwise it only goes from the screen, as Claude has it already.
+ */
+export const takenBackStatus = (emoji: string, pending: boolean) =>
+  pending ? `${emoji} taken back: Claude won't hear of it` : `${emoji} taken back here: Claude already has it`
+
 /** Whether a Claude message waits on the user: a topic on them, or it asks. */
 export function isAsking(board: Board, answer: Answer | undefined, text: string): boolean {
   if (answer?.topicIds.some(id => board.topics.find(t => t.id === id)?.status === 'me')) return true

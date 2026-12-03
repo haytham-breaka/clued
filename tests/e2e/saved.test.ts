@@ -153,10 +153,11 @@ describe('saved messages', () => {
       }
       // Your message: ★ saved and its delivery mark after it.
       await check('please split', ['✓✓'])
-      // One part of a reply in parts, with a reaction of yours after ★ saved.
-      await check('And this part answers', ['❓'], '❓')
+      // One part of a reply in parts, with a reaction of yours (it shows in the reply's border, not on the row).
+      await check('And this part answers', [], '❓')
       // A reply in one part.
-      await check('Echo: first message', ['👀'], '👀')
+      await check('Echo: first message', [], '👀')
+      assert.match(app.screen(), /─ ❓ ─╯[\s\S]*─ 👀 ─╯|─ 👀 ─╯[\s\S]*─ ❓ ─╯/)
     }))
 
   test('saved messages are still saved after a resume, and a click opens them', async () => {

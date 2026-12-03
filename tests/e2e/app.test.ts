@@ -338,7 +338,7 @@ describe('app', () => {
       // History, with what the app kept: the early reply and your reaction; all of it counts as read.
       assert.match(s, /An early reply the app kept\./)
       assert.match(s, /⚙ 1 step · read 1 file/)
-      assert.match(s, /👍 you/)
+      assert.match(s, /─ 👍 ─╯/)
       assert.match(s, /Unread  Read +none│/)
       assert.match(s, /✓ fix the login page/)
       await app.waitLog(e => e.args?.includes('new-2'))

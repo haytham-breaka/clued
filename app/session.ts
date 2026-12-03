@@ -171,6 +171,12 @@ export type Kept = {
   reactions: Record<string, Reaction[]>
   /** Reply turn key → what it answered. */
   links: Record<string, Link>
+  /**
+   * Your reactions that start no turn (a 👍 on finished work, 👀), not told yet: they go with your
+   * next message. Kept with the session, so a /reload or a resume doesn't lose them, and another
+   * session never gets them. `id`: the message reacted to (as in `reactions`).
+   */
+  heard?: { id: string; emoji: string; text: string }[]
   /** Reply parts you have read (`<turn key>:<index>`). */
   read?: string[]
   /** Their fingerprints (partPrints in inbox.ts): a part read stays read if its id changes. */

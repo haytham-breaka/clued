@@ -374,7 +374,7 @@ const secs = (ms: number) => (ms < 60000 ? `${Math.round(ms / 1000)}s` : `${Math
 // ---- Bubbles ------------------------------------------------------------------
 
 /** A rounded box around `body`, `inner` cells wide, placed `left` cells in. */
-function bubble(body: Line[], inner: number, left: number, border: Style, header?: Line, headerAction?: () => void, tag?: Span, foot?: Span, stamp?: Span): Line[] {
+function bubble(body: Line[], inner: number, left: number, border: Style, header?: Line, headerAction?: () => void, tag?: Span, foot?: Span | Span[], stamp?: Span): Line[] {
   const out: Line[] = []
   const b = (t: string): Span => ({ text: t, style: border })
   // A tag sits in the top border: ╭─ ↩ “your message” ──╮
@@ -387,9 +387,12 @@ function bubble(body: Line[], inner: number, left: number, border: Style, header
   const rows = header ? [header.map(s => (headerAction ? { ...s, action: headerAction } : s)), ...body] : body
   // A line of a paragraph that reads right to left goes on the right.
   for (const l of rows) out.push([pad(left), b('│ '), ...(isRtl(l) ? [pad(inner - lineCells(l)), ...l] : [...l, pad(inner - lineCells(l))]), b(' │')])
-  // An action can sit in the bottom border, so showing it moves nothing: ╰──── ↩ reply ─╯
-  const footW = foot ? cells(foot.text) + 2 : 0
-  out.push(foot && footW + 3 <= inner + 2 ? [pad(left), b('╰' + '─'.repeat(inner + 2 - footW - 1) + ' '), foot, b(' ─╯')] : [pad(left), b('╰' + '─'.repeat(inner + 2) + '╯')])
+  // An action can sit in the bottom border, so showing it moves nothing: ╰──── ↩ reply ─╯. Several
+  // go as room allows, the first ones first (a separator, with no action, never ends the row).
+  let feet = foot ? [foot].flat() : []
+  while (feet.length && (lineCells(feet) + 5 > inner + 2 || !feet.at(-1)!.action)) feet = feet.slice(0, -1)
+  const footW = lineCells(feet) + 2
+  out.push(feet.length ? [pad(left), b('╰' + '─'.repeat(inner + 2 - footW - 1) + ' '), ...feet, b(' ─╯')] : [pad(left), b('╰' + '─'.repeat(inner + 2) + '╯')])
   return out
 }
 
@@ -429,9 +432,25 @@ const steady = (row: Slot[], hovered: boolean): Span[] => {
   return out
 }
 
-/** Your reactions to Claude's, one slot each in QUICK's order (a click gives or takes one back). */
+/**
+ * Your reactions to Claude's, one slot each in QUICK's order (a click gives or takes one back). The
+ * blank after each is its too: a click just off the emoji's edge still lands on it.
+ */
 const reactSlots = (given: string[], react: (e: string) => void): Slot[] =>
-  QUICK.flatMap(e => [{ text: e, style: given.includes(e) ? { bg: C.meBg } : {}, action: () => react(e), keep: given.includes(e) }, pad(1)])
+  QUICK.flatMap(e => [{ text: e, style: given.includes(e) ? { bg: C.meBg } : {}, action: () => react(e) }, { text: ' ', action: () => react(e) }])
+
+/** The reactions you gave on a message, by its key (`part:<id>`, `claude:<turn key>`), in QUICK's order first. */
+const givenOn = (ctx: ChatCtx, ...keys: string[]) => {
+  const all = [...new Set(keys.flatMap(k => (ctx.kept.reactions[k] ?? []).filter(r => r.by === 'me').map(r => r.emoji)))]
+  return [...QUICK.filter(e => all.includes(e)), ...all.filter(e => !QUICK.includes(e))]
+}
+
+/**
+ * Your reactions on a reply, in its bubble's bottom border, so what you gave shows on it at once,
+ * whether the pointer is on it or not: ╰──── 👍 ─╯. A click on one takes it back.
+ */
+const reactionMarks = (given: { emoji: string; take: () => void }[]): Span[] =>
+  given.flatMap((g, i) => [...(i ? [pad(1)] : []), { text: g.emoji, action: g.take }])
 
 /** ☆ save on hover, ★ saved once saved (a click unsaves): under every message. Saved, it is kept off hover. */
 const saveSpan = (ctx: ChatCtx, anchor: string, who: 'me' | 'claude', text: string): Slot => {
@@ -931,7 +950,15 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
         const anchor = `part:${id}`
         const isPicked = ctx.replying.has(anchor)
         const pick: Span | undefined = multi && isPicked ? { text: '✓ in your reply', style: { fg: C.cyan, bold: true }, action: () => ctx.reply('claude', turn, [i]) } : undefined
-        out.push(...bubble(rows, inner, IN, { fg: isPicked ? C.cyan : isUnread ? C.magenta : asks ? C.yellow : C.faint }, undefined, undefined, tag, pick))
+        // Your reactions on it: its own; a reply in one part also has those on the whole reply, and the
+        // last of several those on all of them (their row is under it).
+        const onPart = (multi || !turn.answer ? givenOn(ctx, anchor) : []).map(emoji => ({ emoji, take: () => ctx.react(turn, emoji, i) }))
+        const onAll = (!multi && turn.answer ? givenOn(ctx, `claude:${turn.key}`, anchor) : multi && i === parts.length - 1 && turn.answer ? givenOn(ctx, `claude:${turn.key}`) : [])
+          .filter(emoji => !onPart.some(g => g.emoji === emoji))
+          .map(emoji => ({ emoji, take: () => ctx.react(turn, emoji) }))
+        const marks = reactionMarks([...onPart, ...onAll])
+        const feet: Span[] = [...marks, ...(pick ? [...(marks.length ? [{ text: ' · ', style: { fg: C.faint } }] : []), pick] : [])]
+        out.push(...bubble(rows, inner, IN, { fg: isPicked ? C.cyan : isUnread ? C.magenta : asks ? C.yellow : C.faint }, undefined, undefined, tag, feet))
         // ↩ answer starts a reply quoting the question (✓ answering while you write it); ✕ dismiss last.
         if (asks)
           out.push([
@@ -940,16 +967,18 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
             { text: '   ✕ dismiss', style: { fg: C.gray }, action: () => ctx.dismiss([id]) },
           ])
         anchors[`partEnd:${id}`] = out.length
-        if (multi) {
-          // Its row is always there, so hovering moves nothing; reactions you left stay.
+        // Its own row when it is one of several, or a reply with no answer under it to hold the row
+        // (written early, while Claude still works): so it can be reacted to as soon as it shows.
+        if (multi || !turn.answer) {
+          // Its row is always there, so hovering moves nothing; reactions you left show in its border.
           const key = `part:${id}`
-          const given = QUICK.filter(e => ctx.kept.reactions[key]?.some(r => r.emoji === e && r.by === 'me'))
+          const given = givenOn(ctx, key)
           const row: Span[] = [pad(IN + 2)]
           // Your replies to this part: first on the row, so the hover actions after it never shift it.
           const root = part.to.map(t => ctx.messageOf(t, turn)).find((m): m is Turn => !!m)
           const replies = Object.values(ctx.kept.links).filter(l => (l.all?.map(a => a.anchor) ?? [l.anchor]).includes(key)).length
           if (replies && root) row.push({ text: `⛓ ${replies} repl${replies > 1 ? 'ies' : 'y'} · chain`, style: { fg: C.cyan }, action: () => ctx.openChain(root) }, pad(2))
-          // Laid out once: off hover only ★ saved and your reactions stay, each in its hover column.
+          // Laid out once: off hover only ↩ reply and ★ saved stay, each in its hover column.
           const hovered = ctx.hover === key
           row.push(...steady([
             // ↩ reply always shows (dim off hover): replying shouldn't need a hover to find.
@@ -959,14 +988,12 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
             { text: '⧉ copy', style: { fg: C.gray }, action: () => ctx.copy(part.text) }, pad(2),
             { text: fit(isUnread ? '✓ mark read' : '● mark unread', '✓ mark read', '● mark unread'), style: { fg: C.faint }, action: () => ctx.setRead([id], isUnread) },
           ], hovered))
-          if (!hovered && given.length) row.push(pad(1), { text: 'you', style: { fg: C.faint } })
           out.push(row)
           mark(key)
         }
       })
       if (turn.answer) {
         const foot: Span[] = [pad(IN + 2)]
-        const theirs = ctx.kept.reactions[`claude:${turn.key}`]
         // Replies to the answer as a whole; a reply to one of several parts shows on that part's row.
         const answeredBy = Object.entries(ctx.kept.links)
           .filter(([, l]) => l.who === 'claude' && l.key === turn.key && (!multi || !(l.all?.map(x => x.anchor) ?? [l.anchor]).every(x => x?.startsWith('part:'))))
@@ -975,9 +1002,10 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
         const root = parts.flatMap(pt => pt.to).map(t => ctx.messageOf(t, turn)).find((m): m is Turn => !!m)
         if (answeredBy.length)
           foot.push({ text: `⛓ ${answeredBy.length > 1 ? `${answeredBy.length} replies` : '1 reply'} · chain`, style: { fg: C.cyan }, action: () => (root ? ctx.openChain(root) : ctx.jump(`me:${answeredBy.at(-1)}`)) }, pad(2))
-        const given = QUICK.filter(e => theirs?.some(r => r.emoji === e && r.by === 'me'))
-        // Laid out once, like a part's row: off hover only ★ saved and your reactions stay (a click
-        // takes one back), each in its hover column, so the pointer coming onto them moves nothing.
+        // A reply in one part: what you gave on that part too (given while Claude was still writing).
+        const given = givenOn(ctx, `claude:${turn.key}`, ...(parts.length === 1 ? [`part:${parts[0]!.id ?? `${turn.key}:0`}`] : []))
+        // Laid out once, like a part's row: off hover only ↩ reply and ★ saved stay, each in its hover
+        // column, so the pointer coming onto them moves nothing. Your reactions show in the border above.
         const hovered = ctx.hover === `claude:${turn.key}`
         const all = parts.map((_, i) => i)
         // Read by hand: the app only counts a reply read once you had it all on screen long enough.
@@ -993,7 +1021,6 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
           { text: parts.length > 1 ? '⧉ copy all' : '⧉ copy', style: { fg: C.gray }, action: () => ctx.copy(stripMarks(turn.answer ?? '')) }, pad(2),
           { text: fit(anyUnread ? '✓ mark read' : '● mark unread', '✓ mark read', '● mark unread'), style: { fg: anyUnread ? C.gray : C.faint }, action: () => ctx.setRead(ids, anyUnread) },
         ], hovered))
-        if (!hovered && given.length) foot.push(pad(1), { text: 'you', style: { fg: C.faint } })
         out.push(foot)
       }
       mark(`claude:${turn.key}`)

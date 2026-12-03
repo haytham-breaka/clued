@@ -152,7 +152,7 @@ describe('a huge session', () => {
         assert.ok(!s.includes('earlier messages not loaded'), s)
         // Your 👍 on the reply to message 2, kept before it was loaded, is on it.
         s = await toTop(app, x => x.includes('answer 2 '))
-        await app.waitFor(/👍 you/)
+        await app.waitFor(/─ 👍 ─╯/)
         // All of it loaded, the app still answers: a new message, and its reply at the bottom.
         app.keys('End')
         await app.send('one more after the huge session')

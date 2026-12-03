@@ -29,6 +29,8 @@ import {
   raiseTopic,
   reactionPrompt,
   reactionSignal,
+  reactionStatus,
+  takenBackStatus,
   REACTION_PREFIX,
   settleTurn,
   stripTag,
@@ -254,7 +256,6 @@ const S = {
   /** Bytes of the session file before the turns loaded: a big session opens on its last part (0: all of it is loaded). */
   historyFrom: 0,
   kept: { board: emptyBoard(), reactions: {}, links: {} } as Kept,
-  heard: [] as string[],
   isResultsOnly: false,
   replyTo: null as ReplyTo | null,
   isWorking: false,
@@ -327,7 +328,8 @@ const S = {
   inputGeo: null as { row: number; col: number; first: number; count: number; inner: number } | null,
   /** Text selected with the mouse (copied when you let go), and the press that may start one. */
   sel: null as Sel | null,
-  press: null as { x: number; y: number; area: 'chat' | 'input'; isMoved: boolean } | null,
+  /** `hit`: what the press was on, as the screen showed it then (see hitAt). */
+  press: null as { x: number; y: number; area: 'chat' | 'input'; isMoved: boolean; hit?: Region } | null,
   lastClick: { x: 0, y: 0, at: 0 },
   /** Reply parts read, when each unread part on screen came into view, and whether the window has focus. */
   read: new Set<string>(),
@@ -4088,7 +4090,7 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
     // Without a quote it is a guess: if the reply's tag doesn't take it up, the question is open again.
     const guess = !quoted.length ? { answerGuessed: true as const } : {}
     S.kept.board = { ...S.kept.board, topics: S.kept.board.topics.map(t => (t.status === 'me' && answered.has(t.id) ? { ...t, status: 'claude' as const, updatedAt: now, ...guess } : t)) }
-    if (from) sentFrom.set(turn, { from, reopens: asked.filter(t => answered.has(t.id)).map(t => t.id), heard: [...S.heard], dismissed: [...dismissed] })
+    if (from) sentFrom.set(turn, { from, reopens: asked.filter(t => answered.has(t.id)).map(t => t.id), heard: [...(S.kept.heard ?? [])], dismissed: [...dismissed] })
     const raised = raiseTopic(S.kept.board, { text, key: turn.key, replyTo: null }, now)
     turn.topicId = raised.topicId
     hidden = flatBrief(raised.board, raised.topicId, reply?.quotes ?? [])
@@ -4161,9 +4163,9 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
       hidden += `\nThe user dismissed your question${dismissed.length > 1 ? 's' : ''} on ${dismissed.join(', ')} without answering: don't wait for an answer, and ask again only if it still matters.`
       dismissed = []
     }
-    if (S.heard.length) {
-      hidden += `\nSince your last reply the user reacted: ${S.heard.join('; ')}. Mention it only if it matters.`
-      S.heard = []
+    if (S.kept.heard?.length) {
+      hidden += `\nSince your last reply the user reacted: ${S.kept.heard.map(h => h.text).join('; ')}. Mention it only if it matters.`
+      S.kept.heard = []
     }
   }
   // Sent while Claude works: Claude Code folds it into the running turn, so the earlier open
@@ -4520,7 +4522,7 @@ function putBack(text: string, from: From) {
  * What a message you wrote changed as it went to Claude Code, to undo if it is taken back: where it
  * was written, the questions it answered, and the reactions and dismissals its note carried.
  */
-const sentFrom = new WeakMap<Turn, { from: From; reopens: string[]; heard: string[]; dismissed: string[] }>()
+const sentFrom = new WeakMap<Turn, { from: From; reopens: string[]; heard: NonNullable<Kept['heard']>; dismissed: string[] }>()
 
 /** Your newest message: a turn you wrote and sent (not a reaction, a command or the app's own). */
 const lastSent = () => S.turns.findLast(t => sentFrom.has(t))
@@ -4590,7 +4592,7 @@ function withdraw(turn: Turn, back = true): From {
   delete S.kept.links[turn.key]
   if (S.kept.images?.[turn.key]) S.kept.images = Object.fromEntries(Object.entries(S.kept.images).filter(([k]) => k !== turn.key))
   dismissed = [...was.dismissed, ...dismissed]
-  S.heard = [...was.heard, ...S.heard]
+  S.kept.heard = [...was.heard, ...(S.kept.heard ?? [])]
   if (back) {
     putBack(turn.text, was.from)
     logSend('edit', { topic: id, text: turn.text, how: 'withdrawn' })
@@ -4743,33 +4745,49 @@ function askAgain(t: Turn) {
   draw()
 }
 
+/**
+ * Your reaction on Claude's reply (or one part of it), or a second click taking it back. It shows on
+ * the reply at once, and the status line says what comes of it: a yes, a no or ❓ goes to Claude now;
+ * anything else Claude hears of with your next message (see reactionSignal).
+ */
 function react(t: Turn, emoji: string, part?: number) {
   // On one reply part: its own reactions, and Claude hears which part.
   const p = part != null ? t.parts?.[part] : undefined
   const id = p ? `part:${partId(t, part!)}` : `claude:${t.key}`
+  // A reply in one part: its reaction may be kept on that part (given while Claude was still writing).
+  const one = !p && t.parts?.length === 1 ? `part:${partId(t, 0)}` : ''
   const list = S.kept.reactions[id] ?? []
-  if (list.some(r => r.emoji === emoji && r.by === 'me')) {
-    S.kept.reactions[id] = list.filter(r => !(r.emoji === emoji && r.by === 'me'))
+  const mine = (k: string) => !!S.kept.reactions[k]?.some(r => r.emoji === emoji && r.by === 'me')
+  if (mine(id) || (one && mine(one))) {
+    for (const k of [id, one].filter(Boolean)) if (S.kept.reactions[k]) S.kept.reactions[k] = S.kept.reactions[k]!.filter(r => !(r.emoji === emoji && r.by === 'me'))
+    // Not told yet: Claude never hears of it.
+    const pending = !!S.kept.heard?.some(h => (h.id === id || h.id === one) && h.emoji === emoji)
+    if (pending) S.kept.heard = S.kept.heard!.filter(h => !((h.id === id || h.id === one) && h.emoji === emoji))
     keep()
-    return draw()
+    return toast(takenBackStatus(emoji, pending))
   }
   S.kept.reactions[id] = [...list, { emoji, by: 'me' }]
+  const busy = S.isWorking
   const answer = p ? p.text : t.answer ?? ''
-  const topics = p ? S.kept.board.topics.filter(x => p.to.includes(x.id) || x.messageKeys.some(k => S.turns.some(m => m.key === k && m.topicId && p.to.includes(m.topicId)))) : S.kept.board.topics.filter(x => x.messageKeys.includes(t.key))
-  const asking = /\?\s*$/.test(answer.trim()) || topics.some(x => x.status === 'me')
+  // The topics it answers: a part's, or for the whole reply those of its parts (a reply Claude wrote
+  // by itself, after an agent or a command, answers no message of its own) and of the message it answers.
+  const to = p ? p.to : (t.parts ?? []).flatMap(x => x.to)
+  const topics = S.kept.board.topics.filter(x => to.includes(x.id) || x.messageKeys.includes(t.key) || x.messageKeys.some(k => S.turns.some(m => m.key === k && m.topicId && to.includes(m.topicId))))
+  const asking = /\?\s*$/.test(stripMarks(answer).trim()) || topics.some(x => x.status === 'me')
   const signal = reactionSignal(emoji, asking)
-  if (signal === 'fyi') S.heard.push(`${emoji} on your message “${preview(answer, 60)}”`)
+  if (signal === 'fyi') S.kept.heard = [...(S.kept.heard ?? []), { id, emoji, text: `${emoji} on your message “${preview(answer, 60)}”` }]
   else {
     for (const x of topics) x.status = 'claude'
     // A 👎 on a message the user liked before takes that like back; on any other it says no to this one alone.
-    const liked = signal === 'stop' ? list.find(r => r.by === 'me' && YES.includes(r.emoji))?.emoji : undefined
+    const liked = signal === 'stop' ? [...list, ...(one ? S.kept.reactions[one] ?? [] : [])].find(r => r.by === 'me' && YES.includes(r.emoji))?.emoji : undefined
     submit(reactionPrompt(signal, emoji, answer, topics.map(x => x.id), { asking, ...(liked ? { liked } : {}) }), { reaction: emoji })
     // The reaction is a message about that reply: kept as a link, so Claude's answer to it quotes it.
     const sent = S.turns.at(-1)
     if (sent?.reaction) S.kept.links[sent.key] = { key: t.key, who: 'claude', text: preview(answer, 60), anchor: id.startsWith('part:') ? id : `claude:${t.key}` }
   }
   keep()
-  draw()
+  // While Claude works, what is sent now reaches it at its next step.
+  toast(reactionStatus(emoji, signal, { asking, busy }))
 }
 
 // ---- Saved messages ---------------------------------------------------------------------
@@ -4980,6 +4998,29 @@ const panelW = () => (!panelShown() ? 0 : S.isFolded ? FOLDED : Math.min(S.isWid
 const chatWidth = () => width() - (panelShown() ? panelW() + 1 : 0)
 
 type Region = { row: number; x0: number; x1: number; action: () => void }
+
+/** Whether a cell is on a region, or a cell off its ends on the same row. */
+const onRegion = (r: Region, x: number, y: number) => r.row === y && x >= r.x0 - 1 && x <= r.x1 + 1
+
+/** The message the chat shows at a cell of the screen ('' for none, or off the chat). */
+const ownerAt = (x: number, y: number) => (x > S.chatLeft && y > S.chatTop && y <= S.chatTop + S.chatRows ? (S.owners[y - 1 - S.chatTop + S.chatOrigin] ?? '') : '')
+
+/**
+ * What a click at a cell lands on. Actions under a message show while the pointer is on it, and the
+ * pointer may be on another message than the last move said: the chat scrolled (the wheel, Claude's
+ * words coming in) with the pointer still, or the move and the click came together, before a frame. So
+ * the message under the click gets the pointer first, and a frame still on its way is drawn now: the
+ * click lands on what is there, never on a blank an older frame had.
+ */
+function hitAt(x: number, y: number): Region | undefined {
+  const owner = ownerAt(x, y)
+  if (owner && owner !== S.hover) {
+    S.hover = owner
+    draw()
+  }
+  if (drawQueued) paint()
+  return regions.find(r => r.row === y && x >= r.x0 && x <= r.x1)
+}
 
 // ---- Selecting text ------------------------------------------------------------------
 // A drag in the chat or the input box selects text, and letting go copies it. A press that
@@ -5458,7 +5499,6 @@ function bottomLines(w: number): { lines: Line[]; cursor?: { row: number; col: n
     S.menuAt = Math.min(S.menuAt, items.length - 1)
     L.push(...menuRows(items.map(c => ({ name: c, about: menuAbout(c) })), w, S.menuAt, i => pickMenu(items[i]!)))
   }
-  if (S.toast) L.push([{ text: ` ${S.toast}`, style: { fg: C.yellow } }])
   // In the review: its key hints in the box's place (every key is the review's, a question asked under
   // a part is typed there), but while you write a reply.
   if (S.review && !S.review.writing) {
@@ -5867,6 +5907,14 @@ function paint() {
   // Right, bottom up: status line, input, reply bar, prompts; the chat above.
   // The mode row last: drawn once its screen row is known (its update notice can be clicked).
   const status = [...(S.statusRows.length ? S.statusRows : [`${sgr({ fg: C.gray })} ${modelName(S.model)}  ${S.sessionId ? S.sessionId.slice(0, 8) : 'new session'}${sgr()}`]), '']
+  // A toast says what a click or key did, in the status row for its few seconds (after what the row
+  // says when it fits whole, else in its place): a row of its own above the box would move the whole chat
+  // up a row and back, and a click on its way would land a row off (on the message above the 👍 it was aimed at).
+  if (S.toast) {
+    const said = status[0]!.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\x1b\][^\x07]*\x07/g, '').trimEnd()
+    const room = cw - 2 - cells(said) - 3
+    status[0] = room >= cells(S.toast) ? `${status[0]!.trimEnd()}${sgr()}   ${sgr({ fg: C.yellow })}${clip(S.toast, room)}${sgr()}` : `${sgr({ fg: C.yellow })} ${clip(S.toast, Math.max(1, cw - 2))}${sgr()}`
+  }
   const bottom = bottomLines(cw - 1)
   // Inside an agent: a pinned banner says so, with the message it works on and the way back.
   const inside = S.agentView === MAIN ? mainAgent() : S.agentView ? S.agents.get(S.agentView) : undefined
@@ -6133,6 +6181,12 @@ function paint() {
   S.chatLeft = cx
   S.chatTotal = chat.length
   S.chatRows = chatRows
+  // Scrolled up, the lines on screen stay where they are as more comes in under them (Claude's words,
+  // a reply): rows are counted from the bottom, so they would move up under the pointer, and a click
+  // aimed at a 👍 would land on what came up into its place. In the same view only.
+  const chatView = [cw, S.agentView, S.requestView, S.jobView, !!S.setupView, !!S.sessionsView, !!S.bugView, !!S.review, S.isGameOpen, S.historyFrom].join('|')
+  if (S.chatScroll > 0 && !S.pendingJump && chatWas.view === chatView && chat.length > chatWas.total) S.chatScroll += chat.length - chatWas.total
+  chatWas = { view: chatView, total: chat.length }
   if (S.pendingJump) {
     const jump = S.pendingJump
     const at = anchors[jump]
@@ -6260,6 +6314,8 @@ function paint() {
 }
 
 const overlays: { row: number; col: number; text: string }[] = []
+/** The chat as the last frame drew it: which view, and how many lines (see paint). */
+let chatWas = { view: '', total: 0 }
 
 /**
  * The PR row (see rowKeyOf) at this screen row of the last frame; '' for none. Only a PR's row follows
@@ -7134,7 +7190,7 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
       S.hscroll = 0
       draw()
     }
-    const owner = x > S.chatLeft && y > S.chatTop && y <= S.chatTop + S.chatRows ? (S.owners[y - 1 - S.chatTop + S.chatOrigin] ?? '') : ''
+    const owner = ownerAt(x, y)
     if (owner !== S.hover) {
       S.hover = owner
       draw()
@@ -7216,7 +7272,8 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
     // A press in the chat or the box: Esc is theirs again, not the tab's.
     if (area) S.tabFocus = false
     if (area) {
-      S.press = { x, y, area, isMoved: false }
+      const hit = hitAt(x, y)
+      S.press = { x, y, area, isMoved: false, ...(hit ? { hit } : {}) }
       if (S.sel) {
         S.sel = null
         draw()
@@ -7227,6 +7284,8 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
   if (S.press && b === 32) {
     const p = S.press
     if (!p.isMoved && x === p.x && y === p.y) return
+    // A hand that shakes a cell while clicking an action (an emoji is two cells) still clicks it.
+    if (!p.isMoved && p.hit && onRegion(p.hit, x, y)) return
     p.isMoved = true
     if (p.area === 'chat') {
       // Dragging past the top or bottom scrolls the chat. The top is its first row: with no banner that
@@ -7256,6 +7315,11 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
     const now = Date.now()
     const isDouble = now - S.lastClick.at < 400 && Math.abs(S.lastClick.x - x) <= 1 && S.lastClick.y === y
     S.lastClick = { x, y, at: isDouble ? 0 : now }
+    // What the press was on, as the screen showed it then: a frame drawn since (Claude's words coming
+    // in, a toast) may have moved it from under the pointer.
+    const hit = p.hit && onRegion(p.hit, x, y) ? p.hit : hitAt(x, y)
+    // A double-click on an action did it once: the second click takes nothing back (👍 on, then off).
+    if (isDouble && hit) return draw()
     if (isDouble) {
       selectWord(p.area, x, y)
       const text = selectedText()
@@ -7266,7 +7330,6 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
       const i = inputPos(x, y)
       if (i != null) S.cursor = i
     }
-    const hit = regions.find(r => r.row === y && x >= r.x0 && x <= r.x1)
     if (hit) hit.action()
     return draw()
   }

@@ -729,6 +729,20 @@ async function scenario(m: Msg) {
     result()
     return
   }
+  // A proposal in a turn Claude starts by itself (its build ended): no question mark, the topic on the
+  // user. A 👍 on it is a yes, as on any proposal.
+  if (t.includes('propose after a notice')) {
+    tool('pn-1', 'Bash', { command: 'npm run build', description: 'Build it', run_in_background: true })
+    out({ type: 'system', subtype: 'task_started', task_id: 'bpn1', tool_use_id: 'pn-1', description: 'Build it', task_type: 'local_bash', is_backgrounded: true })
+    toolResult('pn-1', 'Command running in background with ID: bpn1. Output is being written to: /tmp/bpn1.output.', false, undefined, { backgroundTaskId: 'bpn1' })
+    out({ type: 'system', subtype: 'task_notification', task_id: 'bpn1', tool_use_id: 'pn-1', status: 'completed', summary: 'Background command "Build it" completed (exit code 0)' })
+    say(`<<reply ${m.topic}>>\nThe build is running.\n${tag([{ id: m.topic, status: 'claude' }])}`)
+    result()
+    await sleep(150)
+    say(`<<reply ${m.topic}>>\nThe build passed. I can merge it when you say.\n${tag([{ id: m.topic, status: 'me' }])}`)
+    result()
+    return
+  }
   if (t.includes('start a background command')) {
     const file = `${dir}/tasks/bsh42.output`
     mkdirSync(dirname(file), { recursive: true })

@@ -27,7 +27,7 @@ describe('mouse', () => {
   test('drag to select in the chat copies the text; across lines it drops the bubble borders', () =>
     withApp({ unfocused: true }, async app => {
       await split(app)
-      // Positions are looked up just before each drag: a toast ("Copied …") moves the chat up a row.
+      // Positions are looked up just before each drag.
       let a = await app.at('More about', { area: 'chat' })
       await app.drag(a, { row: a.row, col: a.col + 9 })
       await app.waitFor('Copied 10 characters.')
@@ -157,10 +157,13 @@ describe('mouse', () => {
       await app.waitIdle('Echo: tell me')
       await app.hover('Echo: tell me', { area: 'chat' })
       let s = await app.waitFor('↩ reply  ☆ save   👍 👎 ❓ 👀  ⧉ copy  ✓ mark read')
-      // 👀 on finished work is only heard: it goes with your next message.
+      // 👀 on finished work is only heard: it goes with your next message. It shows on the reply at
+      // once, in its border, and the status line says so.
       await app.click('👀', { area: 'chat' })
+      s = await app.waitFor('👀 noted: Claude sees it with your next message')
+      assert.match(s, /─ 👀 ─╯/)
       await app.hover({ row: 3, col: 60 })
-      s = await app.waitFor('👀 you')
+      s = await app.waitFor(/─ 👀 ─╯/)
       await app.hover('Echo: tell me', { area: 'chat' })
       await app.click('⧉ copy', { area: 'chat' })
       await app.waitClipboard('Echo: tell me')
@@ -173,11 +176,13 @@ describe('mouse', () => {
       await app.send('next one')
       await app.waitIdle('Echo: next one')
       assert.match(app.sent().at(-1)!.note, /Since your last reply the user reacted: 👀 on your message “Echo: tell me”/)
-      // A second click takes a reaction back.
+      // A second click takes a reaction back (Claude had it with that message).
       await app.hover('Echo: tell me', { area: 'chat' })
+      // The mark in the border is the reaction too: a click on it takes it back.
       await app.click('👀', { area: 'chat' })
+      await app.waitFor('👀 taken back here: Claude already has it')
       await app.hover({ row: 3, col: 60 })
-      await app.waitGone('👀 you')
+      await app.waitGone(/─ 👀 ─╯/)
       // Reply to the whole answer.
       await app.hover('Echo: tell me', { area: 'chat' })
       await replyUnder(app, 'Echo: tell me')
@@ -246,8 +251,9 @@ describe('mouse', () => {
       await app.hover('part one.', { area: 'chat' })
       await app.click('❓', { area: 'chat' })
       await app.waitLog(e => JSON.stringify(e.message?.content ?? '').includes("The user doesn't follow"))
+      await app.waitFor('❓ sent: Claude explains it again, more simply')
       await app.hover({ row: 2, col: 60 })
-      s = await app.waitFor('❓ you')
+      s = await app.waitFor(/─ ❓ ─╯/)
       // The answer's own header (two rows above its first part) shows the actions for all of it.
       const first = await app.at('More about', { area: 'chat' })
       await app.hover({ row: first.row - 2, col: first.col })
