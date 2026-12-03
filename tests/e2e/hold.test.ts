@@ -168,14 +168,14 @@ describe('deleting a message Claude has not read', () => {
 })
 
 describe('holding a message while Claude works', () => {
-  const QUEUE = { CLUED_QUEUE: '' }
+  const QUEUE = { CLUED_QUEUE: '1' }
 
   test('a message sent while Claude works waits in the app, then gets a turn of its own', () =>
     withApp({ env: QUEUE }, async app => {
       await app.send('hold on')
       await app.waitFor('Slow work')
       await app.send('next please')
-      let s = await app.waitFor('⏳ in queue · ➤ send now · ↪ add to current (Tab) · ✎ edit · ✕ delete')
+      let s = await app.waitFor('⏳ in queue: goes when Claude finishes · ➤ send now · ✎ edit · ✕ delete')
       // Not written to Claude Code: in queue in the panel, after the message Claude is on.
       assert.deepEqual(app.sent().map(m => m.text), ['hold on'])
       assert.match(rowOf(s, '⏳ next please'), /⏳ next please +in queue│/)
@@ -242,7 +242,7 @@ describe('holding a message while Claude works', () => {
       assert.match(app.read('home/.clued/panel.json'), /"queue":false/)
       app.type('/queue nope')
       app.keys('Enter')
-      await app.waitFor('Usage: /queue on | off, or /queue smart on | off')
+      await app.waitFor('Usage: /queue on | off')
       await app.send('hold on')
       await app.waitFor('Slow work')
       await app.send('goes at once')
@@ -324,7 +324,7 @@ describe('↑ in an empty box takes your last message back', () => {
     }))
 
   test('in queue while Claude works: taken back, it never goes', () =>
-    withApp({ env: { CLUED_QUEUE: '' } }, async app => {
+    withApp({ env: { CLUED_QUEUE: '1' } }, async app => {
       await app.send('hold on')
       await app.waitFor('Slow work')
       await app.send('next please')

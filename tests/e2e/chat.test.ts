@@ -1,5 +1,7 @@
 // The chat: sending, replies (whole, split, streamed, early), Claude's work, Markdown, failures, queueing.
 
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { keyOf } from '../../hooks/model.ts'
@@ -417,13 +419,68 @@ describe('chat', () => {
       // The one sent while Claude worked says so in its note, and asks for its own reply part; the first doesn't.
       const notes = app.sent().map(m => m.note)
       assert.doesNotMatch(notes[0]!, /Sent while you were working/)
-      assert.match(notes[1]!, /Sent while you were working on T1: answer it in its own part \(<<reply T2>>\)/)
+      assert.match(notes[1]!, /Sent while you were working on T1 \("hold on"\)\. Answer it in its own part \(<<reply T2>>\) as soon as the answer is ready/)
       // And the system prompt says why.
       const start = app.claudeLog()[0].args as string[]
       assert.match(start[start.indexOf('--append-system-prompt') + 1]!, /A message sent while you work reaches you at your next step: answer it in its own part/)
       // Both messages are answered.
       assert.match(s, /✓ and another thing/)
       assert.match(s, /✓ hold on/)
+    }))
+
+  test('sent while Claude works, a message goes at once: its note names the work and the earlier ones not answered yet', () =>
+    withApp({ setup: ({ home }) => {
+      // A panel.json from before: the smart queue's setting doesn't hold anything back, and no queue was chosen.
+      mkdirSync(join(home, '.clued'), { recursive: true })
+      writeFileSync(join(home, '.clued', 'panel.json'), JSON.stringify({ folded: false, smartQueue: true }))
+    } }, async app => {
+      await app.send('hold on')
+      await app.waitFor('Slow work')
+      app.type('also check the footer')
+      app.keys('Enter')
+      await app.waitFor(() => app.sent().length === 2)
+      await app.send('what time is it in Tokyo')
+      // Both written to Claude Code at once, while Claude still works: nothing waits in clued.
+      await app.waitFor(() => app.sent().length === 3)
+      let s = await app.waitFor('⏸ queued: Claude reads it at its next step')
+      assert.ok(!s.includes('⏳ in queue ·'), 'not held in clued')
+      assert.ok(!/↪ (add to current|send as its own turn)/.test(s))
+      const notes = app.sent().map(m => m.note)
+      assert.doesNotMatch(notes[0]!, /Sent while you were working/)
+      assert.match(notes[1]!, /Sent while you were working on T1 \("hold on"\)\. Answer it in its own part \(<<reply T2>>\)/)
+      assert.doesNotMatch(notes[1]!, /also sent meanwhile/)
+      // The second names the first one sent meanwhile, not answered yet (still in Claude Code's queue), so Claude can say which it continues.
+      assert.match(notes[2]!, /Sent while you were working on T1 \("hold on"\); also sent meanwhile, not answered yet: T2 \("also check the footer"\)\. Answer it in its own part \(<<reply T3>>\)/)
+      assert.match(notes[2]!, /If instead it continues, corrects or adds to one of those, take it into that work: same_as that id in your tag, and name T3 in that work's part \(<<reply T1,T3>>\)/)
+      app.release('slow')
+      s = await app.waitIdle('Also got: what time is it in Tokyo')
+      assert.match(s, /Also got: also check the footer/)
+      // One Claude Code only: no Haiku was started to sort the messages.
+      const starts = app.claudeLog().filter(e => Array.isArray(e.args))
+      assert.equal(starts.length, 1)
+      assert.ok(!starts.some(e => e.args.includes('haiku')))
+      assert.doesNotMatch(app.read('home/.clued/panel.json'), /"queue"/)
+    }))
+
+  test('/queue on holds a message sent while Claude works until the turn ends; /queue smart is gone', () =>
+    withApp({}, async app => {
+      app.type('/queue smart on')
+      app.keys('Enter')
+      await app.waitFor('The smart queue is gone')
+      app.type('/queue on')
+      app.keys('Enter')
+      await app.waitFor('waits for its turn to end')
+      assert.match(app.read('home/.clued/panel.json'), /"queue":true/)
+      await app.send('hold on')
+      await app.waitFor('Slow work')
+      await app.send('next please')
+      const s = await app.waitFor('⏳ in queue')
+      assert.ok(!s.includes('↪ add to current'))
+      assert.deepEqual(app.sent().map(m => m.text), ['hold on'])
+      app.release('slow')
+      await app.waitFor('Echo: next please')
+      // Its own turn, once Claude was free: no busy note.
+      assert.doesNotMatch(app.sent()[1]!.note, /Sent while you were working/)
     }))
 
   test('a queued message Claude Code takes in is no longer in queue: Claude is on it', () =>

@@ -103,10 +103,6 @@ export type ChatCtx = {
   firedBy?: (t: Turn) => { label: string; open?: () => void } | undefined
   /** Deletes a message written to Claude Code that it hasn't taken in yet (✓ sent, not ✓✓). */
   unsend?: (t: Turn) => void
-  /** A message the smart queue added to the running work, not taken in yet: out of it, to wait for a turn of its own. */
-  ownTurn?: (t: Turn) => void
-  /** The added message Tab takes out (its turn key). */
-  tabTurn?: string
   /** A message you sent waits in the app for Claude's turn to end (drawn below the chat). */
   heldBelow?: boolean
   /** Images and diagrams in Claude's replies, drawn in them (inline-images.ts). */
@@ -471,9 +467,7 @@ export function delivered(turn: Turn): Span {
 
 /** A message you sent that the app still holds back (/hold): `secs` until it goes. */
 /** `queued`: its hold is over, but it waits for Claude's turn to end (➤ send now sends it into the turn). */
-/** `adds`: it goes into the running work, as an addition to this message of yours (its start), when its hold ends (the smart queue). */
-/** `move`: Tab or a click moves it the other way (into the running work, or out of it); `isTabbed`: Tab moves this one. */
-export type HeldView = { id: string; text: string; quote?: string; secs: number; queued?: boolean; sendNow?: () => void; adds?: string; move?: { label: string; act: () => void }; isTabbed?: boolean; edit: () => void; drop: () => void; image?: (n: number) => (() => void) | undefined }
+export type HeldView = { id: string; text: string; quote?: string; secs: number; queued?: boolean; sendNow?: () => void; edit: () => void; drop: () => void; image?: (n: number) => (() => void) | undefined }
 
 /**
  * Messages held back before they go to Claude Code, at the end of the chat: your bubble, dimmed, and
@@ -494,23 +488,14 @@ export function heldLines(list: readonly HeldView[], width: number): { lines: Li
     const left = Math.max(0, width - inner - 4 - 1)
     anchors[`me:held-${h.id}`] = out.length
     out.push(...bubble(body, inner, left, { fg: C.gray }, head ? clipped(head, inner) : undefined))
-    // Narrow: the words about the queue go first, then ➤ send now, then (Tab); ✎ edit and ✕ delete stay longest.
-    const items: { spans: Span[]; keep: number }[] = h.adds
-      ? [
-          { spans: [{ text: `◌ adds to “${h.adds}”`, style: { fg: C.cyan, italic: true } }], keep: Infinity },
-          { spans: [{ text: ` in ${h.secs}s`, style: { fg: C.cyan, italic: true } }], keep: 2 },
-        ]
-      : h.queued
+    // Narrow: the words about the queue go first, then ➤ send now; ✎ edit and ✕ delete stay longest.
+    const items: { spans: Span[]; keep: number }[] = h.queued
       ? [
           { spans: [{ text: '⏳ in queue', style: { fg: C.cyan, italic: true } }], keep: Infinity },
           { spans: [{ text: ': goes when Claude finishes', style: { fg: C.cyan, italic: true } }], keep: 1 },
           { spans: [{ text: ' · ', style: { fg: C.faint } }, { text: '➤ send now', style: { fg: C.cyan }, ...(h.sendNow ? { action: h.sendNow } : {}) }], keep: 3 },
         ]
       : [{ spans: [{ text: `◌ sending in ${h.secs}s`, style: { fg: C.faint, italic: true } }], keep: Infinity }]
-    if (h.move) {
-      items.push({ spans: [{ text: ' · ', style: { fg: C.faint } }, { text: h.move.label, style: { fg: C.cyan, bold: true }, action: h.move.act }], keep: 6 })
-      if (h.isTabbed) items.push({ spans: [{ text: ' (Tab)', style: { fg: C.gray } }], keep: 4 })
-    }
     items.push(
       { spans: [{ text: ' · ', style: { fg: C.faint } }, { text: '✎ edit', style: { fg: C.cyan, bold: true }, action: h.edit }], keep: 7 },
       { spans: [{ text: ' · ', style: { fg: C.faint } }, { text: '✕ delete', style: { fg: C.red, bold: true }, action: h.drop }], keep: 8 },
@@ -997,7 +982,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       const quotes = link ? (link.all?.length ? link.all : [{ anchor: link.anchor ?? `${link.who}:${link.key}`, text: link.text }]) : []
       const heads: Line[] = quotes.map(q => {
         const go = () => ctx.jump(q.anchor)
-        const lead = link!.added ? '↪ added to your message ' : link!.auto ? '↩ about: ' : `↩ ${link!.who === 'claude' ? 'Claude' : 'you'}: `
+        const lead = link!.auto ? '↩ about: ' : `↩ ${link!.who === 'claude' ? 'Claude' : 'you'}: `
         return [{ text: lead, style: { fg: C.cyan }, action: go }, { text: clip(`“${q.text}”`, meMax - cells(lead) - 2), style: { fg: C.gray, italic: true }, action: go }]
       })
       const head: Line | undefined = heads.length === 1 ? heads[0] : undefined
@@ -1059,11 +1044,6 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       const actsAt = Math.max(0, Math.min(left + 1, rightAt - lineCells(acts) - 3))
       const shown = steady(acts, ctx.hover === `me:${turn.key}`)
       out.push(shown.length ? [pad(actsAt), ...shown, pad(Math.max(1, rightAt - actsAt - lineCells(shown))), ...foot] : [pad(rightAt), ...foot])
-      // Added to the running work by the smart queue, not taken in yet: it can still go as a turn of its own (a row of its own, under).
-      if (link?.added && turn.delivery === 'sent' && !turn.deleting && !!turn.topicId && ctx.ownTurn) {
-        const own: Span[] = [{ text: '↪ send as its own turn instead', style: { fg: C.cyan, bold: true }, action: () => ctx.ownTurn!(turn) }, ...(ctx.tabTurn === turn.key ? [{ text: ' (Tab)', style: { fg: C.gray } }] : [])]
-        out.push([pad(Math.max(0, width - lineCells(own) - 1)), ...own])
-      }
       // It names a PR: a dim line saying /review shows it here, a click opening it.
       const hint = ctx.reviewHint?.(turn)
       if (hint) {

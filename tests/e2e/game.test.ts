@@ -35,7 +35,7 @@ function notified(app: App, title: string): boolean {
 
 describe('the game (Ctrl+G)', () => {
   test('opens as a view while Claude works; plays; the score in its banner; Esc back; an arrow never takes back a message', () =>
-    withApp({ env: { CLUED_QUEUE: '', CLUED_GAME_SEED: String(SEED) } }, async app => {
+    withApp({ env: { CLUED_QUEUE: '1', CLUED_GAME_SEED: String(SEED) } }, async app => {
       assert.ok(boardSize(120 - 35 - 2, 28), 'the sky fits')
       await app.send('hold on')
       await app.waitFor('Slow work')

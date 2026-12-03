@@ -79,9 +79,7 @@ import type { Reviewing } from './reviewing.ts'
 import type { Patterns, View as BugView } from './feedback.ts'
 import { onPath } from './diagrams.ts'
 import { skillInstalled } from './diagram-skill.ts'
-import { addedNote, appGuide, busyNote } from './guide.ts'
-import { Classifier, countsLine, decide, fastPath, SMART_TIMEOUT_MS } from './smart-queue.ts'
-import type { Smart } from './smart-queue.ts'
+import { appGuide, busyNote, topicRef } from './guide.ts'
 import { Btw } from './btw.ts'
 import { bestOf, boardSize, GAME_NAME, gameBanner, gameLines, keyDir, newGame, pauseFor, resize, steer, step, TICK_MS, togglePause } from './game.ts'
 import type { Game } from './game.ts'
@@ -209,15 +207,9 @@ type Image = { path: string; media: string }
  * Where a message was written, as submit() reads it: what it replies to, the view it was written in,
  * and the images attached. A held message keeps these from when you pressed Enter.
  */
-type From = { replyTo: ReplyTo | null; about: string; job: string; agent: string; images: Image[]; /** Sent from /review: the ask and the parts of the PR it attaches (none: written after one, about the PR). */ review?: Sent; /** Sent into the running turn as an addition to this message of yours (its turn key): the smart queue. */ addTo?: string }
+type From = { replyTo: ReplyTo | null; about: string; job: string; agent: string; images: Image[]; /** Sent from /review: the ask and the parts of the PR it attaches (none: written after one, about the PR). */ review?: Sent }
 /** A message held back before it goes (/hold): it is no turn yet, so deleting it leaves nothing behind. */
-type Held = {
-  id: string; text: string; from: From; at: number; until: number; timer?: ReturnType<typeof setTimeout>
-  /** Sent while Claude works on a message of yours: whether it belongs to that work (smart-queue.ts). */
-  smart?: Smart
-  /** What you chose with Tab or a click: add it to the work Claude is on, or keep it for a turn of its own. */
-  choice?: 'add' | 'own'
-}
+type Held = { id: string; text: string; from: From; at: number; until: number; timer?: ReturnType<typeof setTimeout> }
 
 const PREFS = `${homedir()}/.clued/panel.json`
 /** Every Enter you press and every message the app sends, one line each: to tell later whether two
@@ -241,7 +233,7 @@ function logUnshown(why: string, fields: Record<string, number | string>) {
 const flat = (s: string) => s.replace(/\s+/g, ' ').trim()
 const prefs = (() => {
   try {
-    return JSON.parse(readFileSync(PREFS, 'utf8')) as { width?: number; folded?: boolean; windows?: Record<string, number>; notify?: Notify; holdMs?: number; queue?: boolean; smartQueue?: boolean; gameBest?: number; gamePlays?: number; gameHints?: boolean; hints?: string[] }
+    return JSON.parse(readFileSync(PREFS, 'utf8')) as { width?: number; folded?: boolean; windows?: Record<string, number>; notify?: Notify; holdMs?: number; queue?: boolean; gameBest?: number; gamePlays?: number; gameHints?: boolean; hints?: string[] }
   } catch {
     return {}
   }
@@ -741,22 +733,13 @@ let holdSet = typeof prefs.holdMs === 'number' && prefs.holdMs >= 0 ? prefs.hold
 const holdMs = () => holdSet ?? (process.env.CLUED_HOLD_MS ? Number(process.env.CLUED_HOLD_MS) || 0 : 3000)
 
 /**
- * Whether a message sent while Claude works waits in the app until Claude's turn ends (/queue on, the
- * default), or goes at once for Claude Code to fold into the running turn (/queue off). Kept in
- * panel.json as queue; until you set it, CLUED_QUEUE=0 turns it off (the tests send at once).
+ * Whether a message sent while Claude works waits in the app until Claude's turn ends (/queue on), or
+ * goes at once, after its hold, for Claude Code to hand to Claude at its next step (/queue off, the
+ * default: its note lets Claude answer it on its own or take it into the work). Kept in panel.json as
+ * queue, written only once you run /queue; until then CLUED_QUEUE=1 turns it on.
  */
 let queueSet = typeof prefs.queue === 'boolean' ? prefs.queue : undefined
-const queueOn = () => queueSet ?? process.env.CLUED_QUEUE !== '0'
-
-/**
- * The smart queue (/queue smart on|off, kept in panel.json as smartQueue): a message sent while Claude
- * works that belongs to that work goes into the running turn at once, the rest wait (smart-queue.ts).
- * Until you set it, on; CLUED_SMART=0 turns it off (the tests, but those about it).
- */
-let smartSet = typeof prefs.smartQueue === 'boolean' ? prefs.smartQueue : undefined
-const smartOn = () => smartSet ?? process.env.CLUED_SMART !== '0'
-/** Haiku, kept warm for this session while messages are sent during Claude's work. */
-const smart = new Classifier()
+const queueOn = () => queueSet ?? process.env.CLUED_QUEUE === '1'
 
 /** The game's best score (Ctrl+G), kept in panel.json as gameBest. */
 let gameBest = typeof prefs.gameBest === 'number' && prefs.gameBest > 0 ? prefs.gameBest : 0
@@ -766,7 +749,7 @@ let gameHintsOff = prefs.gameHints === false
 
 function savePrefs() {
   mkdirSync(`${homedir()}/.clued`, { recursive: true })
-  writeAtomic(PREFS, JSON.stringify({ ...(S.isWidthSet ? { width: S.panelWidth } : {}), folded: S.isFolded, windows: knownWindows, notify: notifyMode, ...(holdSet != null ? { holdMs: holdSet } : {}), ...(queueSet != null ? { queue: queueSet } : {}), ...(smartSet != null ? { smartQueue: smartSet } : {}), ...(gameBest ? { gameBest } : {}), ...(gamePlays ? { gamePlays } : {}), ...(gameHintsOff ? { gameHints: false } : {}), ...(hintsBefore.size + hintsNow.size ? { hints: [...new Set([...hintsBefore, ...hintsNow])] } : {}) }))
+  writeAtomic(PREFS, JSON.stringify({ ...(S.isWidthSet ? { width: S.panelWidth } : {}), folded: S.isFolded, windows: knownWindows, notify: notifyMode, ...(holdSet != null ? { holdMs: holdSet } : {}), ...(queueSet != null ? { queue: queueSet } : {}), ...(gameBest ? { gameBest } : {}), ...(gamePlays ? { gamePlays } : {}), ...(gameHintsOff ? { gameHints: false } : {}), ...(hintsBefore.size + hintsNow.size ? { hints: [...new Set([...hintsBefore, ...hintsNow])] } : {}) }))
 }
 
 /**
@@ -4179,6 +4162,36 @@ function chainFor(q: Quote): string {
   return first && (rest.length || !(first.who === q.who && first.text.trim() === q.text.trim())) ? chainNote([first, ...rest], why) : ''
 }
 
+/**
+ * What the note on a message sent now, while Claude works, names (each as topicRef()): `on`, the topics
+ * of the work going on (the message that stretch of work began with, or those a follow-up of Claude's
+ * own is for), and `earlier`, your messages sent during it that Claude owes an answer still, taken in
+ * or still in Claude Code's queue.
+ */
+function busyTopics(): { on: string[]; earlier: string[] } {
+  // The stretch of work: back from the newest turn over those still open, or ended only by going on under a later one.
+  const run: Turn[] = []
+  for (let i = S.turns.length - 1; i >= 0; i--) {
+    const t = S.turns[i]!
+    if (t.reaction || t.retry || t.deletes || t.deleted || t.text.startsWith('/')) continue
+    if (t.isDone && !t.continued) break
+    run.unshift(t)
+  }
+  const seen = new Set<string>()
+  const ref = (t: Turn | undefined, owed: boolean): string[] => {
+    if (!t?.topicId) return []
+    // A message merged into another topic (same_as) goes by that one.
+    const topic = S.kept.board.topics.find(x => x.messageKeys.includes(t.key)) ?? S.kept.board.topics.find(x => x.id === t.topicId)
+    const id = topic?.id ?? t.topicId
+    if (seen.has(id) || (owed && topic?.status !== 'claude')) return []
+    seen.add(id)
+    return [topicRef(id, preview(t.text, 40))]
+  }
+  const [first, ...rest] = run
+  const on = first?.followUp ? first.followUp.flatMap(k => ref(S.turns.findLast(t => t.key === k && !t.reaction), false)) : ref(first, false)
+  return { on, earlier: rest.flatMap(t => (t.followUp ? [] : ref(t, true))) }
+}
+
 /** Where a message written now is from: the reply being written, the view you are in, the images attached. */
 const here = (): From => ({ replyTo: S.replyTo, about: S.requestView, job: S.jobView, agent: S.agentView, images: S.images })
 
@@ -4218,15 +4231,10 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
     turn.topicId = raised.topicId
     hidden = flatBrief(raised.board, raised.topicId, reply?.quotes ?? [])
     // Sent while Claude works: Claude Code hands it over at Claude's next step, where it is easy to
-    // take in as part of the work and leave unanswered.
-    const busyOn = S.turns.filter(x => !x.isDone && !x.reaction && x.topicId).map(x => x.topicId!)
-    // Added by the smart queue (or Tab) to the message Claude is on: part of that work, not a request of its own.
-    const addTo = at.addTo ? S.turns.findLast(t => t.key === at.addTo && !!t.topicId) : undefined
-    if (addTo) {
-      hidden = `${hidden}\n${addedNote(addTo.topicId!, preview(addTo.text, 80), raised)}`
-      if (!reply?.quotes.length) S.kept.links[turn.key] = { key: addTo.key, who: 'me', text: preview(addTo.text, 60), anchor: `me:${addTo.key}`, added: true }
-    } else if (busyOn.length)
-      hidden = `${hidden}\n${busyNote(busyOn, raised)}`
+    // take in as part of the work and leave unanswered. The note names the work and the messages sent
+    // meanwhile with no answer yet, so Claude answers it on its own or says which one it continues.
+    const { on: busyOn, earlier } = busyTopics()
+    if (busyOn.length || earlier.length) hidden = `${hidden}\n${busyNote(busyOn, raised, earlier)}`
     // A reply to a message Claude no longer holds word for word: its request's chain comes along.
     const chain = reply?.quotes.length === 1 ? chainFor(reply.quotes[0]!) : ''
     if (chain) hidden = `${hidden}\n${chain}`
@@ -4249,7 +4257,7 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
     if (req) {
       // Written inside a request: part of it, linked to it, and Claude is told so.
       turn.aboutRequest = req.key
-      if (!reply?.quotes.length && !addTo) S.kept.links[turn.key] = { key: req.key, who: 'me', text: preview(req.text, 60) }
+      if (!reply?.quotes.length) S.kept.links[turn.key] = { key: req.key, who: 'me', text: preview(req.text, 60) }
       hidden = `${hidden}\nThe user wrote this from inside the view of their request ${req.topicId ?? ''} ("${preview(req.text, 80)}"): it is part of that request (use same_as ${req.topicId ?? 'its topic'} unless it is a new subject). Reply to its id.`
     }
     const job = at.job && !opts.shell ? S.jobs.list.find(j => j.toolId === at.job) : undefined
@@ -4337,11 +4345,12 @@ function submit(text: string, opts: { reaction?: string; about?: string; agent?:
 
 // ---- Holding a message back: a few seconds to take it back, and while Claude works ----------
 // Once a message is written to Claude Code's stdin it is Claude Code's. So the app holds each one
-// back first: for the hold time (/hold), to ✎ edit or ✕ delete it; and, while Claude works, until
-// Claude's turn ends (/queue), because Claude tends to ignore a message Claude Code folds into a
-// running turn. Then it goes as a turn of its own, one per turn, oldest first. A message about the
-// running work goes as soon as its hold is over, to steer it. Slash commands, reactions and the
-// app's own buttons go at once.
+// back first: for the hold time (/hold), to ✎ edit or ✕ delete it. Then it goes, also while Claude
+// works: Claude Code hands it to Claude at its next step, and its note (busyNote) has Claude answer it
+// on its own or take it into the work. With /queue on, one sent while Claude works waits instead until
+// Claude's turn ends, and goes as a turn of its own, one per turn, oldest first; a message about the
+// running work goes as soon as its hold is over, to steer it. Slash commands, reactions and the app's
+// own buttons go at once.
 
 /** A held message's key in the panel's list, and its anchor in the chat (`me:` + it). */
 const heldKey = (h: Held) => `held-${h.id}`
@@ -4374,149 +4383,9 @@ function queueSend(text: string, from: From) {
   // Never before one held earlier: they go in the order you wrote them.
   const ms = holdMs()
   const h = holdBack(text, from, Math.max(Date.now() + ms, ...S.held.map(x => x.until)))
-  askSmart(h)
   pump()
   if (S.held.includes(h)) logSend('held', { text, ms, ...(waitsForClaude(h) ? { queued: true } : {}) })
   draw()
-}
-
-// ---- The smart queue: a message that belongs to the work Claude is on goes into it --------------
-// While Claude works on a message of yours, one you send that corrects it, adds to it or narrows it
-// ("actually…", "also do X", "قصدي…") goes into the running turn as soon as its hold is over; a new
-// request waits in queue as before. Its first words tell the obvious ones; Haiku, asked as you press
-// Enter, tells the rest within the hold (smart-queue.ts). No answer in time, or any doubt: in queue.
-// Tab (or a click) moves a message either way while it can still move.
-
-/** Your messages Claude is working on now, oldest first (none being only sent, a reaction or a command). */
-const runningMine = () => S.turns.filter(t => !t.isDone && !waiting(t) && !t.reaction && !t.retry && !t.deletes && !!t.topicId && !t.text.startsWith('/'))
-
-/** Whether a message sent now could go into the running work: the smart queue is on, and Claude is on a message of yours. */
-const smartApplies = () => smartOn() && queueOn() && S.isWorking && runningMine().length > 0
-
-/** Starts the classification of a held message sent while Claude works (at Enter, during its hold). */
-function askSmart(h: Held) {
-  if (!smartApplies() || steers(h.from)) return
-  const on = runningMine()
-  const last = on.at(-1)!
-  const now = Date.now()
-  const s: Smart = { started: now, on: last.key }
-  const fast = fastPath(h.text, now - last.at)
-  if (fast) s.fast = fast
-  h.smart = s
-  // Told by its first words, and nothing to wait for: no need to ask Haiku.
-  if (fast && h.until <= now) return
-  void smart.classify(on.map(t => t.text), h.text, doingNow().split(' · ').slice(0, 2).join(' · '), SMART_TIMEOUT_MS).then(o => {
-    s.haiku = o
-    if (S.held.includes(h)) {
-      pump()
-      draw()
-    }
-    logSend('smart', { ...smart.counts })
-  })
-}
-
-/**
- * Where a held message whose hold is over goes, while Claude works: the message (turn key) it is added
- * to, or undefined to wait in queue. Asks again at the time-out when Haiku hasn't answered yet.
- */
-function addTarget(h: Held): string | undefined {
-  if (h.choice === 'own' || !smartOn()) return undefined
-  const on = runningMine()
-  if (!on.length) return undefined
-  const key = h.smart?.on ?? on.at(-1)!.key
-  // Claude has finished the message it was about (and is on another): it waits as any other would.
-  if (!on.some(t => t.key === key)) return undefined
-  if (h.choice === 'add') return key
-  const d = decide(h.smart, Date.now())
-  if (d === 'wait') {
-    clearTimeout(h.timer)
-    h.timer = setTimeout(pump, Math.max(10, h.smart!.started + SMART_TIMEOUT_MS - Date.now()))
-    return undefined
-  }
-  if (d === 'queue') {
-    // Decided: in queue it stays (an answer coming later changes nothing), until you move it.
-    h.choice = 'own'
-    return undefined
-  }
-  return key
-}
-
-/** ↪ add to current (Tab, or a click) on a held message: into the running turn, as part of the message Claude is on. */
-function addHeld(h: Held) {
-  const on = runningMine()
-  if (!S.isWorking || !on.length) return toast('Claude isn\'t working on a message of yours now: it goes as it is.')
-  if (!takeHeld(h)) return
-  h.choice = 'add'
-  sendAdded(h, h.smart?.on && on.some(t => t.key === h.smart!.on) ? h.smart.on : on.at(-1)!.key)
-}
-
-/** A held message sent into the running turn as an addition to message `key`. */
-function sendAdded(h: Held, key: string) {
-  const how = h.choice === 'add' ? 'tab' : h.smart?.haiku === 'related' ? 'haiku' : 'fast'
-  if (how === 'tab') smart.counts.tab++
-  if (how === 'fast') smart.counts.fast++
-  logSend('added', { how })
-  submit(h.text, {}, { ...h.from, addTo: key })
-}
-
-/**
- * ↪ send as its own turn instead (Tab, or a click) on a message the smart queue added to the running
- * turn that Claude hasn't taken in yet: Claude Code drops it from its queue, and it waits in queue for
- * a turn of its own. Too late (Claude has it): it stays where it is.
- */
-function ownTurn(turn: Turn) {
-  const claude = S.claude
-  if (!claude || turn.delivery !== 'sent' || turn.deleting || !turn.uuid || !turn.topicId) return
-  turn.deleting = true
-  claude.cancelQueued(turn.uuid, cancelled => {
-    delete turn.deleting
-    if (S.claude !== claude || !S.turns.includes(turn)) return draw()
-    if (!cancelled) return toast('Claude already has it: it stays with the message it was added to.')
-    const from = withdraw(turn, false)
-    smart.counts.tab++
-    const h = holdBack(turn.text, { ...from, addTo: undefined }, Date.now())
-    h.choice = 'own'
-    logSend('own-turn', {})
-    pump()
-    toast('It waits in queue for a turn of its own.')
-    draw()
-  })
-  draw()
-}
-
-/** The newest message Tab can move: one held while Claude works (it adds it), or one added that Claude hasn't taken in (it takes it out). */
-function tabTarget(): { held: Held } | { turn: Turn } | undefined {
-  if (S.isWorking && runningMine().length) {
-    const h = S.held.findLast(x => !steers(x.from) && queueOn())
-    if (h) return { held: h }
-  }
-  const turn = S.turns.findLast(t => !!S.kept.links[t.key]?.added && t.delivery === 'sent' && !t.deleting && !t.isDone)
-  return turn ? { turn } : undefined
-}
-
-/** Whether a held message goes into the running work when its hold ends, as things stand now. */
-function leansAdd(h: Held): boolean {
-  if (h.choice) return h.choice === 'add'
-  return S.isWorking && smartOn() && queueOn() && decide(h.smart, Date.now()) === 'related' && runningMine().some(t => t.key === h.smart!.on)
-}
-
-/** Kept for a turn of its own: Tab (or a click) on a held message about to be added. */
-function keepOwn(h: Held) {
-  h.choice = 'own'
-  smart.counts.tab++
-  toast('It waits in queue for a turn of its own.')
-  draw()
-}
-
-/** Tab in the box (no command list open): moves the newest message it can (tabTarget). False: none. */
-function tabMove(): boolean {
-  const t = tabTarget()
-  if (!t) return false
-  if ('turn' in t) ownTurn(t.turn)
-  else if (leansAdd(t.held)) keepOwn(t.held)
-  else addHeld(t.held)
-  draw()
-  return true
 }
 
 /**
@@ -4536,10 +4405,8 @@ function steers(from: From): boolean {
   return !!from.replyTo?.quotes.some(q => isRunning(q.key, q.topics)) || (!!from.about && isRunning(from.about))
 }
 
-/** A held message that, its hold over, still waits: Claude is working and it isn't about that work. */
+/** A held message that, its hold over, still waits (/queue on): Claude is working and it isn't about that work. */
 const waitsForClaude = (h: Held) => queueOn() && S.isWorking && !steers(h.from)
-/** In queue as you see it: waiting for Claude, and not about to go into its work (the smart queue). */
-const inQueueNow = (h: Held) => waitsForClaude(h) && !leansAdd(h)
 
 /**
  * Sends the held messages whose time has come, oldest first: each at the end of its hold, unless it
@@ -4558,14 +4425,7 @@ function pump() {
       h.timer = setTimeout(pump, h.until - now)
       break
     }
-    if (waitsForClaude(h)) {
-      const key = addTarget(h)
-      if (!key) continue
-      takeHeld(h)
-      sendAdded(h, key)
-      isSent = true
-      continue
-    }
+    if (waitsForClaude(h)) continue
     takeHeld(h)
     submit(h.text, {}, h.from)
     isSent = true
@@ -5920,7 +5780,7 @@ function refreshBox() {
   const reacted = new Set(Object.entries(S.kept.reactions).filter(([, l]) => l.some(r => r.by === 'claude')).map(([k]) => k))
   S.box = inbox(S.turns, S.kept.board, S.read, { isWorking: S.isWorking, busy, now: Date.now(), reacted }, S.kept.links)
   // Messages waiting for Claude's turn to end are in queue too, after those Claude Code has (a click goes to them).
-  const inQueue = S.held.filter(inQueueNow).map(h => ({ turn: { ...newTurn(h.text, h.at), key: heldKey(h), queued: true }, state: 'claude' as const, queued: true, updatedAt: h.at, event: 'sent' as const }))
+  const inQueue = S.held.filter(waitsForClaude).map(h => ({ turn: { ...newTurn(h.text, h.at), key: heldKey(h), queued: true }, state: 'claude' as const, queued: true, updatedAt: h.at, event: 'sent' as const }))
   if (inQueue.length) S.box.messages.splice(S.box.messages.findLastIndex(m => m.active || m.queued) + 1, 0, ...inQueue)
   notifyNewQuestions()
   markTab()
@@ -6252,12 +6112,8 @@ function paint() {
       setRead,
       dismiss,
       // Only once Claude Code echoes messages: before that, "sent" can't tell taken in from not.
-      ...(echoes ? { unsend, ownTurn } : {}),
-      ...((): { tabTurn?: string } => {
-        const t = S.held.length ? undefined : tabTarget()
-        return t && 'turn' in t ? { tabTurn: t.turn.key } : {}
-      })(),
-      heldBelow: S.held.some(inQueueNow),
+      ...(echoes ? { unsend } : {}),
+      heldBelow: S.held.some(waitsForClaude),
       media: inlineImages.media(),
       firedBy: t => {
         const j = t.fired?.job ? S.jobs.list.find(x => x.toolId === t.fired!.job) : undefined
@@ -6348,17 +6204,11 @@ function paint() {
     ? { lines: viewLines(setupView, cw - 2, { pick: i => void pickExtra(setupView, i), yes: () => installExtra(setupView), no: () => { delete setupView.confirm; draw() } }), anchors: {}, owners: [] }
     : S.isGameOpen ? { lines: gameLines(game, cw - 2, chatRows), anchors: {}, owners: [] } : job || shell || sysEntry || req || inside ? chatCache!.out : local.cards.into(btw.into(chatCache!.out, S.turns.map(t => t.key), cw - 2, { copy: text => copyText(text), spin: ctx.spin }), S.turns.map(t => t.key), cw - 2)
   // Held messages last, in every view: they are the newest, and drawn fresh for their countdown.
-  const tt = S.held.length ? tabTarget() : undefined
-  const tabbed = tt && 'held' in tt ? tt.held : undefined
   const held = S.held.length && !S.isGameOpen && !S.setupView && !S.sessionsView && !S.bugView && !S.review
     ? heldLines(S.held.map(h => {
         const qs = h.from.replyTo?.quotes ?? []
-        const queued = inQueueNow(h)
-        // While Claude works on a message of yours: where it goes (the smart queue), and Tab or a click to move it.
-        const movable = S.isWorking && queueOn() && !steers(h.from) && runningMine().length > 0
-        const adds = movable && leansAdd(h) ? S.turns.findLast(t => t.key === (h.smart?.on ?? runningMine().at(-1)!.key)) : undefined
-        const move = movable ? (adds ? { label: '↪ send as its own turn instead', act: () => keepOwn(h) } : { label: '↪ add to current', act: () => addHeld(h) }) : undefined
-        return { id: h.id, text: h.text, ...(qs.length ? { quote: qs.length > 1 ? `${qs.length} messages` : preview(qs[0]!.text, 60) } : {}), secs: Math.max(1, Math.ceil((h.until - Date.now()) / 1000)), ...(queued && !adds ? { queued, sendNow: () => sendHeldNow(h) } : {}), ...(adds ? { adds: preview(adds.text, 40) } : {}), ...(move ? { move, isTabbed: tabbed === h } : {}), edit: () => editHeld(h), drop: () => dropHeld(h), image: imageClick(h.from.images.map(i => i.path)) }
+        const queued = waitsForClaude(h)
+        return { id: h.id, text: h.text, ...(qs.length ? { quote: qs.length > 1 ? `${qs.length} messages` : preview(qs[0]!.text, 60) } : {}), secs: Math.max(1, Math.ceil((h.until - Date.now()) / 1000)), ...(queued ? { queued, sendNow: () => sendHeldNow(h) } : {}), edit: () => editHeld(h), drop: () => dropHeld(h), image: imageClick(h.from.images.map(i => i.path)) }
       }), cw - 2)
     : undefined
   // The game's hint, last: drawn fresh like held messages, so a spinner frame can show it with no layout.
@@ -6618,8 +6468,6 @@ function insert(s: string) {
   S.text = S.text.slice(0, S.cursor) + s + S.text.slice(S.cursor)
   S.cursor += s.length
   S.historyAt = -1
-  // Writing while Claude works on a message of yours: Haiku starts now, so it is warm by Enter.
-  if (!S.text.startsWith('/') && !smart.isRunning && smartApplies()) smart.warm()
 }
 
 const prevChar = (i: number) => {
@@ -6935,24 +6783,13 @@ function runCommand(text: string): boolean {
       return true
     }
     case 'queue': {
-      // /queue on|off, or /queue alone to flip it; /queue smart on|off, or /queue smart alone to say how it does.
+      // /queue on|off, or /queue alone to flip it.
       const want = arg.trim()
-      const sm = /^smart(?:\s+(\S+))?$/.exec(want)
-      if (sm) {
-        const to = sm[1]
-        if (to && to !== 'on' && to !== 'off') return toast('Usage: /queue smart on | off'), true
-        if (to) {
-          smartSet = to === 'on'
-          savePrefs()
-          if (!smartSet) smart.stop()
-        }
-        toast(smartOn() ? `Smart queue on: ${countsLine(smart.counts)}.` : 'Smart queue off: messages sent while Claude works wait in queue (Tab adds one).')
-        return true
-      }
-      if (want && want !== 'on' && want !== 'off') return toast('Usage: /queue on | off, or /queue smart on | off'), true
+      if (want.startsWith('smart')) return toast('The smart queue is gone: a message sent while Claude works goes at once, and Claude answers it on its own or takes it into the work it adds to.'), true
+      if (want && want !== 'on' && want !== 'off') return toast('Usage: /queue on | off'), true
       queueSet = want ? want === 'on' : !queueOn()
       savePrefs()
-      toast(queueSet ? 'A message you send while Claude works waits for its turn to end, then goes as a turn of its own.' : 'Messages go at once, even while Claude works: Claude Code adds them to the running turn.')
+      toast(queueSet ? 'A message you send while Claude works waits for its turn to end, then goes as a turn of its own.' : 'Messages go at once, even while Claude works: Claude reads them at its next step, and answers each on its own or takes it into the work.')
       // Off: what waits goes now.
       pump()
       return true
@@ -7247,8 +7084,6 @@ function keyIn(k: string) {
         S.text = `/${items[S.menuAt]} `
         S.cursor = S.text.length
       }
-      // Otherwise the newest message sent while Claude works: into the running work, or out of it (the smart queue).
-      else tabMove()
       break
     case '\x1b[5~':
       S.chatScroll += Math.max(3, S.chatRows - 3)
@@ -7619,7 +7454,6 @@ function quit(code = 0) {
   // just before quitting would be); what waits for Claude's turn is kept with the session (parkHeld).
   parkHeld()
   S.claude?.close()
-  smart.stop()
   btw.close()
   if (IS_WT && tabMark.startsWith('✋')) out.write('\x1b]9;4;0;0\x07')
   // Kept running in the background, a /reload is a stop for now: bin/clued's loop isn't there to start it again.

@@ -124,41 +124,6 @@ if (args[0] === 'auth') {
   await new Promise(() => {})
 }
 /**
- * The smart queue's classifier (app/smart-queue.ts): `--model haiku` with its own system prompt. Each
- * stream-json message it gets is logged to classify.log (with its args and system prompt, once), and
- * answered by words in the new message (<B>): "zrel" RELATED, "zunsure" a word that isn't an answer,
- * "zslow" never (a timeout), "zcrash" an exit; anything else UNRELATED. FAKE_SMART_SLOW_MS: every
- * answer that much later.
- */
-if (args[args.indexOf('--model') + 1] === 'haiku' && args.includes('--system-prompt')) {
-  const logC = (o: unknown) => appendFileSync(`${dir}/classify.log`, JSON.stringify(o) + '\n')
-  logC({ args, cwd: process.cwd(), ...(configDir ? { configDir } : {}) })
-  const outC = (o: unknown) => process.stdout.write(JSON.stringify(o) + '\n')
-  createInterface({ input: process.stdin }).on('line', async line => {
-    let m: any
-    try {
-      m = JSON.parse(line)
-    } catch {
-      return
-    }
-    if (m.type !== 'user') return
-    const text: string = m.message.content[0].text
-    logC({ input: text })
-    const b = /<B>\n([\s\S]*)\n<\/B>/.exec(text)?.[1] ?? ''
-    if (b.includes('zslow')) return
-    await new Promise(r => setTimeout(r, Number(process.env.FAKE_SMART_SLOW_MS ?? 30)))
-    if (b.includes('zcrash')) process.exit(3)
-    const word = b.includes('zrel') ? 'RELATED' : b.includes('zunsure') ? 'Hmm, hard to say.' : 'UNRELATED'
-    outC({ type: 'system', subtype: 'init', session_id: 'smart', model: 'claude-haiku-fake', tools: [] })
-    outC({ type: 'assistant', message: { content: [{ type: 'text', text: word }] } })
-    outC({ type: 'result', subtype: 'success', is_error: false, result: word, session_id: 'smart' })
-  }).on('close', () => {
-    logC({ exit: 0 })
-    process.exit(0)
-  })
-  await new Promise(() => {})
-}
-/**
  * A /btw side question (app/btw.ts): no tools (`--tools ""`), forked from the session when there is
  * one. It logs to side.log, so claude.log stays the main session's, and answers once (see `sideAnswer`).
  */

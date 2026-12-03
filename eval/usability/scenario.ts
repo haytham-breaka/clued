@@ -31,14 +31,15 @@ export type Prepared = { app: App; variant: Variant }
 
 /**
  * Starts clued `width` × `height` and plays the setup. The app's own defaults hold (messages wait
- * 3 s to be taken back, and queue while Claude works), as a new user would have them.
+ * 3 s to be taken back), as a new user would have them, but for /queue on: the tasks were written for
+ * a message that waits in clued while Claude works (by default it goes to Claude Code at once now).
  */
 export async function prepare(opts: { width: number; height: number; variant: Variant }): Promise<Prepared> {
   const app = await launch({
     width: opts.width,
     height: opts.height,
     isolatePath: true,
-    env: { FAKE_USABILITY: '1', CLUED_HOLD_MS: '', CLUED_QUEUE: '', CLUED_TOAST_MS: '' },
+    env: { FAKE_USABILITY: '1', CLUED_HOLD_MS: '', CLUED_QUEUE: '1', CLUED_TOAST_MS: '' },
     setup: ({ dir, work }) => {
       writeChart(join(dir, 'chart.png'), encodePng)
       writeFileSync(join(work, 'README.md'), '# shop-api\n')

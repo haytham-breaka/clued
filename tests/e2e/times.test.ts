@@ -21,7 +21,7 @@ const borderOf = (screen: string, text: string) => {
 
 describe('message times', () => {
   test('a sent message gets its time; one in queue gets it only when it goes, at the time it went', () =>
-    withApp({ env: { ...frozenClock(NOW), CLUED_QUEUE: '' } }, async app => {
+    withApp({ env: { ...frozenClock(NOW), CLUED_QUEUE: '1' } }, async app => {
       await app.send('hello')
       let s = await app.waitFor('Echo: hello')
       assert.match(borderOf(s, 'hello'), /╭─+ 14:32 ─╮/)

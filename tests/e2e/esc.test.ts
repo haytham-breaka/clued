@@ -30,7 +30,7 @@ const VIEWS: [string, (app: App) => Promise<unknown>, string | RegExp][] = [
 
 describe('Esc after a view', () => {
   test('in every view: Esc closes it, the next Esc only warns, nothing queued is sent; a fresh one interrupts', () =>
-    withApp({ width: 150, height: 44, env: { CLUED_QUEUE: '', CLUED_TOAST_MS: '1500' } }, async app => {
+    withApp({ width: 150, height: 44, env: { CLUED_QUEUE: '1', CLUED_TOAST_MS: '1500' } }, async app => {
       await app.send('please schedule jobs')
       await app.waitIdle('Scheduled them.')
       // (The fake waits for its cron to fire before it takes the next message.)

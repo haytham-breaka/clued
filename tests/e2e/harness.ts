@@ -111,10 +111,6 @@ export async function launch(opts: LaunchOpts = {}) {
     CLUED_CLIPBOARD: 'osc52',
     // Messages go at once (no hold to edit or delete them first) unless a test sets it: '' is the app's default.
     CLUED_HOLD_MS: '0',
-    // And a message sent while Claude works goes at once too (Claude Code folds it in), unless a test sets it.
-    CLUED_QUEUE: '0',
-    // And the smart queue doesn't ask Haiku (the fake's classifier) unless a test sets it.
-    CLUED_SMART: '0',
     // A toast stays up (it goes after 3.5 s in the app), so a test can still see it on a busy machine.
     CLUED_TOAST_MS: '600000',
     // Updates (update.ts): clued's clone is <dir>/clone (from the app's cwd, <dir>/work: short, as

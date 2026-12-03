@@ -49,8 +49,7 @@ Type `/` and a menu lists the commands that match what you typed, each with a fe
 | `/notify on\|always\|off\|test\|status\|uninstall` | notifications, with a sound, when Claude waits on you (status: how the last one went; uninstall: remove the Windows click handler) |
 | `/hold <seconds>` | time to take a message back |
 | `/game [hints on\|off]` | open Comet, the game to play while Claude works (as Ctrl+G does); `hints on\|off`: the line that suggests it after a while of waiting ([details](usage.md#a-game-while-you-wait)) |
-| `/queue on\|off` | hold messages while Claude works |
-| `/queue smart on\|off` | while Claude works, send a message that adds to the one it's on (a correction, more detail, "also do X") into its work at once, and keep the rest in queue; on by default. Alone, `/queue smart` says how it did this session ([details](usage.md#sending-while-claude-works)) |
+| `/queue on\|off` | `on`: hold a message sent while Claude works in clued until Claude's turn ends, then send it as a turn of its own. `off` (the default): send it at once, for Claude to read at its next step ([details](usage.md#sending-while-claude-works)) |
 | `/results` | hide Claude's steps and keep its results |
 | `/work folded\|edits\|all` | how much of Claude's work to show |
 | `/panel` | fold the panel |

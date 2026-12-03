@@ -163,7 +163,7 @@ export function agentEndsIn(text: string, at: number, after: number): AgentEnd[]
 
 export type Reaction = { emoji: string; by: 'me' | 'claude' }
 /** A reply's link to the message it answered: `who` wrote the answered one, `key` is its turn key. */
-export type Link = { key: string; who: 'me' | 'claude'; text: string; /** Set by the app from Claude's tag, not by your click. */ auto?: boolean; /** Sent into the running turn as an addition to that message (the smart queue, or Tab). */ added?: boolean; /** Where a click goes (a reply part), and how many more it answered. */ anchor?: string; more?: number; /** Every message a reply answered, when it answered several. */ all?: { anchor: string; text: string }[] }
+export type Link = { key: string; who: 'me' | 'claude'; text: string; /** Set by the app from Claude's tag, not by your click. */ auto?: boolean; /** Where a click goes (a reply part), and how many more it answered. */ anchor?: string; more?: number; /** Every message a reply answered, when it answered several. */ all?: { anchor: string; text: string }[] }
 
 export type Kept = {
   board: Board

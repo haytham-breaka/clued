@@ -36,13 +36,18 @@ export function appGuide(diagramSkill: boolean): string {
   return [FLAT_GUIDE, REPLY_GUIDE, APP_LINES, ...(diagramSkill ? [DIAGRAM_LINE] : [])].join(' ')
 }
 
-/** The note line on a message sent while Claude works: `busyOn` the topics of the turns still running, `raised` this message's. */
-export const busyNote = (busyOn: string[], raised: { topicId: string }) =>
-  `Sent while you were working on ${busyOn.join(', ')}: answer it in its own part (<<reply ${raised.topicId}>>) as soon as you have the answer, then go on with that work.`
+/** A topic as the busy note names it: its id and the start of its message. */
+export const topicRef = (id: string, text: string) => `${id} ("${text}")`
 
 /**
- * The note line on a message the smart queue (or Tab) added to the work on `on` (its topic id and
- * start): a correction, more detail or a constraint for that work, taken in as part of it.
+ * The note line on a message sent while Claude works, which goes to Claude Code at once: `busyOn` the
+ * topics Claude is working on, `earlier` the user's messages sent meanwhile that have no answer yet
+ * (some maybe still unread in Claude Code's queue), each a topicRef() or a bare id; `raised` this
+ * message's. Claude answers it in a part of its own, or takes it into the work it continues and names
+ * it in that work's part (a message with no part naming it shows as unanswered).
  */
-export const addedNote = (on: string, text: string, raised: { topicId: string }) =>
-  `The user sent this while you were working on ${on} ("${text}"), as an addition to it: a correction, more detail or a constraint for that work. Take it into that work now (same_as ${on} in your tag); reply to ${raised.topicId} in a part of its own only if it asks something the work doesn't answer.`
+export function busyNote(busyOn: string[], raised: { topicId: string }, earlier: string[] = []): string {
+  const id = raised.topicId
+  const ex = (busyOn[0] ?? earlier[0] ?? 'T1').split(' ')[0]
+  return `Sent while you were working${busyOn.length ? ` on ${busyOn.join(', ')}` : ''}${earlier.length ? `; also sent meanwhile, not answered yet: ${earlier.join(', ')}` : ''}. Answer it in its own part (<<reply ${id}>>) as soon as the answer is ready, then go on. If instead it continues, corrects or adds to one of those, take it into that work: same_as that id in your tag, and name ${id} in that work's part (<<reply ${ex},${id}>>); a part of its own only for what that work doesn't answer.`
+}

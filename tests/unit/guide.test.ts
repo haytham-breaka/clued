@@ -2,7 +2,7 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { FLAT_GUIDE } from '../../hooks/model.ts'
 import { REPLY_GUIDE } from '../../app/inbox.ts'
-import { APP_LINES, appGuide, busyNote, DIAGRAM_LINE } from '../../app/guide.ts'
+import { APP_LINES, appGuide, busyNote, DIAGRAM_LINE, topicRef } from '../../app/guide.ts'
 import { skillInstalled } from '../../app/diagram-skill.ts'
 
 describe('the guide clued appends to the system prompt', () => {
@@ -52,8 +52,15 @@ describe('the guide clued appends to the system prompt', () => {
   ]
   for (const [name, re] of rules) test(`keeps: ${name}`, () => assert.match(appGuide(false), re))
 
-  test('the note line on a message sent while Claude works', () => {
-    assert.equal(busyNote(['T1', 'T3'], { topicId: 'T4' }), 'Sent while you were working on T1, T3: answer it in its own part (<<reply T4>>) as soon as you have the answer, then go on with that work.')
+  test('the note line on a message sent while Claude works: answered on its own, or taken into the work it continues', () => {
+    const note = busyNote([topicRef('T1', 'fix the header')], { topicId: 'T4' }, [topicRef('T3', 'also the footer')])
+    assert.equal(note, 'Sent while you were working on T1 ("fix the header"); also sent meanwhile, not answered yet: T3 ("also the footer"). Answer it in its own part (<<reply T4>>) as soon as the answer is ready, then go on. If instead it continues, corrects or adds to one of those, take it into that work: same_as that id in your tag, and name T4 in that work\'s part (<<reply T1,T4>>); a part of its own only for what that work doesn\'t answer.')
+    // Bare ids, as the eval passes them; nothing sent meanwhile: no such clause.
+    assert.match(busyNote(['T1', 'T3'], { topicId: 'T4' }), /^Sent while you were working on T1, T3\. Answer it in its own part \(<<reply T4>>\).*\(<<reply T1,T4>>\)/)
+    // Claude on work of its own (a follow-up), with an earlier message open: that one is the example.
+    assert.match(busyNote([], { topicId: 'T5' }, [topicRef('T3', 'x')]), /^Sent while you were working; also sent meanwhile, not answered yet: T3 \("x"\)\..*\(<<reply T3,T5>>\)/)
+    // Short: it goes with every message sent while Claude works.
+    assert.ok(note.length < 480, `${note.length} chars`)
   })
 
   test('the skill counts as installed when /setup\'s copy is in ~/.claude/skills', () => {

@@ -15,7 +15,7 @@ for f in hooks/model.ts app/inbox.ts app/guide.ts app/main.ts; do
 done
 # main.ts must still build its guide and its busy note from guide.ts, or the snapshot isn't what the app sends.
 grep -q "appendSystemPrompt: appGuide(" app/main.ts || { echo "freeze: app/main.ts no longer passes appGuide() as the system prompt; update freeze.sh and run.ts" >&2; exit 1; }
-grep -q 'busyNote(busyOn, raised)' app/main.ts || { echo "freeze: app/main.ts no longer adds busyNote() to a message sent while Claude works; update freeze.sh and run.ts" >&2; exit 1; }
+grep -q 'busyNote(busyOn, raised' app/main.ts || { echo "freeze: app/main.ts no longer adds busyNote() to a message sent while Claude works; update freeze.sh and run.ts" >&2; exit 1; }
 # guide.ts may import only the two guides, which the snapshot has next to it.
 odd=$(grep -E "^import " app/guide.ts | grep -vE "^import \{ FLAT_GUIDE \} from '../hooks/model.ts'$|^import \{ REPLY_GUIDE \} from './inbox.ts'$" || true)
 if [ -n "$odd" ]; then echo "freeze: app/guide.ts imports something the snapshot can't hold:" >&2; echo "$odd" >&2; exit 1; fi

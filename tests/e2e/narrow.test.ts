@@ -35,26 +35,26 @@ describe('narrow window', () => {
     }))
 
   test('the hints drop whole pieces: Esc interrupts and Ctrl+G stay, and a queued message keeps ✕ delete', () =>
-    withApp({ width: 100, height: 35, env: { CLUED_QUEUE: '' } }, async app => {
+    withApp({ width: 100, height: 35, env: { CLUED_QUEUE: '1' } }, async app => {
       let s = await app.waitFor('Message Claude   (/ commands · Esc cancels a reply)')
       assert.match(s, /⏵ default mode: asks before edits and commands \(shift\+tab to cycle\)/)
       await app.send('hold on')
       s = await app.waitFor('Claude is working… (Esc interrupts · Ctrl+G to play)')
       assert.doesNotMatch(s, /interru…|to c…/)
       await app.send('next please')
-      s = await app.waitFor('⏳ in queue · ➤ send now · ↪ add to current (Tab) · ✎ edit · ✕ delete')
+      s = await app.waitFor('⏳ in queue · ➤ send now · ✎ edit · ✕ delete')
       app.release('slow')
       await app.waitIdle('Echo: next please')
     }))
 
   test('at 160 columns, everything as before', () =>
-    withApp({ width: 160, height: 35, env: { CLUED_QUEUE: '' } }, async app => {
+    withApp({ width: 160, height: 35, env: { CLUED_QUEUE: '1' } }, async app => {
       assert.equal(app.divider(), 35)
       await app.waitFor('Message Claude   (/ commands · Alt+Enter new line · Esc cancels a reply)')
       await app.send('hold on')
       await app.waitFor('Claude is working… you can still send messages (Esc interrupts · Ctrl+G to play)')
       await app.send('next please')
-      await app.waitFor('⏳ in queue: goes when Claude finishes · ➤ send now · ↪ add to current (Tab) · ✎ edit · ✕ delete')
+      await app.waitFor('⏳ in queue: goes when Claude finishes · ➤ send now · ✎ edit · ✕ delete')
       app.release('slow')
       await app.waitIdle('Echo: next please')
     }))
