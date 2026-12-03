@@ -1,6 +1,7 @@
 // What the Artifacts tab lists (artifacts.ts) and the PRs Claude opened (claude-prs.ts): which links
 // count as Claude's result, images and diagrams with their titles, screenshots, the documents it
-// created (and the ones that aren't), removing and bringing back, and the PRs section's list.
+// created (and the ones that aren't), removing and bringing back, the sub-tabs (Artifacts, Images,
+// Links, Files), and the PRs section's list.
 
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -8,9 +9,9 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { artifactsOf, commandPaths, createdBy, docIo, isClaudePage, isDocPath, isGithubCode, isPublishStep, prOf, removeArtifact, restoreAll, resultLinks, shownArtifacts, staysNote, undoRemove, visualsIn } from '../../app/artifacts.ts'
-import type { Artifact, DocIo } from '../../app/artifacts.ts'
-import { panelLines, rowKeyOf } from '../../app/panel.ts'
+import { ART_SUBS, artTotal, artifactsOf, bySub, commandPaths, subNow, subOf, subSigs, subsWith, createdBy, docIo, isClaudePage, isDocPath, isGithubCode, isPublishStep, prOf, removeArtifact, restoreAll, resultLinks, shownArtifacts, staysNote, undoRemove, visualsIn } from '../../app/artifacts.ts'
+import type { ArtList, ArtSub, Artifact, DocIo } from '../../app/artifacts.ts'
+import { freshOf, panelLines, rowKeyOf, subRow } from '../../app/panel.ts'
 import type { PanelCtx } from '../../app/panel.ts'
 import type { Line } from '../../app/text.ts'
 import { claudePrs, prList, titleArg } from '../../app/claude-prs.ts'
@@ -203,16 +204,16 @@ describe('removing', () => {
     let kept = removeArtifact(undefined, 'url:https://a.example/1')
     kept = removeArtifact(kept, 'img:/tmp/x.png')
     let s = shownArtifacts(a, kept)
-    assert.equal(s.links.length + s.visuals.length, 0)
-    assert.equal(s.removed, 2)
+    assert.equal(artTotal(s), 0)
+    assert.deepEqual(s.removed, { artifacts: 0, images: 1, links: 1, files: 0 })
     s = shownArtifacts(a, kept, 'img:/tmp/x.png')
-    assert.equal(s.visuals.length, 1)
-    assert.equal(s.removed, 1)
+    assert.equal(s.items.images.length, 1)
+    assert.deepEqual(s.removed, { artifacts: 0, images: 0, links: 1, files: 0 })
     kept = undoRemove(kept)
     assert.deepEqual(kept.removed, ['url:https://a.example/1'])
     assert.equal(restoreAll(kept).removed!.length, 0)
     // A removed id no longer in the chat isn't counted.
-    assert.equal(shownArtifacts(a, { removed: ['url:gone'] }).removed, 0)
+    assert.equal(Object.values(shownArtifacts(a, { removed: ['url:gone'] }).removed).reduce((n, x) => n + x, 0), 0)
   })
 
   test('what stays where it was', () => {
@@ -254,6 +255,54 @@ describe('PRs Claude opened', () => {
   })
 })
 
+describe('sub-tabs', () => {
+  const a = (id: string, kind: Artifact['kind'], at = 1000): Artifact => ({ id, kind, title: id, at, turn: 'k', detail: '' })
+  const all = { visuals: [a('img', 'image', 5), a('chart', 'chart', 4), a('mmd', 'diagram', 3), a('shot', 'shot', 2)], links: [a('link', 'link', 9), a('page', 'page', 8), a('pub', 'page', 7)], docs: [a('doc', 'doc', 6)] }
+
+  test('each kind in its sub-tab: published pages in Artifacts, images, charts, diagrams and screenshots in Images, links in Links, documents in Files', () => {
+    assert.deepEqual(['page', 'image', 'chart', 'diagram', 'shot', 'link', 'doc'].map(k => subOf(a('x', k as Artifact['kind']))), ['artifacts', 'images', 'images', 'images', 'images', 'links', 'files'])
+    const subs = bySub(all)
+    assert.deepEqual(ART_SUBS.map(s => subs[s].map(x => x.id)), [['page', 'pub'], ['img', 'chart', 'mmd', 'shot'], ['link'], ['doc']])
+    // From a real chat: a claude.ai artifact is under Artifacts, a link given as the result under Links.
+    const made = bySub(artifactsOf([turn('t1', 1000, 'The page: https://claude.ai/public/artifacts/9f2c\n\nReport: https://perf.example.dev/runs/1\n\n![Flow](/tmp/flow.png)')], ctx()))
+    assert.deepEqual(ART_SUBS.map(s => made[s].map(x => x.kind)), [['page'], ['image'], ['link'], []])
+  })
+
+  test('counts, the ones with something, the total; removed ones counted in their own sub-tab', () => {
+    let l = shownArtifacts(all, { removed: ['chart', 'doc'] })
+    assert.deepEqual(ART_SUBS.map(s => l.items[s].length), [2, 3, 1, 0])
+    assert.deepEqual(l.removed, { artifacts: 0, images: 1, links: 0, files: 1 })
+    assert.equal(artTotal(l), 6)
+    // Files has only a removed one: still there, for its "1 removed · show".
+    assert.deepEqual(subsWith(l), ['artifacts', 'images', 'links', 'files'])
+    l = shownArtifacts({ visuals: [], links: [a('link', 'link')], docs: [] }, undefined)
+    assert.deepEqual(subsWith(l), ['links'])
+    // "show" in one sub-tab brings back its own only.
+    const kept = restoreAll({ removed: ['chart', 'doc', 'link'] }, new Set(bySub(all).images.map(x => x.id)))
+    assert.deepEqual(kept.removed, ['doc', 'link'])
+  })
+
+  test('the one shown: the first with something, or the one chosen while it has something; on opening, the first with something new', () => {
+    const l = shownArtifacts(all, undefined)
+    assert.equal(subNow(l, undefined), 'artifacts')
+    assert.equal(subNow(l, 'links'), 'links')
+    assert.equal(subNow(shownArtifacts({ ...all, links: [] }, undefined), 'links'), 'images')
+    assert.equal(subNow(l, 'links', new Set<ArtSub>(['files'])), 'files')
+    assert.equal(subNow(l, 'links', new Set<ArtSub>()), 'links')
+    assert.equal(subNow(l, 'links', new Set<ArtSub>(['images', 'links'])), 'links')
+    assert.equal(subNow(shownArtifacts({ visuals: [], links: [], docs: [] }, undefined), 'links'), undefined)
+    // The • rule of the tab row: new since last seen open; the open one is seen as it is.
+    const sigs = subSigs(all)
+    assert.equal(sigs.artifacts, 'page|pub')
+    let r = freshOf(ART_SUBS, sigs, {}, 'artifacts')
+    assert.deepEqual([...r.fresh], ['images', 'links', 'files'])
+    r = freshOf(ART_SUBS, sigs, r.seen, 'images')
+    assert.deepEqual([...r.fresh], ['links', 'files'])
+    r = freshOf(ART_SUBS, { ...sigs, images: `${sigs.images}|new` }, r.seen, '')
+    assert.deepEqual([...r.fresh], ['images', 'links', 'files'])
+  })
+})
+
 describe('the panel', () => {
   const noop = () => {}
   const plain = (l: Line) => l.map(s => s.text).join('').replace(/\s+$/, '')
@@ -267,62 +316,91 @@ describe('the panel', () => {
   // Today at 15:24, so the panel shows the time alone (another day shows the weekday too).
   const at = new Date(new Date().setHours(15, 24, 0, 0)).getTime()
   const art = (id: string, kind: Artifact['kind'], title: string, detail = 'what it is'): Artifact => ({ id, kind, title, at, turn: 'k', part: 'k:0', detail })
-  const list = {
-    visuals: [art('a', 'shot', 'coupon-mobile.png'), art('b', 'chart', 'p95 latency, before and after the cache'), art('c', 'diagram', 'A code moves')],
-    links: [art('d', 'page', 'Coupon rules page', 'claude.ai/code/artifact/7c1e5a2b')],
-    docs: [art('e', 'doc', 'docs/coupon-rules.md', 'created · Markdown · 2.1 KB')],
-    removed: 0,
+  const none = { artifacts: 0, images: 0, links: 0, files: 0 }
+  const list: ArtList = {
+    items: {
+      artifacts: [art('d', 'page', 'Coupon rules page', 'claude.ai/code/artifact/7c1e5a2b')],
+      images: [art('a', 'shot', 'coupon-mobile.png'), art('b', 'chart', 'p95 latency, before and after the cache'), art('c', 'diagram', 'A code moves')],
+      links: [art('f', 'link', 'Load test report', 'perf.example.dev/runs/2041')],
+      files: [art('e', 'doc', 'docs/coupon-rules.md', 'created · Markdown · 2.1 KB')],
+    },
+    removed: none,
   }
   const arts = (log: string[], over: Partial<NonNullable<PanelCtx['artifacts']>> = {}): NonNullable<PanelCtx['artifacts']> => ({
-    list, isFocused: false, isDocs: false,
-    docs: on => log.push(`docs ${on}`), pick: id => log.push(`pick ${id}`),
+    list, isFocused: false, setSub: s => log.push(`sub ${s}`), pick: id => log.push(`pick ${id}`),
     open: a => log.push(`open ${a.id}`), inChat: a => log.push(`chat ${a.id}`), remove: a => log.push(`remove ${a.id}`),
-    undo: () => log.push('undo'), restore: () => log.push('restore'), ...over,
+    undo: () => log.push('undo'), restore: s => log.push(`restore ${s}`), ...over,
   })
   const saved = [{ anchor: 'me:k', who: 'me' as const, text: 'Load-test the cart', at }]
+  const tab = (t: string[]) => t.findIndex(l => /^Artifacts +✕/.test(l))
 
-  test('its own tab in the tab row: groups with counts, times and ↩, New documents folded; ★ Saved is the tab beside it', () => {
+  test('a row of sub-tabs under its title, each with its count, Artifacts first; the first one\'s rows; the tab row counts them all', () => {
     const log: string[] = []
-    let out = panelLines(ctx({ saved, artifacts: arts(log), tab: 'artifacts', openTab: id => log.push(`tab ${id}`) }), 34)
+    let out = panelLines(ctx({ saved, artifacts: arts(log), tab: 'artifacts', openTab: id => log.push(`tab ${id}`) }), 50)
     let t = out.lines.map(plain)
-    const head = t.findIndex(l => l.startsWith('Artifacts'))
+    const head = tab(t)
     assert.match(t[head]!, /^Artifacts +✕ close$/)
-    assert.match(t[head + 1]!, /^ {2}Images & diagrams +3$/)
-    assert.match(t[head + 2]!, /^ {2}▢ coupon-mobile\.png +15:24 ↩$/)
-    assert.match(t[head + 3]!, /^ {2}▥ p95 latency, before a… 15:24 ↩$/)
-    assert.match(t[head + 5]!, /^ {2}Pages & links +1$/)
-    assert.match(t[head + 7]!, /^ {2}┄ New documents +1 show ▸$/)
-    // The tab row under it: "★ 1 · Artifacts 5", the open one highlighted.
-    assert.equal(t.at(-1), '★ 1 ·  Artifacts 4')
-    // Clicks: ✕ close, a title opens, ↩ goes to the chat, the mark picks, show ▸ unfolds; in the row, ★ opens Saved and the open tab folds.
-    out.lines[head]!.find(s => s.text === '✕ close')!.action!()
-    out.lines[head + 2]!.find(s => s.text === 'coupon-mobile.png')!.action!()
-    out.lines[head + 2]!.find(s => s.text === '↩')!.action!()
-    out.lines[head + 2]!.find(s => s.text === '▢ ')!.action!()
-    out.lines[head + 7]!.find(s => s.text === 'show ▸')!.action!()
-    out.lines.at(-1)!.find(s => s.text === '★ 1')!.action!()
-    out.lines.at(-1)!.find(s => s.text.includes('Artifacts'))!.action!()
-    assert.deepEqual(log, ['tab ', 'open a', 'chat a', 'pick a', 'docs true', 'tab saved', 'tab '])
-    // ★ Saved open: its messages; Artifacts a click away in the row.
-    t = panelLines(ctx({ saved, artifacts: arts(log), tab: 'saved' }), 34).lines.map(plain)
-    assert.ok(t.some(l => /^★ Saved +✕ close$/.test(l)), t.join('\n'))
-    assert.ok(t.some(l => l.includes('you Load-test the cart')))
+    assert.equal(t[head + 1], '  Artifacts 1  · Images 3 · Links 1 · Files 1')
+    // The open one highlighted.
+    assert.deepEqual(out.lines[head + 1]!.find(s => s.text === ' Artifacts 1 ')!.style, { bold: true, inverse: true })
+    assert.match(t[head + 2]!, /^ {2}◈ Coupon rules page +15:24 ↩$/)
     assert.ok(!t.some(l => l.includes('coupon-mobile')))
+    // The tab row: everything, in all of them.
+    assert.equal(t.at(-1), '★ 1 ·  Artifacts 6')
+    // A click on a sub-tab chooses it; on a title opens it, ↩ goes to the chat, the mark picks.
+    out.lines[head + 1]!.find(s => s.text === 'Links 1')!.action!()
+    out.lines[head + 2]!.find(s => s.text === 'Coupon rules page')!.action!()
+    out.lines[head + 2]!.find(s => s.text === '↩')!.action!()
+    out.lines[head + 2]!.find(s => s.text === '◈ ')!.action!()
+    out.lines[head]!.find(s => s.text === '✕ close')!.action!()
+    assert.deepEqual(log, ['sub links', 'open d', 'chat d', 'pick d', 'tab '])
+    // Images chosen: its rows, newest first; at the default width its word, the others' marks.
+    out = panelLines(ctx({ artifacts: arts(log, { sub: 'images' }), tab: 'artifacts' }), 34)
+    t = out.lines.map(plain)
+    assert.equal(t[tab(t) + 1], ' ◈ 1  Images 3  ↗ 1 ▤ 1')
+    assert.match(t[tab(t) + 2]!, /^ {2}▢ coupon-mobile\.png +15:24 ↩$/)
+    assert.match(t[tab(t) + 3]!, /^ {2}▥ p95 latency, before a… 15:24 ↩$/)
+    assert.match(t[tab(t) + 4]!, /^ {2}◇ A code moves/)
+    // Files: its documents (no longer folded), and what they are under them.
+    t = panelLines(ctx({ artifacts: arts(log, { sub: 'files' }), tab: 'artifacts' }), 34).lines.map(plain)
+    assert.match(t[tab(t) + 2]!, /^ {2}▤ docs\/coupon-rules\.md/)
+    assert.match(t[tab(t) + 3]!, /created by Claude · no code/)
+    // A chosen one with nothing left: the first with something.
+    const noLinks = { ...list, items: { ...list.items, links: [] } }
+    t = panelLines(ctx({ artifacts: arts(log, { sub: 'links', list: noLinks }), tab: 'artifacts' }), 50).lines.map(plain)
+    assert.equal(t[tab(t) + 1], '  Artifacts 1  · Images 3 · Files 1')
     // Folded: only the row; nothing made: no Artifacts tab.
     t = panelLines(ctx({ artifacts: arts(log) }), 34).lines.map(plain)
-    assert.equal(t.at(-1), 'Artifacts 4')
-    assert.ok(!t.some(l => l.includes('coupon-mobile')))
-    t = panelLines(ctx({ artifacts: arts(log, { list: { visuals: [], links: [], docs: [], removed: 0 } }), tab: 'artifacts' }), 34).lines.map(plain)
+    assert.equal(t.at(-1), 'Artifacts 6')
+    const empty = { items: { artifacts: [], images: [], links: [], files: [] }, removed: none }
+    t = panelLines(ctx({ artifacts: arts(log, { list: empty }), tab: 'artifacts' }), 34).lines.map(plain)
     assert.ok(!t.some(l => l.includes('Artifacts')))
-    // All removed: the tab stays (0), for "N removed · show".
-    t = panelLines(ctx({ artifacts: arts(log, { list: { visuals: [], links: [], docs: [], removed: 2 } }), tab: 'artifacts' }), 34).lines.map(plain)
-    assert.equal(t.at(-1), ' Artifacts 0')
-    assert.ok(t.some(l => l.includes('2 removed · show')))
   })
 
-  test('picked (a click on its mark gives the keys): whole, what it is, its actions; just removed: undo in its place; removed ones counted under it', () => {
+  test('something new: a • after its count, not on the open one', () => {
+    const t = panelLines(ctx({ artifacts: arts([], { sub: 'images', fresh: new Set<ArtSub>(['links', 'images']) }), tab: 'artifacts' }), 50).lines.map(plain)
+    assert.equal(t[tab(t) + 1], ' Artifacts 1 ·  Images 3  · Links 1• · Files 1')
+  })
+
+  test('narrow: marks with counts on one line, the open one\'s word as long as it fits', () => {
+    const subs = [{ id: 'artifacts' as const, count: 2 }, { id: 'images' as const, count: 3 }, { id: 'links' as const, count: 4, isNew: true }, { id: 'files' as const, count: 1 }]
+    const at = (w: number, open: ArtSub = 'artifacts') => plain(subRow(subs, open, w, noop))
+    assert.equal(at(60), '  Artifacts 2  · Images 3 · Links 4• · Files 1')
+    assert.equal(at(42), '  Artifacts 2  Images 3 Links 4• Files 1')
+    assert.equal(at(33), '  Artifacts 2  ▢ 3 ↗ 4• ▤ 1')
+    assert.equal(at(20, 'images'), ' ◈ 2  ▢ 3  ↗ 4• ▤ 1')
+    assert.equal(at(20), '  ◈ 2  ▢ 3 ↗ 4• ▤ 1')
+    // Each label clicks to its sub-tab, the • too.
     const log: string[] = []
-    let out = panelLines(ctx({ tab: 'artifacts', artifacts: arts(log, { isFocused: true, picked: 'd', isDocs: true, list: { ...list, removed: 2 } }) }), 34)
+    const l = subRow(subs, 'artifacts', 20, s => log.push(s))
+    for (const s of l.filter(x => x.action)) s.action!()
+    assert.deepEqual(log, ['artifacts', 'images', 'links', 'links', 'files'])
+  })
+
+  test('picked (a click on its mark gives the keys): whole, what it is, its actions; just removed: undo in its place; removed ones counted under their own sub-tab', () => {
+    const log: string[] = []
+    const withRemoved = { ...list, removed: { ...none, artifacts: 2, files: 1 } }
+    let out = panelLines(ctx({ tab: 'artifacts', artifacts: arts(log, { isFocused: true, picked: 'd', list: withRemoved }) }), 34)
     let t = out.lines.map(plain)
     const i = t.findIndex(l => l.includes('Coupon rules page'))
     assert.match(t[i]!, /^ ▸◈ Coupon rules page +15:24 ↩$/)
@@ -333,28 +411,45 @@ describe('the panel', () => {
     out.lines[i + 2]!.find(s => s.text === '↗ open')!.action!()
     out.lines[i + 2]!.find(s => s.text === '✕ remove')!.action!()
     assert.deepEqual(log, ['open d', 'remove d'])
-    assert.ok(t.some(l => /┄ New documents +1 hide ▴/.test(l)))
-    assert.ok(t.some(l => /created by Claude · no code/.test(l)))
-    const foot = out.lines.findIndex(l => plain(l).includes('2 removed · show'))
+    // Under Artifacts: its 2 removed, and show brings back those.
+    let foot = out.lines.findIndex(l => plain(l).includes('2 removed · show'))
     out.lines[foot]!.find(s => s.text === 'show')!.action!()
-    assert.equal(log.at(-1), 'restore')
-    // The pointer on another row changes nothing (no grow, no pick): only a click does; one just removed says so.
-    t = panelLines(ctx({ tab: 'artifacts', hover: 'artifacts:a', artifacts: arts(log, { isFocused: true, picked: 'd', justRemoved: 'b' }) }), 34).lines.map(plain)
+    assert.equal(log.at(-1), 'restore artifacts')
+    // Under Images: none removed; under Files, its one.
+    t = panelLines(ctx({ tab: 'artifacts', artifacts: arts(log, { sub: 'images', list: withRemoved }) }), 34).lines.map(plain)
+    assert.ok(!t.some(l => l.includes('removed · show')))
+    out = panelLines(ctx({ tab: 'artifacts', artifacts: arts(log, { sub: 'files', list: withRemoved }) }), 34)
+    foot = out.lines.findIndex(l => plain(l).includes('1 removed · show'))
+    out.lines[foot]!.find(s => s.text === 'show')!.action!()
+    assert.equal(log.at(-1), 'restore files')
+    // A sub-tab with only removed ones: there, at 0, with nothing left to show and its show.
+    const onlyRemoved = { ...withRemoved, items: { ...list.items, artifacts: [] } }
+    t = panelLines(ctx({ tab: 'artifacts', artifacts: arts(log, { list: onlyRemoved }) }), 50).lines.map(plain)
+    assert.equal(t[tab(t) + 1], '  Artifacts 0  · Images 3 · Links 1 · Files 1')
+    assert.ok(t.some(l => l.includes('nothing left to show')))
+    assert.ok(t.some(l => l.includes('2 removed · show')))
+    assert.equal(t.at(-1), ' Artifacts 5')
+    // The pointer on another row changes nothing (no grow, no pick): only a click does; one just removed says so, not counted.
+    t = panelLines(ctx({ tab: 'artifacts', hover: 'artifacts:a', artifacts: arts(log, { sub: 'images', isFocused: true, picked: 'c', justRemoved: 'b' }) }), 34).lines.map(plain)
     assert.ok(t.some(l => /^ {2}▢ coupon-mobile\.png/.test(l)))
-    assert.ok(t.some(l => /^ ▸◈ Coupon rules page/.test(l)))
-    assert.ok(t.some(l => /^ {4}p95 latency, before… removed · undo$/.test(l) || /p95 latency.* removed · undo$/.test(l)), t.join('\n'))
-    assert.ok(t.some(l => /^Artifacts +✕ close$/.test(l)))
+    assert.ok(t.some(l => /^ ▸◇ A code moves/.test(l)))
+    assert.ok(t.some(l => /p95 latency.* removed · undo$/.test(l)), t.join('\n'))
+    assert.equal(t[tab(t) + 1], ' ◈ 1  Images 2  ↗ 1 ▤ 1')
+    assert.equal(t.at(-1), ' Artifacts 5')
   })
 
-  test('narrow: short group names, ↩ only, the picked row whole with short actions; the PRs section marks Claude\'s', () => {
+  test('narrow: ↩ only, the picked row whole with short actions; the PRs section marks Claude\'s', () => {
     const log: string[] = []
-    const t = panelLines(ctx({ tab: 'artifacts', artifacts: arts(log, { isFocused: true, picked: 'b' }) }), 26).lines.map(plain)
-    assert.ok(t.some(l => /^ {2}Images, diagrams +3$/.test(l)))
+    const t = panelLines(ctx({ tab: 'artifacts', artifacts: arts(log, { sub: 'images', isFocused: true, picked: 'b' }) }), 26).lines.map(plain)
+    assert.equal(t[tab(t) + 1], ' ◈ 1  Images 3  ↗ 1 ▤ 1')
     assert.ok(t.some(l => /^ {2}▢ coupon-mobile\.png +↩$/.test(l)))
     const i = t.findIndex(l => l.includes('▸▥'))
     assert.match(t[i]!, /^ ▸▥ p95 latency, before +↩$/)
     assert.match(t[i + 1]!, /^ {4}and after the cache$/)
     assert.match(t[i + 3]!, /^ {4}↗ open ↩ chat ✕ remove$/)
+    // Files at 26: the short note.
+    const f = panelLines(ctx({ tab: 'artifacts', artifacts: arts(log, { sub: 'files' }) }), 26).lines.map(plain)
+    assert.ok(f.some(l => /created · docs only/.test(l)))
     // PRs: Claude's with ✻ under it.
     const r: Reviewing = { url: 'u164', repo: 'acme/shop', number: 164, title: 'Reject expired coupon codes', state: 'OPEN', checks: 'running', comments: 0, seen: 0, openedAt: at, checkedAt: at }
     const reviews = { list: [r], here: new Set(['acme/shop']), open: (u: string) => log.push(`pr ${u}`), done: noop, byClaude: new Map([['u164', at]]) }

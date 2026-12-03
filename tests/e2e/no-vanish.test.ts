@@ -68,7 +68,7 @@ describe('words never vanish once shown', () => {
       assert.deepEqual(unshown(app), [], 'nothing was taken away')
     }))
 
-  test('words meant for you before a step (a link to open) stay whole, every frame after, and are in Pages & links', () =>
+  test('words meant for you before a step (a link to open) stay whole, every frame after, and are in Links', () =>
     withApp({ width: W, height: H }, async app => {
       await app.send('share a link')
       const s = await app.waitIdle('Did the preview page load for you?')
@@ -89,7 +89,7 @@ describe('words never vanish once shown', () => {
       assert.ok(chat.findIndex(l => l.includes('preview.example.dev/run/42')) < chat.findIndex(l => l.includes('Did the preview page load')), 'above the question')
       // The Artifacts tab lists its link, as it would a reply's.
       await app.openTab('Art')
-      await app.waitFor(x => /↗ (?:preview\.example\.dev|Topic)/.test(x) && x.includes('Pages & links'))
+      await app.waitFor(x => /↗ (?:preview\.example\.dev|Topic)/.test(x) && /Links 1/.test(x))
     }))
 
   test('an answer the stream broke off stays, with the error under it', () =>

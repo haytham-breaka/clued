@@ -1,7 +1,8 @@
 // What Claude made in this session, for the panel's Artifacts tab (in its tab row): the images,
 // diagrams and charts in its replies, its tools' screenshots, the pages and links it gave as a result,
-// and (folded) the documents it created. Worked out from the chat itself, so nothing is kept but what
-// you removed from the list (Kept.artifacts): a resume lists the same things.
+// and the documents it created, each kind in its own sub-tab. Worked out from the chat itself, so
+// nothing is kept but what you removed from the list and the sub-tab you chose (Kept.artifacts): a
+// resume lists the same things.
 //
 // A link counts only when it stands as the result: alone on its line (a list item, a markdown link),
 // after a short lead that ends in a colon ("Here's the page:", "Report:"), a claude.ai artifact, or a
@@ -176,7 +177,7 @@ const KIND_WORD: Record<'image' | 'chart', string> = { image: 'image', chart: 'c
 
 // ---- Documents -------------------------------------------------------------------------------------
 
-/** The kinds of file New documents lists, and what each is called. */
+/** The kinds of file the Files sub-tab lists, and what each is called. */
 export const DOC_TYPES: Record<string, string> = { md: 'Markdown', html: 'HTML', pdf: 'PDF', csv: 'CSV', txt: 'Text', docx: 'Word', xlsx: 'Excel', png: 'PNG', svg: 'SVG' }
 /** Folders whose files are code, a build's output or a tool's own, never a document Claude made for you. */
 const CODE_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'target', 'vendor', 'coverage', '__pycache__', 'venv', 'site-packages', 'fixtures', '__snapshots__', 'src', 'lib', 'test', 'tests', 'spec', 'app', 'pkg', 'cmd', 'internal'])
@@ -386,23 +387,73 @@ export function docIo(): DocIo {
 
 // ---- What you removed ------------------------------------------------------------------------------
 
-/** What the session keeps of the tab: the items you removed (in order, the last one undone first) and whether New documents is open. */
-export type ArtKept = { removed?: string[]; docs?: boolean }
+/**
+ * The tab's sub-tabs, in their row's order: Artifacts (claude.ai artifacts and other published pages),
+ * Images (images, charts, diagrams, screenshots), Links (the links given as a result), Files (the
+ * documents Claude created).
+ */
+export type ArtSub = 'artifacts' | 'images' | 'links' | 'files'
+export const ART_SUBS: readonly ArtSub[] = ['artifacts', 'images', 'links', 'files']
+/** Which sub-tab one is in. */
+export const subOf = (a: Artifact): ArtSub => (a.kind === 'page' ? 'artifacts' : a.kind === 'link' ? 'links' : a.kind === 'doc' ? 'files' : 'images')
+const emptySubs = <T>(f: () => T): Record<ArtSub, T> => ({ artifacts: f(), images: f(), links: f(), files: f() })
+/** Everything made, by sub-tab, each newest first. */
+export function bySub(all: Artifacts): Record<ArtSub, Artifact[]> {
+  const out = emptySubs<Artifact[]>(() => [])
+  for (const l of [all.visuals, all.links, all.docs]) for (const a of l) out[subOf(a)].push(a)
+  for (const s of ART_SUBS) out[s].sort((a, b) => b.at - a.at || (b.seq ?? 0) - (a.seq ?? 0))
+  return out
+}
+
+/** What the session keeps of the tab: the items you removed (in order, the last one undone first), the sub-tab you chose, and what each sub-tab had when you last saw it (its •). */
+export type ArtKept = { removed?: string[]; sub?: ArtSub; seen?: Partial<Record<ArtSub, string>> }
+
+/** The tab as it shows: each sub-tab's items, without what you removed (but `keep`, shown as just removed), and how many it has removed. */
+export type ArtList = { items: Record<ArtSub, Artifact[]>; removed: Record<ArtSub, number> }
 
 /** The list as the tab shows it: without what you removed (but `keep`, shown as just removed). */
-export function shownArtifacts(all: Artifacts, kept: ArtKept | undefined, keep?: string): Artifacts & { removed: number } {
+export function shownArtifacts(all: Artifacts, kept: ArtKept | undefined, keep?: string): ArtList {
   const gone = new Set((kept?.removed ?? []).filter(id => id !== keep))
-  const f = (l: Artifact[]) => l.filter(x => !gone.has(x.id))
-  const ids = new Set([...all.visuals, ...all.links, ...all.docs].map(x => x.id))
-  return { visuals: f(all.visuals), links: f(all.links), docs: f(all.docs), removed: [...gone].filter(id => ids.has(id)).length }
+  const subs = bySub(all)
+  const items = emptySubs<Artifact[]>(() => [])
+  const removed = emptySubs(() => 0)
+  for (const s of ART_SUBS) {
+    items[s] = subs[s].filter(x => !gone.has(x.id))
+    removed[s] = subs[s].length - items[s].length
+  }
+  return { items, removed }
+}
+
+/** The sub-tabs the row shows: those with something, shown or removed (for its "N removed · show"). */
+export const subsWith = (l: ArtList): ArtSub[] => ART_SUBS.filter(s => l.items[s].length + l.removed[s] > 0)
+/** Everything the tab lists, in all its sub-tabs (the tab row's count). */
+export const artTotal = (l: ArtList): number => ART_SUBS.reduce((n, s) => n + l.items[s].length, 0)
+
+/**
+ * The sub-tab shown: the one you chose while it has something, else the first that has. On opening
+ * the tab (`fresh`: the sub-tabs with something new), one with something new: the one you chose if it
+ * has, else the first.
+ */
+export function subNow(l: ArtList, chosen: ArtSub | undefined, fresh?: ReadonlySet<ArtSub>): ArtSub | undefined {
+  const subs = subsWith(l)
+  const isChosen = !!chosen && subs.includes(chosen)
+  return (isChosen && fresh?.has(chosen) ? chosen : subs.find(s => fresh?.has(s))) ?? (isChosen ? chosen : subs[0])
+}
+
+/** Each sub-tab's content in a word (its ids), for its •: new since you last had it open. */
+export function subSigs(all: Artifacts): Record<ArtSub, string> {
+  const subs = bySub(all)
+  const out = emptySubs(() => '')
+  for (const s of ART_SUBS) out[s] = subs[s].map(a => a.id).sort().join('|')
+  return out
 }
 
 /** Removes one from the tab (nothing else: the file, the page and the reply stay). */
 export const removeArtifact = (kept: ArtKept | undefined, id: string): ArtKept => ({ ...kept, removed: [...(kept?.removed ?? []).filter(x => x !== id), id] })
 /** Brings back the one removed last. */
 export const undoRemove = (kept: ArtKept | undefined): ArtKept => ({ ...kept, removed: (kept?.removed ?? []).slice(0, -1) })
-/** Brings back every one removed. */
-export const restoreAll = (kept: ArtKept | undefined): ArtKept => ({ ...kept, removed: [] })
+/** Brings back every one removed, or (`ids`) those of one sub-tab. */
+export const restoreAll = (kept: ArtKept | undefined, ids?: ReadonlySet<string>): ArtKept => ({ ...kept, removed: ids ? (kept?.removed ?? []).filter(x => !ids.has(x)) : [] })
 
 /** What stays where it was, said when one is removed: "the page stays online". */
 export function staysNote(a: Artifact): string {

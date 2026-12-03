@@ -232,7 +232,7 @@ export type Kept = {
    * tab lists every entry or only those.
    */
   system?: { byClaude?: string[]; touched?: boolean; all?: boolean }
-  /** The panel's Artifacts tab (artifacts.ts): what you removed from it, and whether New documents is open. */
+  /** The panel's Artifacts tab (artifacts.ts): what you removed from it, the sub-tab chosen, and what each sub-tab had when last seen. */
   artifacts?: ArtKept
   /** The PRs Claude opened (claude-prs.ts), by link: their status as gh last gave it, and whether you marked one done. */
   prs?: Record<string, PrKept>

@@ -71,8 +71,8 @@ import type { Guide } from './review-guide.ts'
 import type { Conv, Qa, QaState, ReviewNote } from './review-inline.ts'
 import { noteKey, notesCount, notesMessage, SEND_KEY } from './review-notes.ts'
 import { checksOf, loadReviewing, markDone, noteReview, parseStatus, refreshStatus as refreshPrStatus, reposOf, rowName, STALE_MS, STATUS_FIELDS } from './reviewing.ts'
-import { artifactsOf, docIo, removeArtifact, restoreAll, shownArtifacts, staysNote, undoRemove } from './artifacts.ts'
-import type { Artifact, Artifacts } from './artifacts.ts'
+import { ART_SUBS, artifactsOf, bySub, docIo, removeArtifact, restoreAll, shownArtifacts, staysNote, subNow, subOf, subSigs, subsWith, undoRemove } from './artifacts.ts'
+import type { ArtSub, Artifact, Artifacts } from './artifacts.ts'
 import { claudePrs, prList } from './claude-prs.ts'
 import type { ClaudePr } from './claude-prs.ts'
 import type { Reviewing } from './reviewing.ts'
@@ -98,7 +98,7 @@ import { Auth, isAuthError, LOGIN_ARGS, METHODS, NOT_SIGNED_IN } from './login.t
 import { cloneDir, fitNotice, isBusy, nextPending, noticeOf, noticeSpans, pollMs, runningWords, settleMs, Updater, viewLines as updateLines, viewText as updateText } from './update.ts'
 import type { ActionId, Follow, Running, View as UpdateView } from './update.ts'
 import type { ClaudeEvent, LiveTask, Usage } from './claude.ts'
-import { FOLDED, MIN_FULL, NARROW_AT, PANEL_NARROW, PANEL_WIDE, RECENT_ROWS, TAB_IDS, ago, freshTabs, panelLines, promotions, rowKeyOf, who } from './panel.ts'
+import { FOLDED, MIN_FULL, NARROW_AT, PANEL_NARROW, PANEL_WIDE, RECENT_ROWS, TAB_IDS, ago, freshOf, freshTabs, panelLines, promotions, rowKeyOf, who } from './panel.ts'
 import type { PanelList, Promoted, TabId } from './panel.ts'
 import type { Pulse } from './tasks.ts'
 import { agentFor, agentIdOf, agentsFromTurns, busyFor, canContinue, continueText, endRun, firstTask, handingBack, isQuiet, notifiedFor, nudgeText, pulseOf, QUIET_MS, resume as resumeRun, sendFailed, sendTask, stateWords, taskArrived, touch, wait as waitAgent, workingFor } from './tasks.ts'
@@ -1737,17 +1737,52 @@ const prsNow = () => prList(reviewing, claudePrsNow(), S.kept.prs)
 /** How long "removed · undo" stays in a removed row's place. */
 const UNDO_MS = 6000
 const artJust = () => (S.artRemoved && Date.now() - S.artRemoved.at < UNDO_MS ? S.artRemoved.id : undefined)
-/** The tab's rows in order (New documents only while shown): what ↑↓ move through. */
+/** The sub-tab shown (Artifacts, Images, Links, Files): the one chosen while it has something, else the first that has. */
+const artSub = (): ArtSub | undefined => subNow(shownArtifacts(madeNow().all, S.kept.artifacts), S.kept.artifacts?.sub)
+/** The open sub-tab's rows in order: what ↑↓ move through. */
 function artRows(): Artifact[] {
-  const s = shownArtifacts(madeNow().all, S.kept.artifacts)
-  return [...s.visuals, ...s.links, ...(S.kept.artifacts?.docs ? s.docs : [])]
+  const sub = artSub()
+  return sub ? shownArtifacts(madeNow().all, S.kept.artifacts).items[sub] : []
 }
 
-/** The Artifacts tab opened (it takes the keys, on its first row), or its keys given back. */
+/** The sub-tabs with something new since you last had them open (their •); the one open now is seen. */
+function subsFresh(): Set<ArtSub> {
+  const open = panelTab() === 'artifacts' ? (artSub() ?? '') : ''
+  const r = freshOf(ART_SUBS, subSigs(madeNow().all), S.kept.artifacts?.seen ?? {}, open)
+  if (r.changed) {
+    S.kept.artifacts = { ...S.kept.artifacts, seen: r.seen }
+    keep()
+  }
+  return r.fresh
+}
+
+/**
+ * The Artifacts tab opened (it takes the keys, on its first row; on the first sub-tab with something
+ * new, else the one you chose), or its keys given back.
+ */
 function artTab(on: boolean) {
   S.artFocus = on
   S.listAt.artifacts = 0
-  if (on && !artRows().some(a => a.id === S.artPick)) S.artPick = artRows()[0]?.id ?? ''
+  if (on) {
+    const fresh = freshOf(ART_SUBS, subSigs(madeNow().all), S.kept.artifacts?.seen ?? {}, '').fresh
+    const sub = subNow(shownArtifacts(madeNow().all, S.kept.artifacts), S.kept.artifacts?.sub, fresh)
+    if (sub && sub !== S.kept.artifacts?.sub) {
+      S.kept.artifacts = { ...S.kept.artifacts, sub }
+      keep()
+    }
+    if (!artRows().some(a => a.id === S.artPick)) S.artPick = artRows()[0]?.id ?? ''
+  }
+  draw()
+}
+
+/** A sub-tab chosen (a click, or ←/→): its rows, from the top, with the keys on its first; kept with the session. */
+function setArtSub(sub: ArtSub) {
+  S.kept.artifacts = { ...S.kept.artifacts, sub }
+  keep()
+  S.listAt.artifacts = 0
+  S.panelGrow = ''
+  S.artPick = artRows()[0]?.id ?? ''
+  S.artFocus = true
   draw()
 }
 
@@ -1882,21 +1917,24 @@ function undoArt() {
   const id = S.kept.artifacts?.removed?.at(-1)
   if (!id) return toast('Nothing removed to bring back.')
   S.kept.artifacts = undoRemove(S.kept.artifacts)
+  // Back in its own sub-tab, shown.
+  const a = Object.values(bySub(madeNow().all)).flat().find(x => x.id === id)
+  if (a) S.kept.artifacts = { ...S.kept.artifacts, sub: subOf(a) }
   keep()
   S.artRemoved = null
   S.artPick = id
   draw()
 }
 
-/** "N removed · show": every one removed comes back. */
-function restoreArts() {
-  S.kept.artifacts = restoreAll(S.kept.artifacts)
+/** "N removed · show": every one removed from this sub-tab comes back. */
+function restoreArts(sub: ArtSub) {
+  S.kept.artifacts = restoreAll(S.kept.artifacts, new Set(bySub(madeNow().all)[sub].map(a => a.id)))
   keep()
   S.artRemoved = null
   draw()
 }
 
-/** Keys while the Artifacts tab has them: ↑↓ move, Enter opens, j goes to it in the chat, x or Delete removes, u undoes, Esc (or any other key, which then types) goes back to typing. */
+/** Keys while the Artifacts tab has them: ↑↓ move, ←→ switch sub-tabs, Enter opens, j goes to it in the chat, x or Delete removes, u undoes, Esc (or any other key, which then types) goes back to typing. */
 function artifactKey(k: string): boolean {
   const rows = artRows()
   const at = rows.findIndex(a => a.id === S.artPick)
@@ -1907,6 +1945,14 @@ function artifactKey(k: string): boolean {
       if (rows.length) S.artPick = rows[Math.max(0, Math.min(rows.length - 1, at < 0 ? 0 : at + (k === '\x1b[A' ? -1 : 1)))]!.id
       S.panelGrow = ''
       break
+    case '\x1b[D':
+    case '\x1b[C': {
+      // The sub-tab beside the open one (none past the ends).
+      const subs = subsWith(shownArtifacts(madeNow().all, S.kept.artifacts))
+      const next = subs[subs.indexOf(artSub()!) + (k === '\x1b[D' ? -1 : 1)]
+      if (next) setArtSub(next)
+      break
+    }
     case '\r':
       if (cur) openArtifact(cur)
       break
@@ -1938,10 +1984,12 @@ function artifactKey(k: string): boolean {
 /** The box's hint while the tab has the keys: them, or (just after a removal) that it was only from the list. */
 function artHint(width: number): Hint {
   if (artJust() && S.artRemoved) return { lead: [{ text: 'Removed from this list only', keep: 9 }, { text: `: ${S.artRemoved.note}`, keep: 3 }, { text: ' · u undo', keep: 8 }], tips: [] }
-  const keys = ['  ↑↓ move', ' · Enter open', ' · j in chat', ' · x remove']
+  // ←→ only with more than one sub-tab to switch to; it goes first when the line is short.
+  const isSubs = subsWith(shownArtifacts(madeNow().all, S.kept.artifacts)).length > 1
+  const keys: [string, number][] = [['  ↑↓ move', 6], ...(isSubs ? [[' · ←→ tabs', 3] as [string, number]] : []), [' · Enter open', 7], [' · j in chat', 5], [' · x remove', 4]]
   // Narrow, Esc's words go short before any key goes.
-  const esc = cells(`Artifacts${keys.join('')} · Esc back to typing`) <= width ? ' · Esc back to typing' : ' · Esc back'
-  return { lead: [{ text: 'Artifacts', keep: 9 }, ...keys.map((text, i) => ({ text, keep: [6, 7, 5, 4][i]! })), { text: esc, keep: 8 }], tips: [] }
+  const esc = cells(`Artifacts${keys.map(k => k[0]).join('')} · Esc back to typing`) <= width ? ' · Esc back to typing' : ' · Esc back'
+  return { lead: [{ text: 'Artifacts', keep: 9 }, ...keys.map(([text, keep]) => ({ text, keep })), { text: esc, keep: 8 }], tips: [] }
 }
 
 /** The hint drawn: "Artifacts" in the tab's colour, its keys bold, their words gray, the dots faint. */
@@ -1952,7 +2000,7 @@ function artHintSpans(text: string): Line {
   for (const piece of text.slice(lead?.length ?? 0).split(/( · )/)) {
     if (piece === ' · ') out.push({ text: piece, style: { fg: C.faint } })
     else {
-      const m = piece.match(/^(\s*)(↑↓|Enter|Esc|[jxu])(?= )(.*)$/)
+      const m = piece.match(/^(\s*)(↑↓|←→|Enter|Esc|[jxu])(?= )(.*)$/)
       if (m) out.push({ text: m[1]! }, { text: m[2]!, style: { bold: true } }, { text: m[3]!, style: { fg: C.gray } })
       else out.push({ text: piece, style: { fg: C.gray } })
     }
@@ -5975,11 +6023,12 @@ function paint() {
           const just = artJust()
           return {
             list: shownArtifacts(madeNow().all, S.kept.artifacts, just),
+            ...(S.kept.artifacts?.sub ? { sub: S.kept.artifacts.sub } : {}),
+            fresh: subsFresh(),
+            setSub: setArtSub,
             isFocused: S.artFocus,
             picked: S.artPick,
             ...(just ? { justRemoved: just } : {}),
-            isDocs: !!S.kept.artifacts?.docs,
-            docs: (on: boolean) => { S.kept.artifacts = { ...S.kept.artifacts, docs: on }; keep(); draw() },
             pick: artPick,
             open: openArtifact,
             inChat: artInChat,

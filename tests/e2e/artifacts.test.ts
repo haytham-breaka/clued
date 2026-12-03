@@ -1,6 +1,7 @@
-// The panel's Artifacts tab (what Claude made in this session, beside ★ Saved) and the PRs section's
-// PRs Claude opened: listed live as Claude works and again on resume, opened, gone to in the chat,
-// removed (kept with the session, back with undo or show), with the keys, and at a narrow width.
+// The panel's Artifacts tab (what Claude made in this session, beside ★ Saved), in its sub-tabs
+// (Artifacts, Images, Links, Files), and the PRs section's PRs Claude opened: listed live as Claude
+// works and again on resume, switched by a click and by ←/→, opened, gone to in the chat, removed
+// (kept with the session, back with undo or show, per sub-tab), with the keys, and at a narrow width.
 
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -56,48 +57,62 @@ const setup = ({ dir }: { dir: string }) => {
 }
 
 describe('the Artifacts tab', () => {
-  test('what Claude made, live: grouped by kind, documents folded, only the links that are its result; its PR in PRs', () =>
+  test('what Claude made, live, in sub-tabs: Artifacts, Images, Links, Files, each with its count; a click switches; only the links that are its result; its PR in PRs', () =>
     withApp({ setup, height: 46 }, async app => {
       await app.send('make the artifacts')
       await app.waitFor('Opened PR #164')
-      // In the tab row (nothing saved: no ★ tab); a click opens it over the row.
-      await app.waitFor(/Artifacts 5/)
+      // In the tab row (nothing saved: no ★ tab), counting all of it; a click opens it over the row.
+      await app.waitFor(/Artifacts 8/)
       await app.openTab('Art')
-      let s = panelOf(app, await app.waitFor('Images & diagrams'))
+      let s = panelOf(app, await app.waitFor('◈ Coupon rules'))
       assert.match(rowOf(s, 'Artifacts'), /^Artifacts +✕ close│/)
-      assert.match(lastRow(s), /^ Artifacts 5 /)
+      assert.match(lastRow(s), /^ Artifacts 8 /)
       assert.ok(!s.includes('★'))
-      assert.match(rowOf(s, 'Images & diagrams'), /Images & diagrams +4/)
-      // The reply's diagram, chart and image (later in the reply first), then the screenshot by its file name.
+      // Under its title, the sub-tabs: Artifacts (the claude.ai page) open and first, the others by their
+      // marks, each with its count and a • (not seen yet).
+      assert.match(rowOf(s, '▢ 4'), /^ {2}Artifacts 1 {2}▢ 4• ↗ 1• ▤ 2• *│/)
+      assert.ok(!s.includes('Throughput chart') && !s.includes('Load test report'))
+      // A click on Images: the reply's diagram, chart and image (later in the reply first), then the screenshot by its file name.
+      await app.click('▢ 4', { area: 'panel' })
+      s = panelOf(app, await app.waitFor('▥ Throughput chart'))
+      assert.match(rowOf(s, 'Images 4'), /^ ◈ 1 {2}Images 4 {2}↗ 1• ▤ 2• *│/)
       const order = ['◇ A code moves', '▥ Throughput chart', '▣ Checkout and', '▢ home.png'].map(t => s.indexOf(t))
       assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1]!)), s)
-      assert.match(rowOf(s, 'Pages & links'), /Pages & links +1/)
-      assert.match(s, /◈ Coupon rules/)
-      // A reference inside a sentence and the PR's link are not results here.
-      assert.ok(!s.includes('k6.io'))
-      assert.match(rowOf(s, 'New documents'), /┄ New documents +2 show ▸/)
+      assert.ok(!s.includes('Coupon rules'))
+      // Links: the result link; a reference inside a sentence and the PR's link are not results here.
+      await app.click('↗ 1', { area: 'panel' })
+      s = panelOf(app, await app.waitFor('↗ Load test report'))
+      assert.ok(!s.includes('k6.io') && !s.includes('pull/164'))
+      // Files: the documents Claude created, not folded; not the one in code or the one it only edited.
+      await app.click('▤ 2', { area: 'panel' })
+      s = panelOf(app, await app.waitFor('▤ docs/report.md'))
+      assert.match(s, /▤ summary\.csv/)
+      assert.match(s, /created by Claude · no code/)
+      assert.ok(!s.includes('gen.md') && !s.includes('notes.txt'))
+      assert.match(rowOf(s, 'Files 2'), /^ ◈ 1 ▢ 4 ↗ 1 {2}Files 2 *│/)
       // The PR gh opened: in the PRs tab, marked, with what gh says of it (merged, dimmed).
       await app.openTab('PRs')
       s = panelOf(app, await app.waitFor('opened by Claude'))
       assert.match(s, /\nPRs /)
       assert.match(rowOf(s, '#164'), /#164 Reject/)
       await app.waitFor(s => rowOf(panelOf(app, s), '#164 ').includes('merged') || rowOf(panelOf(app, s), '#164 ').includes('Reject'))
+      // Back to Artifacts: on the sub-tab chosen last.
       await app.openTab('Art')
-      await app.waitFor('Images & diagrams')
-      // New documents: the ones Claude created, not the one in code or the one it only edited.
-      await app.click('show ▸', { area: 'panel' })
-      s = panelOf(app, await app.waitFor('docs/report.md'))
-      assert.match(s, /▤ summary\.csv/)
-      assert.match(s, /created by Claude · no code/)
-      assert.ok(!s.includes('gen.md') && !s.includes('notes.txt'))
-      assert.match(lastRow(s), / Artifacts 7 /)
+      s = panelOf(app, await app.waitFor('▤ docs/report.md'))
       // A click on a title opens it: the page in the browser, an image in the viewer, a document in its app.
-      await app.click('Coupon rules', { area: 'panel' })
-      await app.waitFor(() => app.read('open.log').includes('https://claude.ai/code/artifact/abc123'))
-      await app.click('Throughput chart', { area: 'panel' })
-      await app.waitFor(() => opened(app).includes('chart.png'))
       await app.click('docs/report.md', { area: 'panel' })
       await app.waitFor(() => opened(app).includes('report.md'))
+      await app.click('◈ 1', { area: 'panel' })
+      await app.click('Coupon rules', { area: 'panel' })
+      await app.waitFor(() => app.read('open.log').includes('https://claude.ai/code/artifact/abc123'))
+      await app.click('▢ 4', { area: 'panel' })
+      await app.click('Throughput chart', { area: 'panel' })
+      await app.waitFor(() => opened(app).includes('chart.png'))
+      // A click on a sub-tab gives it the keys, on its first row (shown whole); a click elsewhere takes them back.
+      await app.click('▤ 2', { area: 'panel' })
+      await app.waitFor('created · CSV')
+      await app.click({ row: 3, col: 90 })
+      await app.waitGone('created · CSV')
       // The pointer on a row changes nothing: no row grows, nothing moves.
       await app.settle()
       const still = panelOf(app, app.screen())
@@ -113,11 +128,12 @@ describe('the Artifacts tab', () => {
       await app.waitGone('created · CSV')
       await app.click('▤ summary.csv', { area: 'panel' })
       await app.waitFor('created · CSV')
-      // ✕ remove: "removed · undo" in its place, then gone, counted under the list; show brings it back.
+      // ✕ remove: "removed · undo" in its place, out of the counts; undo brings it back.
       await app.click('✕ remove', { area: 'panel' })
       await app.waitFor('Removed from this list only: the file stays on disk')
       s = panelOf(app, await app.waitFor('removed · undo'))
-      assert.match(lastRow(s), / Artifacts 6 /)
+      assert.match(lastRow(s), / Artifacts 7 /)
+      assert.match(s, /Files 1 /)
       await app.click('undo', { area: 'panel' })
       await app.waitGone('removed · undo')
       // Back, on one line; a click on its mark opens it again, and Esc closes it.
@@ -129,17 +145,26 @@ describe('the Artifacts tab', () => {
       await app.waitFor('summary.csv')
     }))
 
-  test('the keys: ↑↓ move, Enter opens, j goes to the reply, x removes, u undoes, Esc back to typing; any other key types', () =>
+  test('the keys: ←→ switch sub-tabs, ↑↓ move, Enter opens, j goes to the reply, x removes, u undoes, Esc back to typing; any other key types; opened again, the sub-tab with something new', () =>
     withApp({ setup, height: 46 }, async app => {
       await app.send('make the artifacts')
       await app.waitFor('Opened PR #164')
-      // Opened from the tab row, it has the keys.
+      // Opened from the tab row, it has the keys, on the first row of its first sub-tab.
       await app.openTab('Art')
       await app.hover({ row: 1, col: 100 })
       let s = await app.waitFor('↑↓ move')
-      assert.match(s, /Artifacts {2}↑↓ move · Enter open · j in chat · x remove · Esc back to typing/)
-      // On the first row; ↓ to the chart, Enter opens it.
-      assert.match(panelOf(app, s), /▸◇ A code moves/)
+      assert.match(s, /Artifacts {2}↑↓ move · ←→ tabs · Enter open · j in chat/)
+      assert.match(panelOf(app, s), /▸◈ Coupon rules/)
+      // Enter opens the page.
+      app.keys('Enter')
+      await app.waitFor(() => app.read('open.log').includes('https://claude.ai/code/artifact/abc123'))
+      // ← at the first stays; → Images, on its first row; ↓ to the chart, Enter opens it.
+      app.keys('Left')
+      await app.settle()
+      assert.match(panelOf(app, app.screen()), /▸◈ Coupon rules/)
+      app.keys('Right')
+      s = await app.waitFor(/▸◇ A code moves/)
+      assert.match(panelOf(app, s), /Images 4 /)
       app.keys('Down')
       await app.waitFor(/▸▥ Throughput chart/)
       app.keys('Enter')
@@ -150,30 +175,33 @@ describe('the Artifacts tab', () => {
       assert.match(panelOf(app, s), /▸▣ Checkout and coupons/)
       app.keys('u')
       await app.waitFor(/▸▥ Throughput chart/)
-      // Delete removes too; Enter on a diagram with no mmdc goes to it in the chat and says why.
+      // Enter on a diagram with no mmdc goes to it in the chat and says why.
       app.keys('Up')
       await app.waitFor(/▸◇ A code moves/)
       app.keys('Enter')
       await app.waitFor(/The diagram isn't drawn here|still being drawn|Couldn't draw/)
-      // j: the chat at the reply.
-      app.keys('Down', 'Down', 'Down', 'Down')
-      await app.waitFor(/▸◈ Coupon rules/)
+      // → Links; j: the chat at the reply.
+      app.keys('Right')
+      await app.waitFor(/▸↗ Load test report/)
       app.keys('j')
       await app.settle()
       // Esc: back to typing (the hint goes, nothing interrupted); the tab folds, as it was just opened.
       app.keys('Escape')
       await app.waitGone('↑↓ move')
-      await app.waitGone('Images & diagrams')
-      // Any other key, while it has the keys, types instead; the tab stays open.
+      await app.waitGone('↗ Load test report')
+      // Opened again: on Files, the one with something new (never seen yet).
       await app.openTab('Art')
-      await app.waitFor('↑↓ move')
+      s = await app.waitFor('↑↓ move')
+      assert.match(panelOf(app, s), /▸▤ /)
+      assert.match(panelOf(app, s), /Files 2 /)
+      // Any other key, while it has the keys, types instead; the tab stays open.
       app.type('hello')
       s = await app.waitFor('│ hello')
       assert.ok(!s.includes('↑↓ move'))
-      assert.ok(s.includes('Images & diagrams'))
+      assert.ok(s.includes('▤ summary.csv'))
       // A click on a row's mark gives them again; a click elsewhere takes them back too: j and x type.
       app.keys('C-u')
-      await app.click('◇ A code', { area: 'panel' })
+      await app.click('▤ summary.csv', { area: 'panel' })
       await app.waitFor('↑↓ move')
       await app.click({ row: 3, col: 90 })
       await app.waitGone('↑↓ move')
@@ -181,7 +209,7 @@ describe('the Artifacts tab', () => {
       await app.waitFor('│ jx')
     }))
 
-  test('removed ones stay removed after a restart; "N removed · show" brings them back; a narrow panel keeps ↩ only', async () => {
+  test('the sub-tab chosen and what was removed stay after a restart; "N removed · show" in its own sub-tab brings them back; a narrow panel keeps ↩ only', async () => {
     // The app's clock is frozen at mid-day (frozenClock), the session an hour before: its rows say the
     // time alone ("13:32"), never a weekday, which a real clock just past midnight would add.
     const NOW = Date.UTC(2026, 11, 3, 14, 32)
@@ -204,10 +232,10 @@ describe('the Artifacts tab', () => {
     }, async app => {
       await app.waitFor(/Artifacts 2/)
       await app.openTab('Art')
-      let s = panelOf(app, await app.waitFor('Images & diagrams'))
-      assert.match(s, /▣ Checkout flow with/)
+      // No published page: Images first, then Links.
+      let s = panelOf(app, await app.waitFor('▣ Checkout flow with'))
+      assert.match(rowOf(s, 'Images 1'), /^ {2}Images 1 {2}· Links 1• *│/)
       assert.match(rowOf(s, '▣ Checkout'), / 13:36 ↩/)
-      assert.match(s, /↗ Report/)
       // ✓ done (under the pointer) takes Claude's PR off the list, for good in this session.
       await app.openTab('PRs')
       s = panelOf(app, await app.waitFor('opened by Claude'))
@@ -216,13 +244,15 @@ describe('the Artifacts tab', () => {
       await app.hover('Faster checkout', { area: 'panel' })
       await app.click('✓ done', { area: 'panel' })
       await app.waitGone('opened by Claude')
-      // Nothing left in PRs: its tab goes; Artifacts again (open, it is kept with the session).
+      // Nothing left in PRs: its tab goes; Artifacts again, on Links: it has something new.
       await app.openTab('Art')
-      await app.waitFor('Images & diagrams')
-      await app.click('↗ Report', { area: 'panel' })
+      // It has the keys, on its first row: shown whole, with its actions.
+      s = panelOf(app, await app.waitFor('✕ remove'))
+      assert.match(s, /▸↗ Report/)
+      assert.match(rowOf(s, 'Links 1'), /^ Images 1 · {2}Links 1 *│/)
       await app.click('✕ remove', { area: 'panel' })
       await app.waitFor('Removed from this list only: the link stays online')
-      await app.waitFor(() => kept(app.home, 'art').artifacts?.removed?.length === 1 && kept(app.home, 'art').prs?.['https://github.com/acme/shop/pull/170']?.done === true)
+      await app.waitFor(() => kept(app.home, 'art').artifacts?.removed?.length === 1 && kept(app.home, 'art').artifacts?.sub === 'links' && kept(app.home, 'art').prs?.['https://github.com/acme/shop/pull/170']?.done === true)
       saved = kept(app.home, 'art')
     })
     await withApp({
@@ -234,18 +264,27 @@ describe('the Artifacts tab', () => {
         writeFileSync(join(home, '.clued', 'sessions', 'art.json'), JSON.stringify(saved))
       },
     }, async app => {
-      // The tab open when it quit is open again.
+      // The tab open when it quit is open again, on the sub-tab chosen: Links, its one removed under it.
       let s = panelOf(app, await app.waitFor('1 removed · show'))
       assert.ok(!s.includes('Report'))
+      assert.match(s, /nothing left to show/)
       assert.ok(!s.includes('opened by Claude'))
-      // Narrow: shorter group names, no times, only ↩; the picked row shows whole, its actions short.
-      assert.match(s, /Images, diagrams/)
+      // (Its image's file is in another folder in this run: Images has something new, •.)
+      assert.match(rowOf(s, 'Links 0'), /^ Images 1•? · {2}Links 0 *│/)
+      // Images: nothing removed there. Narrow: no times, only ↩ (its first row, picked by the click, back on one line once the keys are taken back).
+      await app.click('Images 1', { area: 'panel' })
+      await app.waitFor('↗ open ↩ chat ✕ remove')
+      await app.click({ row: 3, col: 80 })
+      s = panelOf(app, await app.waitGone('↗ open ↩ chat ✕ remove'))
+      assert.ok(!s.includes('removed · show'))
       assert.match(rowOf(s, '▣ Checkout'), /…\s*↩/)
       assert.doesNotMatch(rowOf(s, '▣ Checkout'), /\d\d:\d\d/)
+      // Links again: show brings its one back.
+      await app.click('Links 0', { area: 'panel' })
       await app.click('1 removed · show', { area: 'panel', dx: 12 })
-      s = panelOf(app, await app.waitFor('Pages, links'))
-      assert.match(s, /↗ Report/)
-      await app.click('▣ Checkout', { area: 'panel' })
+      s = panelOf(app, await app.waitFor('↗ Report'))
+      assert.match(rowOf(s, 'Links 1'), /^ Images 1 · {2}Links 1 *│/)
+      await app.click('Images 1', { area: 'panel' })
       s = panelOf(app, await app.waitFor('↗ open ↩ chat ✕ remove'))
       assert.match(s, /coupon service in\s.*\n.*the middle/)
       // ↩ goes to the reply in the chat.

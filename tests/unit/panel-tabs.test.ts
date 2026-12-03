@@ -50,7 +50,7 @@ function full(extra: Partial<PanelCtx> = {}): PanelCtx {
     main: { for: ['k'], last: 'thinking' },
     shells: [{ shell: sh({ id: 'c1', description: 'Watch CI #193', by: 'a1' }) }, { shell: sh({ id: 'c2', description: 'npm test (shard 2)', by: 'a2' }) }, { shell: sh({ id: 'c3', description: 'dev server' }) }],
     saved: [{ anchor: 'me:x', who: 'me', text: 'the deploy checklist', at: NOW }, { anchor: 'part:y', who: 'claude', text: 'Railway pricing notes', at: NOW }],
-    artifacts: { list: { visuals: [{ id: 'v', kind: 'chart', title: 'Cost per session chart', at: NOW, turn: 't', detail: 'chart' }], links: [], docs: [], removed: 0 }, isFocused: false, isDocs: false, docs: noop, pick: noop, open: noop, inChat: noop, remove: noop, undo: noop, restore: noop },
+    artifacts: { list: { items: { artifacts: [], images: [{ id: 'v', kind: 'chart', title: 'Cost per session chart', at: NOW, turn: 't', detail: 'chart' }], links: [], files: [] }, removed: { artifacts: 0, images: 0, links: 0, files: 0 } }, setSub: noop, isFocused: false, pick: noop, open: noop, inChat: noop, remove: noop, undo: noop, restore: noop },
     reviews: { list: [pr({ checks: 'fail', failed: 'test (macos)' }), pr({ url: 'u192', number: 192, state: 'MERGED' })], here: new Set(['acme/shop']), open: noop, done: noop },
     jobs: [{ job: { id: 'j', toolId: 'j', kind: 'cron', cron: '0 15 * * *', recurring: true, prompt: 'check deploy', createdAt: NOW, for: [], state: 'scheduled', runs: [] } }],
     others: (w, rw) => ({ header: [{ text: 'Other sessions'.padEnd(w) }], rows: [[{ text: ' ✋ work · "Which region…"'.padEnd(rw) }], [{ text: ' ○ site · idle'.padEnd(rw) }]], footer: [{ text: '    all sessions' }], count: 2 }),

@@ -15,7 +15,8 @@ import { canContinue, currentTask, cutCause, cutLabel, isWaiting, pulseOf, worki
 import { reviewRow, shownReviews } from './reviewing.ts'
 import type { Reviewing } from './reviewing.ts'
 import type { AgentTask, Pulse } from './tasks.ts'
-import type { ArtKind, Artifact, Artifacts } from './artifacts.ts'
+import { artTotal, subsWith } from './artifacts.ts'
+import type { ArtKind, ArtList, ArtSub, Artifact } from './artifacts.ts'
 import { C, cells, charCells, clip } from './text.ts'
 import type { Line, Span } from './text.ts'
 
@@ -228,9 +229,14 @@ export function promotions(prs: readonly Reviewing[], sessions: readonly { key: 
  * `seen` comes back updated; `changed` when it did.
  */
 export function freshTabs(sigs: Partial<Record<TabId, string>>, seen: Partial<Record<TabId, string>>, open: TabId | '', quiet: readonly TabId[] = []): { fresh: Set<TabId>; seen: Partial<Record<TabId, string>>; changed: boolean } {
+  return freshOf(TAB_IDS, sigs, seen, open, quiet)
+}
+
+/** freshTabs for any row of tabs (`ids`, in order): the tab row's, the Artifacts tab's sub-tabs. */
+export function freshOf<T extends string>(ids: readonly T[], sigs: Partial<Record<T, string>>, seen: Partial<Record<T, string>>, open: T | '', quiet: readonly T[] = []): { fresh: Set<T>; seen: Partial<Record<T, string>>; changed: boolean } {
   const next = { ...seen }
-  const fresh = new Set<TabId>()
-  for (const id of TAB_IDS) {
+  const fresh = new Set<T>()
+  for (const id of ids) {
     const sig = sigs[id]
     if (sig == null) continue
     if (id === open || (next[id] == null && quiet.includes(id))) next[id] = sig
@@ -361,24 +367,27 @@ export type PanelCtx = {
    */
   reviews?: { list: Reviewing[]; here: Set<string>; open: (url: string) => void; done: (url: string) => void; byClaude?: Map<string, number> }
   /**
-   * What Claude made in this session (artifacts.ts), its own tab in the tab row: images and diagrams,
-   * pages and links, and (folded) the documents it created. `picked`: the row the keys are on (its
-   * actions show under it while the tab has the keys, `isFocused`: a click on its mark gives them).
-   * `justRemoved`: shown in its place as "removed · undo" for a moment.
+   * What Claude made in this session (artifacts.ts), its own tab in the tab row, in sub-tabs:
+   * Artifacts (published pages), Images, Links, Files. `sub`: the one shown (its rows; the first with
+   * something when it has none), `fresh`: those with something new (•), `setSub`: a click on one.
+   * `picked`: the row the keys are on (its actions show under it while the tab has the keys,
+   * `isFocused`: a click on its mark gives them). `justRemoved`: shown in its place as "removed · undo"
+   * for a moment. `restore`: "N removed · show", for the sub-tab shown.
    */
   artifacts?: {
-    list: Artifacts & { removed: number }
+    list: ArtList
+    sub?: ArtSub
+    fresh?: ReadonlySet<ArtSub>
+    setSub: (s: ArtSub) => void
     isFocused: boolean
     picked?: string
     justRemoved?: string
-    isDocs: boolean
-    docs: (on: boolean) => void
     pick: (id: string) => void
     open: (a: Artifact) => void
     inChat: (a: Artifact) => void
     remove: (a: Artifact) => void
     undo: () => void
-    restore: () => void
+    restore: (s: ArtSub) => void
   }
   /** Where each section's box is scrolled to (by section id), and the rows the panel has. */
   scroll: Record<string, number>
@@ -600,16 +609,62 @@ export const ART_ICON: Record<ArtKind, { ch: string; fg: number }> = {
   doc: { ch: '▤', fg: C.yellow },
 }
 
+/** Each sub-tab's name in its row: its word, and its mark alone (for a narrow panel). */
+const SUB_WORDS: Record<ArtSub, readonly [string, string]> = {
+  artifacts: ['Artifacts', '◈'],
+  images: ['Images', '▢'],
+  links: ['Links', '↗'],
+  files: ['Files', '▤'],
+}
+/** The sub-tab row's forms, widest first: words (or the open one's word, the others' marks, or marks alone), and the separator. */
+const SUB_FORMS: { word: 'all' | 'open' | 'none'; sep: string }[] = [
+  { word: 'all', sep: ' · ' },
+  { word: 'all', sep: ' ' },
+  { word: 'open', sep: ' ' },
+  { word: 'none', sep: ' ' },
+]
+
 /**
- * The Artifacts tab: Images & diagrams, Pages & links, and New documents (folded to a line till shown),
- * each newest first, with the time and ↩ (to the reply) at the right; narrow, only ↩. The picked row,
- * while the tab has the keys (a click on its mark gives them), shows whole, with what it is under it and
- * its actions: ↗ open, ↩ in chat, ✕ remove. The pointer on a row changes nothing. One just removed says
- * so in its place, with undo; those removed before are counted under the list, a click brings them back.
+ * The Artifacts tab's sub-tab row, one line `width` wide: each sub-tab with something, its count
+ * (`Artifacts 2 · Images 3 · Links 4 · Files 1`), the open one highlighted, a yellow • after one with
+ * something new. Narrower, the separators go, then the words but the open one's, then that one too
+ * (`◈ 2 ▢ 3 ↗ 4 ▤ 1`).
+ */
+export function subRow(subs: { id: ArtSub; count: number; isNew?: boolean }[], open: ArtSub, width: number, click: (s: ArtSub) => void): Line {
+  const build = (f: (typeof SUB_FORMS)[number]): Span[] => {
+    const out: Span[] = [{ text: ' ' }]
+    subs.forEach((t, i) => {
+      const isOpen = t.id === open
+      if (i) out.push({ text: f.sep, style: { fg: C.faint } })
+      const w = SUB_WORDS[t.id][f.word === 'all' || (f.word === 'open' && isOpen) ? 0 : 1]
+      const label = `${w} ${t.count}`
+      out.push({ text: isOpen ? ` ${label} ` : label, style: isOpen ? { bold: true, inverse: true } : { fg: C.gray }, action: () => click(t.id) })
+      if (t.isNew && !isOpen) out.push({ text: '•', style: { fg: C.yellow, bold: true }, action: () => click(t.id) })
+    })
+    return out
+  }
+  const fits = (l: Span[]) => l.reduce((n, x) => n + cells(x.text), 0) <= width
+  for (const f of SUB_FORMS) {
+    const l = build(f)
+    if (fits(l)) return row(width, l)
+  }
+  return row(width, build(SUB_FORMS.at(-1)!))
+}
+
+/**
+ * The Artifacts tab: a row of sub-tabs (Artifacts, Images, Links, Files: those with something, each
+ * with its count) under its title, and the open one's rows, newest first, with the time and ↩ (to the
+ * reply) at the right; narrow, only ↩. The picked row, while the tab has the keys (a click on its mark
+ * gives them), shows whole, with what it is under it and its actions: ↗ open, ↩ in chat, ✕ remove. The
+ * pointer on a row changes nothing. One just removed says so in its place, with undo; those removed
+ * before from this sub-tab are counted under the list, a click brings them back.
  */
 function artifactsSection(a: NonNullable<PanelCtx['artifacts']>, width: number, isNarrow: boolean, header: Line[], hscroll: number, now: number): PanelSection {
   const iw = width - 1
-  const { visuals, links, docs } = a.list
+  const subs = subsWith(a.list)
+  const sub = a.sub && subs.includes(a.sub) ? a.sub : subs[0]!
+  const has = (s: ArtSub) => a.list.items[s].filter(x => x.id !== a.justRemoved).length
+  const tabs = subRow(subs.map(s => ({ id: s, count: has(s), isNew: !!a.fresh?.has(s) })), sub, width, a.setSub)
   const sel = a.isFocused ? a.picked : undefined
   const rows: Line[] = []
   const keys: (string | undefined)[] = []
@@ -618,7 +673,6 @@ function artifactsSection(a: NonNullable<PanelCtx['artifacts']>, width: number, 
     rows.push(l)
     keys.push(key)
   }
-  const group = (name: string, n: number) => push(row(iw, [{ text: ' ' }, { text: name, style: { fg: C.gray } }], [{ text: String(n), style: { fg: C.faint } }]))
   const item = (x: Artifact) => {
     if (a.justRemoved === x.id) {
       push(row(iw, [{ text: '   ' }, { text: x.title, style: { fg: C.faint, italic: true } }], [{ text: 'removed · ', style: { fg: C.gray } }, { text: 'undo', style: { fg: C.cyan, bold: true }, action: a.undo }]), x.id)
@@ -650,32 +704,19 @@ function artifactsSection(a: NonNullable<PanelCtx['artifacts']>, width: number, 
     ]), x.id)
     focus = [from, rows.length - 1]
   }
-  const has = (l: Artifact[]) => l.filter(x => x.id !== a.justRemoved).length
-  if (visuals.length) {
-    group(isNarrow ? 'Images, diagrams' : 'Images & diagrams', has(visuals))
-    visuals.forEach(item)
-  }
-  if (links.length) {
-    group(isNarrow ? 'Pages, links' : 'Pages & links', has(links))
-    links.forEach(item)
-  }
-  if (docs.length) {
-    const toggle = () => a.docs(!a.isDocs)
-    push(row(iw, [{ text: ' ' }, { text: '┄ ', style: { fg: C.faint }, action: toggle }, { text: 'New documents', style: { fg: a.isDocs ? C.yellow : C.faint }, action: toggle }], [{ text: `${has(docs)} `, style: { fg: C.faint }, action: toggle }, { text: a.isDocs ? 'hide ▴' : 'show ▸', style: { fg: C.gray }, action: toggle }]))
-    if (a.isDocs) {
-      docs.forEach(item)
-      push(row(iw, [{ text: '   ' }, { text: isNarrow ? 'created · docs only' : 'created by Claude · no code', style: { fg: C.faint, italic: true } }]))
-    }
-  }
+  const items = a.list.items[sub]
+  items.forEach(item)
+  if (sub === 'files' && items.length) push(row(iw, [{ text: '   ' }, { text: isNarrow ? 'created · docs only' : 'created by Claude · no code', style: { fg: C.faint, italic: true } }]))
   if (!rows.length) push(row(iw, [{ text: '   nothing left to show', style: { fg: C.faint, italic: true } }]))
+  const removed = a.list.removed[sub]
   return {
     id: 'artifacts',
     cap: 16,
-    header,
+    header: [...header, tabs],
     rows,
     keys,
     ...(focus ? { focus } : {}),
-    ...(a.list.removed ? { footer: [row(width, [{ text: `    ${a.list.removed} removed · `, style: { fg: C.faint } }, { text: 'show', style: { fg: C.gray }, action: a.restore }])] } : {}),
+    ...(removed ? { footer: [row(width, [{ text: `    ${removed} removed · `, style: { fg: C.faint } }, { text: 'show', style: { fg: C.gray }, action: () => a.restore(sub) }])] } : {}),
   }
 }
 
@@ -1108,15 +1149,15 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
   // and ✕ close; the sections above give it room. Only one is open at a time.
   const saved = [...(p.saved ?? [])].reverse()
   const art = p.artifacts
-  // Artifacts counts what it lists (New documents once shown, as its section always counted).
-  const artN = art ? art.list.visuals.length + art.list.links.length + (art.isDocs ? art.list.docs.length : 0) - (art.justRemoved ? 1 : 0) : 0
+  // Artifacts counts what it lists, in all its sub-tabs.
+  const artN = art ? artTotal(art.list) - (art.justRemoved ? 1 : 0) : 0
   const prs = p.reviews ? shownReviews(p.reviews.list) : []
   const sys = p.system
   const closeW = cells(CLOSE) + 1
   const others = p.others?.(width - closeW, iw)
   const tabs: TabInfo[] = [
     ...(saved.length ? [{ id: 'saved' as const, count: saved.length }] : []),
-    ...(art && artN + art.list.docs.length + art.list.removed > 0 ? [{ id: 'artifacts' as const, count: artN }] : []),
+    ...(art && subsWith(art.list).length ? [{ id: 'artifacts' as const, count: artN }] : []),
     ...(prs.length ? [{ id: 'prs' as const, count: prs.length }] : []),
     ...(p.jobs.length || sys ? [{ id: 'scheduled' as const, count: p.jobs.length || (sys?.entries.length ?? 0) }] : []),
     ...(others ? [{ id: 'sessions' as const, count: others.count }] : []),

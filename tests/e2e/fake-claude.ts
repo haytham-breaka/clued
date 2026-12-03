@@ -447,7 +447,7 @@ async function scenario(m: Msg) {
   if (t.includes('make the artifacts')) {
     // What the Artifacts tab and the PRs section list: a screenshot, a document Write created (and one
     // in code, and one it only edited), a file a command created, a PR gh opened; then a reply with an
-    // image, a chart, a Mermaid diagram, a claude.ai page, a reference link and the PR's link.
+    // image, a chart, a Mermaid diagram, a claude.ai page, a result link, a reference link and the PR's link.
     const png = readFileSync(`${dir}/shot.png`)
     writeFileSync(`${cwd}/chart.png`, png)
     writeFileSync(`${cwd}/shot-copy.png`, png)
@@ -468,7 +468,7 @@ async function scenario(m: Msg) {
     toolResult('art-5', '')
     tool('art-6', 'Bash', { command: 'gh pr create --title "Reject expired coupon codes" --fill', description: 'Open the PR' })
     toolResult('art-6', 'https://github.com/acme/shop/pull/164\n')
-    return finish(m, `Checkout talks to the coupon service:\n\n![Checkout and coupons](${cwd}/shot-copy.png)\n\n![Throughput chart](${cwd}/chart.png)\n\nA code moves through these states:\n\n\`\`\`mermaid\nstateDiagram-v2\n  Issued --> Applied\n\`\`\`\n\nHere's the page: [Coupon rules](https://claude.ai/code/artifact/abc123)\n\nSee https://k6.io/docs for how thresholds work.\n\nOpened PR #164: https://github.com/acme/shop/pull/164`)
+    return finish(m, `Checkout talks to the coupon service:\n\n![Checkout and coupons](${cwd}/shot-copy.png)\n\n![Throughput chart](${cwd}/chart.png)\n\nA code moves through these states:\n\n\`\`\`mermaid\nstateDiagram-v2\n  Issued --> Applied\n\`\`\`\n\nHere's the page: [Coupon rules](https://claude.ai/code/artifact/abc123)\n\nLoad test report: https://perf.example.dev/runs/2041\n\nSee https://k6.io/docs for how thresholds work.\n\nOpened PR #164: https://github.com/acme/shop/pull/164`)
   }
   if (t.includes('take a screenshot')) {
     // A browser tool's screenshot, as Claude Code gives it: text and the image, base64, in the result.

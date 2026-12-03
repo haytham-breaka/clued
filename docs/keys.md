@@ -32,7 +32,7 @@ Back to the [README](../README.md) · [Using clued](usage.md) · [Commands](comm
 
 On a question card, a number picks an option and Enter sends it. The last number is `✎ Other`: what you type in the box is then your answer (typing alone chooses it too), and with one answer allowed, digits go to the box from then on. Esc dismisses the question, and also closes what a command like `/status` shows.
 
-In the panel's **Artifacts** tab, once opening it from the tab row (a click, or its Alt+number), or a click on a row's mark, gave it the keys: ↑↓ move through its rows, Enter opens the one picked, `j` goes to it in the chat, `x` or Delete removes it from the tab (nothing is deleted), `u` brings back the one removed last, and Esc goes back to typing (and closes the row's details; right after you opened the tab, Esc folds it). Any other key goes back to typing too, and types.
+In the panel's **Artifacts** tab, once opening it from the tab row (a click, or its Alt+number), or a click on a sub-tab or a row's mark, gave it the keys: ↑↓ move through the open sub-tab's rows, ←/→ switch to the sub-tab beside it (Artifacts, Images, Links, Files; the first row of each), Enter opens the one picked, `j` goes to it in the chat, `x` or Delete removes it from the tab (nothing is deleted), `u` brings back the one removed last (in its sub-tab), and Esc goes back to typing (and closes the row's details; right after you opened the tab, Esc folds it). Any other key goes back to typing too, and types.
 
 In `/setup`, ↑↓ (or a number) picks an extra, Enter shows what installing it does, `y` installs it and `n` or Esc doesn't; Esc or `← back` goes back to the chat.
 

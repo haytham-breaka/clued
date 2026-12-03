@@ -58,6 +58,9 @@ const setup = ({ dir }: { dir: string }) => {
   writeFileSync(join(dir, 'pr.json'), JSON.stringify(prJson(Date.now(), { number: 164, title: 'Reject expired coupon codes', url: 'https://github.com/acme/shop/pull/164' })))
 }
 
+/** The Artifacts tab open: its title, with ✕ close. */
+const OPEN = /^Artifacts +✕ close/m
+
 describe('the panel: what needs you now, and one tab row', () => {
   test('a failing PR check in Waiting on you, commands under their owners in Agents, Artifacts opened from the tab row and closed with Esc', () =>
     withApp({ setup, height: 46, width: 130 }, async app => {
@@ -67,8 +70,8 @@ describe('the panel: what needs you now, and one tab row', () => {
       let s = panelOf(app, await app.waitFor('PR #164: test (macos) failed'))
       assert.match(rowOf(s, 'Waiting on you'), /Waiting on you +1/)
       // What Claude made and its PR: in the tab row only, Artifacts with a • (new since you last looked).
-      assert.match(lastRow(s), /Artifacts 5• · PRs 1•?/)
-      assert.ok(!s.includes('Images & diagrams'))
+      assert.match(lastRow(s), /Artifacts 8• · PRs 1•?/)
+      assert.doesNotMatch(s, OPEN)
       assert.ok(!/^PRs /m.test(s))
       // Claude's own background commands, and an agent's: each under whoever started it, no Background section.
       await app.send('more commands')
@@ -91,16 +94,16 @@ describe('the panel: what needs you now, and one tab row', () => {
       await app.openTab('Art')
       s = panelOf(app, await app.waitFor('✕ close'))
       assert.match(rowOf(s, '✕ close'), /^Artifacts +✕ close/)
-      assert.match(s, /Images & diagrams/)
+      assert.match(s, /◈ Coupon rules/)
       assert.ok(at(/Agents/) < s.split('\n').findIndex(l => l.startsWith('Artifacts')))
-      assert.match(lastRow(s), /Artifacts 5 /)
-      assert.ok(!/Artifacts 5 *•/.test(lastRow(s)))
+      assert.match(lastRow(s), /Artifacts 8 /)
+      assert.ok(!/Artifacts 8 *•/.test(lastRow(s)))
       // It gives the keys, as a click on the tab always did; Esc folds it.
       await app.waitFor('↑↓ move')
       app.keys('Escape')
       s = panelOf(app, await app.waitGone('✕ close'))
-      assert.ok(!s.includes('Images & diagrams'))
-      assert.match(lastRow(s), /Artifacts 5 · PRs 1/)
+      assert.doesNotMatch(s, OPEN)
+      assert.match(lastRow(s), /Artifacts 8 · PRs 1/)
       // Esc folded it: Claude was not interrupted.
       assert.ok(!app.screen().includes('Interrupted'))
       // The PRs tab: the PR there too; ✕ on the promoted row drops it from Waiting on you only.
@@ -113,10 +116,10 @@ describe('the panel: what needs you now, and one tab row', () => {
       assert.match(s, /#164 Reject expired/)
       // Another tab switches; a second click on the open one folds it.
       await app.openTab('Art')
-      s = panelOf(app, await app.waitFor('Images & diagrams'))
+      s = panelOf(app, await app.waitFor(OPEN))
       assert.ok(!s.includes('#164 Reject'))
       await app.openTab('Art')
-      await app.waitGone('Images & diagrams')
+      await app.waitGone(OPEN)
       app.release('wo-ci')
       app.release('wo-done')
     }))
@@ -125,17 +128,17 @@ describe('the panel: what needs you now, and one tab row', () => {
     await withApp({ setup, height: 46, width: 130 }, async app => {
       await app.send('make the artifacts')
       await app.waitFor('Opened PR #164')
-      await app.waitFor(s => /Artifacts 5•? · PRs 1/.test(lastRow(s)))
+      await app.waitFor(s => /Artifacts 8•? · PRs 1/.test(lastRow(s)))
       app.raw('\x1b2')
       let s = panelOf(app, await app.waitFor(/PRs +.*✕ close/))
       assert.match(s, /#164 Reject expired/)
       app.raw('\x1b1')
-      s = panelOf(app, await app.waitFor('Images & diagrams'))
+      s = panelOf(app, await app.waitFor(OPEN))
       assert.ok(!s.includes('#164 Reject'))
       // Kept with the session.
       await app.waitFor(() => kept(app.home).panel?.tab === 'artifacts')
       app.keys('Escape')
-      await app.waitGone('Images & diagrams')
+      await app.waitGone(OPEN)
       await app.waitFor(() => !kept(app.home).panel?.tab)
       // A place with no tab: says so.
       app.raw('\x1b5')
