@@ -97,6 +97,44 @@ export function shownSoFar(text: string): string {
   return t
 }
 
+/**
+ * Words still streaming, split at their first <<reply>> mark: before it (`lead`, with no mark of its
+ * own: thinking out loud, or words that turn out meant for you once a step or the turn's end comes),
+ * and from it (`marked`: reply parts, drawn in their bubbles as they stream).
+ */
+export function splitAtMark(text: string): { lead: string; marked: string } {
+  const at = text.search(/^[ \t]*<<reply\s+[^>]*>>[ \t]*$/im)
+  return at < 0 ? { lead: text, marked: '' } : { lead: text.slice(0, at), marked: text.slice(at) }
+}
+
+/** A link, or a path to a file of yours (home, absolute, or a drive's). */
+const LINK = /https?:\/\/|\bwww\.\w|(?:^|[\s`'"(])(?:~\/|\/(?:home|Users|tmp|mnt|var|opt|srv)\/|[A-Za-z]:\\)\S/i
+/** A link or path handed over: after "here", "open", "Report:", "live at"…, or alone on its line ("Preview: <url>"). */
+const GIVES = /(?:\b(?:here(?:'s| is| are)?|open(?:ed)?|link|preview|report|page|dashboard|live (?:at|on)|deployed (?:at|to)|published|saved (?:to|at|in)|written to|wrote (?:it )?to|download)\b|رابط|افتح|حفظت)[^\n]{0,40}?(?:https?:\/\/|~\/|\/(?:home|Users|tmp)\/)|^[ \t]*(?:[-*>][ \t]*)?(?:[^\s:][^:\n]{0,30}:[ \t]*)?[<`(]?(?:https?:\/\/|~\/|\/(?:home|Users|tmp)\/)\S+[ \t]*$/im
+/** A question asked of you (not one Claude asks itself): you, your, "should I", "want me to"; هل, تريد. */
+const ASKS = /^[^\n]*(?:\b(?:you|your|should i|shall i|want me to|would it help|okay|ok)\b|هل|تريد|ترغب|تفضّ?ل)[^\n]*[?؟][ \t*_]*$/im
+/** Asking you to do something, or telling you how: "can you", "please", "let me know"; an order starting a sentence ("Open…", "Run…"). */
+const ASKS_YOU = /\b(?:you can|you could|you(?:'ll| will)? need to|you should|you may want|you might want|can you|could you|would you|please|let me know|tell me|your call|up to you)\b|(?:^|[.!:،]\s+|\n\s*(?:[-*]|\d+\.)\s*)(?:(?:open|click|try|run|reload|restart|paste|send|use|take a look|have a look)\b|(?:افتح|شغّ?ل|جرّ?ب|تأكّ?د|اضغط|انقر)(?=\s))|هل يمكنك|هل تستطيع|من فضلك|رجاءً|أخبرني|أرسل لي|أعلمني/im
+/** A result handed over: "Here's…", "Done:", "Report:", ✅; in Arabic, "إليك", "تم:". */
+const HANDS = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:here(?:'s| is| are)\b|(?:done|report|summary|results?|fixed|merged|shipped|ready|answer)\b[ \t*]*[:—–]|✅|إليك|تمّ?[ \t]*[:—–]|النتيجة)/im
+/** How thinking out loud starts: what Claude does next or works out, not what it tells you. */
+const NARRATES = /^\s*(?:let me|let's|now\b|next\b|first\b|then\b|i'll|i will|i'm|i am|i need|i want|i see|i think|i should|i can|checking|looking|reading|running|starting|ok(?:ay)?\b|good\b|great\b|alright|right\b|so\b|hmm|both\b|still\b|that\b|this\b|the\b|it\b|its\b|there\b|found\b|interesting|دعني|الآن|سأ|سوف|أولاً|حسناً|جيد|لنرى)/i
+
+/**
+ * Whether words Claude wrote outside a reply (before a step, or in an update it sent by itself) are
+ * meant for you, and so are never folded or cut: a link or path handed to you, a question asked of
+ * you, something it asks you to do, a result it hands over. Thinking out loud ("Let me look at
+ * app/chat.ts", "I'll run npm test") may fold, a path or command in passing too. When it can't
+ * tell (long, and not starting as thinking out loud does), they are: shown is the safe side.
+ */
+export function isForYou(text: string): boolean {
+  const t = stripMarks(text)
+  if (!t) return false
+  if (GIVES.test(t) || ASKS.test(t) || ASKS_YOU.test(t) || HANDS.test(t)) return true
+  if (NARRATES.test(t)) return false
+  return LINK.test(t) || /\bPR #\d+|\/pull\/\d+/i.test(t) || t.length > 300
+}
+
 /** Drops the reply marks (for previews and notes). */
 export const stripMarks = (text: string) => text.replace(MARK, '').replace(/\n{3,}/g, '\n\n').trim()
 

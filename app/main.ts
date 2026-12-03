@@ -47,7 +47,7 @@ import { canRerun, newShells, onShellCall, onShellLevel, onShellResult, onShells
 import type { Job } from './scheduled.ts'
 import { claudeCodeOwn, entryMark, SYSTEM_LOOK_MS, SystemJobs } from './system-jobs.ts'
 import type { SysEntry } from './system-jobs.ts'
-import { assignParts, deletedPrompt, hasMarks, inbox, lostRepliesPrompt, matches, partId, partPrints, questionOf, questionsOf, readByTime, shownSoFar, splitAnswer, stripMarks } from './inbox.ts'
+import { assignParts, deletedPrompt, hasMarks, inbox, isForYou, lostRepliesPrompt, matches, partId, partPrints, questionOf, questionsOf, readByTime, shownSoFar, splitAnswer, stripMarks } from './inbox.ts'
 import type { Inbox, PartRef } from './inbox.ts'
 import { Claude } from './claude.ts'
 import { choice, currentAt, effortLabel, move, newPicker, parseModels, pickerLines, shiftEffort } from './models.ts'
@@ -816,7 +816,19 @@ function initRead() {
   }
   keepRead()
   if (changed) keep()
+  foldRead(S.turns)
 }
+
+/**
+ * From the session file: the updates you had read may fold under a later one on the same messages
+ * (Turn.folds); live, an update folds only if you had read it when the later one came (finishTurn).
+ */
+function foldRead(turns: readonly Turn[]) {
+  for (const t of turns) if (mayFold(t)) t.folds = true
+}
+
+/** An update that may fold under a later one: you have read it all, and none of it is meant for you (isForYou). */
+const mayFold = (t: Turn) => !!t.followUp && !!t.parts?.length && t.parts.every((p, k) => S.read.has(partId(t, k)) && !isForYou(p.text))
 
 /** What you have read, as kept: the newest 3000 ids, and as many fingerprints. */
 function keepRead() {
@@ -3288,6 +3300,7 @@ function loadEarlier() {
       if (p) S.readPrints.add(p)
     }
     for (const [id, p] of prints) if (S.readPrints.has(p)) S.read.add(id)
+    foldRead(h.turns)
     // Its agents, before the ones known (long done by now).
     S.agents = new Map([...agentsFromTurns(h.turns).filter(a => !S.agents.has(a.id)).map(a => [a.id, a] as const), ...S.agents])
   }
@@ -3839,23 +3852,19 @@ function finishTurn(resultText: string, isError: boolean, durationMs: number) {
     if (was && !now.includes(was)) logUnshown('answer-differs', { turn: t.key, shown: was.length, answer: now.length })
   }
   // A new update on the same messages as the updates just before it (an agent reporting in): the chat
-  // folds those into it, so they are not left unread where you cannot see them.
+  // folds into it those you had read by now, unless meant for you (isForYou). One you have not read stays, unread.
   const newest = S.turns.at(-1)
   if (newest?.followUp && newest.parts?.length) {
     const about = (t: Turn) => [...new Set((t.parts ?? []).flatMap(p => p.to))].sort().join(',')
-    const old: string[] = []
-    // The update just before it was on show: it folds now (the ones before it had folded already).
-    let shownLast: Turn | undefined
     for (let i = S.turns.length - 2; i >= 0; i--) {
       const t = S.turns[i]!
       if (t.followUp && !t.parts?.length && !t.steps.length) continue
       if (!t.followUp || !t.parts?.length || about(t) !== about(newest)) break
-      shownLast ??= t
-      t.parts.forEach((_, k) => old.push(partId(t, k)))
+      if (t.folds || !mayFold(t)) continue
+      t.folds = true
+      // Its line, where it was, says so (chat.ts).
+      logUnshown('update-folded', { turn: t.key, under: newest.key, parts: t.parts.length, chars: t.parts.reduce((n, p) => n + p.text.length, 0) })
     }
-    if (old.length) markRead(old)
-    // Its line, where it was, says so (chat.ts).
-    if (shownLast?.parts) logUnshown('update-folded', { turn: shownLast.key, under: newest.key, parts: shownLast.parts.length, chars: shownLast.parts.reduce((n, p) => n + p.text.length, 0) })
   }
   // Claude's reactions, from its tags: on your latest message, or on a topic's message when Claude put
   // "react" on that topic (tagReactions). One each: the first. A message Claude reacted to has its reply

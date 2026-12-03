@@ -30,9 +30,16 @@ export function firstLine(text: string, max = 48): string {
 
 // Sessions from before the rename (threadline) used <threadline> and [threadline]; both still read.
 const TAGS = /<(?:clued|threadline)>([\s\S]*?)<\/(?:clued|threadline)>/g
-/** Removes the tag, including a half-streamed one at the end. */
+/**
+ * Removes the tag, including a half-streamed one at the end. Only a tag: its JSON in it (or none yet,
+ * streaming), not in `code` or a code block. Words that only name it ("the `<clued>` tag") stay.
+ */
 export const stripTag = (text: string) =>
-  text.replace(/\s*<(?:clued|threadline)>[\s\S]*?<\/(?:clued|threadline)>\s*/g, '\n').replace(/\s*<(?:clued|threadline)>[\s\S]*$/, '').trim()
+  text
+    .split(/(```[\s\S]*?(?:```|$))/)
+    .map((piece, i) => (i % 2 ? piece : piece.replace(/\s*(?<!`)<(?:clued|threadline)>\s*\{[\s\S]*?<\/(?:clued|threadline)>\s*/g, '\n').replace(/\s*(?<!`)<(?:clued|threadline)>(?:\s*\{[^`]*)?$/, '')))
+    .join('')
+    .trim()
 
 export type TagTopic = {
   id: string

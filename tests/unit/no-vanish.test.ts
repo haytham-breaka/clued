@@ -1,16 +1,19 @@
 // Words Claude wrote never vanish once shown: what of streaming words may show yet (a mark or a tag
-// starting waits), words written before a step (kept where they were: whole while they are Claude's
-// latest, then a line a click opens), and a side answer that failed after some words came.
+// starting waits; words with no mark stream as thinking out loud, never in a bubble), which words are
+// meant for you (isForYou: never folded, in a bubble), words written before a step (kept where they
+// were: whole while they are Claude's latest, then a line a click opens), updates folded only once
+// read, a tag's mention left in prose, and a side answer that failed after some words came.
 
 import { after, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { emptyBoard, keyOf } from '../../hooks/model.ts'
+import { emptyBoard, keyOf, stripTag } from '../../hooks/model.ts'
 import { chatLines } from '../../app/chat.ts'
 import type { ChatCtx } from '../../app/chat.ts'
-import { shownSoFar } from '../../app/inbox.ts'
+import { isForYou, shownSoFar, splitAtMark } from '../../app/inbox.ts'
+import { foldedUpdates } from '../../app/chat.ts'
 import type { Step, Turn } from '../../app/session.ts'
 import type { ClaudeEvent } from '../../app/claude.ts'
 import type { Line } from '../../app/text.ts'
@@ -137,6 +140,120 @@ describe('words written before a step', () => {
     const s = shown([t])
     assert.match(s, /▎ Looking now\./)
     assert.ok(!s.includes('clued'))
+  })
+})
+
+describe('words meant for you, and thinking out loud', () => {
+  // Meant for you: a link or a path given to you, a question to you, something to do, a result.
+  const forYou = [
+    'The preview is up:\nhttps://preview.example.dev/run/42',
+    "Here's the report: https://example.com/r/1",
+    'Saved to ~/reports/summary.pdf',
+    'Open http://localhost:5173/settings to see the new toggle.',
+    'Should I merge it now, or wait for the review?',
+    'Do you want me to keep the old flag?',
+    'Can you check whether the login page loads on your phone?',
+    'Please reload the extension, then try again.',
+    'Done: PR #212 is merged and the release is out.',
+    '**Summary:** three fixes, all tested.',
+    'PR: https://github.com/o/r/pull/9',
+    'هل تريد أن أدمج التغيير الآن؟',
+    'افتح الرابط https://preview.example.dev/run/42 وجرّب الصفحة',
+    'شغّل npm test عندك وأخبرني بالنتيجة.',
+    'إليك التقرير: ~/reports/summary.pdf',
+    'حفظت التقرير في ~/reports/summary.pdf',
+    'تمّ: دُمج الطلب ونُشر الإصدار.',
+  ]
+  // Thinking out loud, a path, a command or a link named in passing: Claude's own work.
+  const narration = [
+    'Let me look at app/chat.ts first.',
+    'The error in tests/unit/x.test.ts suggests the fixture is stale.',
+    "I'll run npm test to see what breaks.",
+    'Now let me check https://docs.example.com/api for the limits.',
+    'Checking /home/u/project/package.json for the version.',
+    'Hmm, why does it fail? Maybe the cache.',
+    'Good, the build passes.',
+    'Interesting: the server returns 404 for /api/v2.',
+    'Found it. The bug is in the parser.',
+    'دعني أقرأ الملف app/chat.ts أولاً.',
+    'الآن سأشغّل الاختبارات.',
+    'سأفتح الملف وأجرّب الإصلاح.',
+    'حسناً، البناء ناجح.',
+  ]
+  test('isForYou: a link, path or command given to you, a question to you, a request, a result', () => {
+    for (const t of forYou) assert.equal(isForYou(t), true, t)
+  })
+  test('isForYou: thinking out loud is not, even naming a path, a command or a link in passing', () => {
+    for (const t of narration) assert.equal(isForYou(t), false, t)
+    assert.equal(isForYou(''), false)
+    assert.equal(isForYou('<clued>{"topics":[]}</clued>'), false)
+  })
+
+  test('meant for you before a step: in a bubble, whole, while working and after; never a ▸', () => {
+    const t = turn('go', { isDone: false, steps: [step('1', 'The preview is up:\nhttps://preview.example.dev/run/42\n\nOpen it to check.')], live: 'Now the screenshots.' })
+    for (const done of [false, true]) {
+      Object.assign(t, done ? { isDone: true, live: '', answer: 'All set.', parts: [{ to: [], text: 'All set.' }] } : {})
+      const s = shown([t])
+      assert.match(s, /│ The preview is up: https:\/\/preview\.example\.dev\/run\/42 +│/)
+      assert.match(s, /│ Open it to check\. +│/)
+      assert.ok(!/preview\.example[^\n]*▸/.test(s))
+    }
+    // Results only, done: still there.
+    assert.match(shown([t], { isResultsOnly: true }), /preview\.example\.dev\/run\/42/)
+    // The steps listed: there, in its bubble, once.
+    assert.equal(shown([t], { work: 'all' }).split('preview.example.dev/run/42').length - 1, 1)
+  })
+})
+
+describe('words with no mark, as they stream', () => {
+  test('split at the first <<reply>> mark: before it, no bubble; from it, the parts', () => {
+    assert.deepEqual(splitAtMark('Let me look.'), { lead: 'Let me look.', marked: '' })
+    assert.deepEqual(splitAtMark('Let me look.\n<<reply T2>>\nIt works.'), { lead: 'Let me look.\n', marked: '<<reply T2>>\nIt works.' })
+    assert.deepEqual(splitAtMark('<<reply T2>>\nIt works.'), { lead: '', marked: '<<reply T2>>\nIt works.' })
+  })
+
+  test('stream as thinking out loud is drawn, never in a bubble; a reply part streams into its bubble', () => {
+    const t = turn('go', { isDone: false, steps: [step('1')], live: 'Let me check the logs' })
+    const claude = () => shown([t]).split('Claude')[1]!
+    let s = claude()
+    assert.match(s, /▎ Let me check the logs▍/)
+    assert.ok(!s.includes('╭'), 'no bubble')
+    t.live = 'Let me check the logs.\n<<reply T1>>\nThe build is green'
+    s = claude()
+    assert.match(s, /▎ Let me check the logs\.\n/)
+    assert.match(s, /│ The build is green▍ *│/)
+    // Done with no mark: the answer, in its bubble.
+    Object.assign(t, { isDone: true, live: '', answer: 'It works.', parts: [{ to: [], text: 'It works.' }] })
+    assert.match(shown([t]), /│ It works\. *│/)
+  })
+})
+
+describe('updates folded under a later one', () => {
+  const upd = (key: string, text: string, extra: Partial<Turn> = {}) => turn('', { key, followUp: ['ask'], answer: text, parts: [{ to: [], text }], ...extra })
+  test('only one that may fold (you had read it, not meant for you) folds; the rest stay', () => {
+    const ask = turn('go', { key: 'ask', answer: 'Started.' })
+    const a = upd('u1', 'Waiting for CI.', { folds: true })
+    const b = upd('u2', 'CI is running: https://ci.example.dev/runs/7')
+    const c = upd('u3', 'Merged.')
+    let f = foldedUpdates([ask, a, b, c])
+    // a folds under b; b, with its link, stays, above c.
+    assert.equal(f.foldedInto.get(a), b)
+    assert.equal(f.foldedInto.get(b), undefined)
+    // Now b may: a folds with it, under c.
+    b.folds = true
+    f = foldedUpdates([ask, a, b, c])
+    assert.equal(f.foldedInto.get(a), c)
+    assert.equal(f.foldedInto.get(b), c)
+  })
+})
+
+describe('the tag in what Claude writes', () => {
+  test('a mention of it in prose or code stays; a tag itself goes', () => {
+    assert.equal(stripTag('The app reads the <clued> tag at the end.'), 'The app reads the <clued> tag at the end.')
+    assert.equal(stripTag('Write `<clued>{"topics":[]}</clued>` last.'), 'Write `<clued>{"topics":[]}</clued>` last.')
+    assert.equal(stripTag('Like this:\n```\n<clued>{"topics":[]}</clued>\n```'), 'Like this:\n```\n<clued>{"topics":[]}</clued>\n```')
+    assert.equal(stripTag('Done.\n<clued>{"topics":[]}</clued>'), 'Done.')
+    assert.equal(stripTag('Done.\n<clued>{"topics":['), 'Done.')
   })
 })
 

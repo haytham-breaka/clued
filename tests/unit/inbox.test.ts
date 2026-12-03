@@ -406,10 +406,11 @@ describe('an unread part folded out of sight', () => {
     messageOf: () => undefined, replyOf: () => undefined, isLost: () => false, chainOf: () => 0, openChain: noop, askAgain: noop, work: 'folded', poke: noop,
     isWorking: false, agentName: () => undefined, openAgent: noop, setRead: noop, dismiss: noop,
   } as ChatCtx, 100)
-  // Two agents report on the same message, one after the other: the chat folds the first under the second.
+  // Two agents report on the same message, one after the other: the chat folds the first under the
+  // second, as you had read it (Turn.folds), then marked it unread again.
   const setup = () => {
     const ask = turn('run the agents', { topicId: 'T1', answer: 'Both are running.' })
-    const one = turn('', { key: 'follow-a1', followUp: [ask.key], answer: 'The README PR is reopened.' })
+    const one = turn('', { key: 'follow-a1', followUp: [ask.key], answer: 'The README PR is reopened.', folds: true })
     const two = turn('', { key: 'follow-a2', followUp: [ask.key], answer: 'The second agent is done.' })
     const turns = [ask, one, two]
     const board = boardOf(topic('T1', [ask.key], 'done'))

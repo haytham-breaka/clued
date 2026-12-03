@@ -389,7 +389,7 @@ describe('panel', () => {
     })
   })
 
-  test('an unread update folded under a later one: a click in Unread opens the fold and goes to it', () => {
+  test('an unread update never folds under a later one: it stays whole, and a click in Unread goes to it', () => {
     const note = (id: string) => `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n<summary>Done</summary>\n</task-notification>`
     const setup = (a: { home: string; work: string }) => {
       widePanel(a)
@@ -401,18 +401,18 @@ describe('panel', () => {
         { type: 'user', timestamp: '2026-11-25T10:06:00.000Z', message: { role: 'user', content: note('bg-2') } },
         { type: 'assistant', timestamp: '2026-11-25T10:06:01.000Z', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'The second agent is done too.' }] } },
       ])
-      // The later update was read; the earlier one, folded under it, never was.
+      // The later update was read; the earlier one never was.
       mkdirSync(join(a.home, '.clued', 'sessions'), { recursive: true })
       writeFileSync(join(a.home, '.clued', 'sessions', 'folded.json'), JSON.stringify({ board: {}, reactions: {}, links: {}, readInit: true, readIds: 2, read: [`${keyOf('run the two agents')}:0`, 'follow-bg-2:0'] }))
     }
     return withApp({ setup, args: ['--resume', 'folded'], unfocused: true, height: 40, width: 150 }, async app => {
-      let s = await app.waitFor('▸ 1 earlier update')
+      let s = await app.waitFor('The second agent is done too.')
       assert.match(s, /1 next ▸/)
-      // Folded: only its line says what it was.
+      // Not folded: it shows whole, in its own bubble, and no line folds it.
+      assert.ok(!s.includes('earlier update'))
       assert.equal(chatRowsWith(s, 'The README PR is reopened.'), 1)
-      assert.equal(chatRowsWith(s, '▸ 1 earlier update: “The README PR is reopened.”'), 1, 'folded: only its line quotes it')
       await app.click('The README PR is reopened.', { area: 'panel' })
-      s = await app.waitFor('▾ hide 1 earlier update')
+      s = await app.waitFor('The README PR is reopened.')
       assert.equal(chatRowsWith(s, 'The README PR is reopened.'), 1, 'the click lands on it')
       assert.ok(!s.includes("Couldn't find"))
     })

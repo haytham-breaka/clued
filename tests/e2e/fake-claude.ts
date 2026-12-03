@@ -1090,10 +1090,37 @@ async function scenario(m: Msg) {
     await deltas('Waiting for ', 'CI to finish.\n', done('claude'))
     say(`Waiting for CI to finish.\n${done('claude')}`)
     result()
-    await sleep(600)
-    await deltas('CI is green, ', 'merged.\n', done('done'))
-    say(`CI is green, merged.\n${done('done')}`)
-    return result()
+    // Each next update comes on release-fold<n> (the test reads them, or doesn't, between).
+    const update = async (n: number, words: string[], status = 'claude') => {
+      if (!(await release(`fold${n}`, 20_000))) return false
+      await deltas(...words, `\n${done(status)}`)
+      say(`${words.join('')}\n${done(status)}`)
+      result()
+      return true
+    }
+    if (!(await update(2, ['Still waiting ', 'on CI.']))) return
+    if (!(await update(3, ['CI is running: ', 'https://ci.example.dev/runs/7']))) return
+    await update(4, ['CI is green, ', 'merged.'], 'done')
+    return
+  }
+  // Claude thinks a while, then shares a link before its next step (the link on the second row of its
+  // words), works on, and asks whether you opened it.
+  if (t.includes('share a link')) {
+    out({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'Where is the preview?', signature: 'x' }], usage } })
+    await sleep(300)
+    // Its link on the 2nd line, as a result is given.
+    const said = 'The preview is up:\nhttps://preview.example.dev/run/42\n\nOpen it to check the new page.'
+    await deltas('The preview is up:\nhttps://preview.example.dev/', 'run/42\n\nOpen it to check ', 'the new page.')
+    say(said)
+    tool('sl-1', 'Bash', { command: 'make check', description: 'Run the checks' })
+    toolResult('sl-1', 'ok')
+    await sleep(300)
+    await deltas('Now the ', 'screenshots.')
+    say('Now the screenshots.')
+    tool('sl-2', 'Read', { file_path: `${cwd}/README.md` })
+    toolResult('sl-2', '# Readme')
+    await sleep(300)
+    return finish(m, 'Did the preview page load for you?', 'me')
   }
   // The last text is a reply part with its tag, and the result repeats it (as Claude Code's does).
   if (t.includes('end on a part')) {

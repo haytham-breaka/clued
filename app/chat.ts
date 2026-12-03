@@ -6,7 +6,7 @@ import { commandEnd, styleHead } from './command.ts'
 import { imageSpans } from './images.ts'
 import { markdown } from './markdown.ts'
 import type { Media } from './markdown.ts'
-import { preview, questionsOf, shownSoFar, splitAnswer, stripMarks } from './inbox.ts'
+import { isForYou, preview, questionsOf, shownSoFar, splitAnswer, splitAtMark, stripMarks } from './inbox.ts'
 import { block, codeRows, diffHead, diffRows, hunkGap, K, langOf, readRows, shellRows } from './code.ts'
 import type { Lang, Row } from './code.ts'
 import type { Kept, Step, Turn, Work } from './session.ts'
@@ -510,10 +510,14 @@ export function foldedUpdates(turns: Turn[]): { earlier: Map<Turn, Turn[]>; fold
     if (t.followUp && t.parts?.length) {
       if (run.length && aboutOf(run[0]!) !== aboutOf(t)) run = []
       run.push(t)
-      if (run.length > 1) {
-        for (const x of run.slice(0, -1)) foldedInto.set(x, t)
-        earlier.set(t, run.slice(0, -1))
-        earlier.delete(run.at(-2)!)
+      // The one before folds into it with those folded under it, if it may (Turn.folds: you had
+      // read it when this came, and it isn't meant for you); else it stays, and so do they.
+      const prev = run.at(-2)
+      if (prev?.folds) {
+        const fold = [...(earlier.get(prev) ?? []), prev]
+        earlier.delete(prev)
+        for (const x of fold) foldedInto.set(x, t)
+        earlier.set(t, fold)
       }
     } else if (!(t.followUp && !t.parts?.length && !t.steps.length)) run = []
   }
@@ -608,6 +612,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       const flip = () => { turn.showUpdates = !turn.showUpdates; ctx.poke() }
       const n = `${before.length} earlier update${before.length > 1 ? 's' : ''}`
       // Folded, the line says what the last of them said: its words went here, they didn't vanish.
+      // (Only updates you had read, and none meant for you: those stay shown.)
       const gist = preview(before.at(-1)!.parts?.map(p => p.text).join(' ') ?? '', 200)
       const label = turn.showUpdates ? `▾ hide ${n} (above)` : `▸ ${n}${gist ? `: “${clip(gist, Math.max(10, width - cells(n) - 14))}”` : ''}`
       out.push([], [pad(4), { text: label, style: { fg: C.cyan }, action: flip }])
@@ -774,8 +779,10 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
         // "edits" lists only the steps that changed files; "all" and a list you opened list every step.
         const listed = ctx.work === 'edits' && !turn.isOpen ? turn.steps.filter(isEdit) : turn.steps
         for (const s of listed) {
-          if (s.said && ctx.work !== 'edits')
-            for (const l of wrap([{ text: firstLine(s.said, 400), style: { fg: C.gray, italic: true } }], width - 6 - IN)) out.push([pad(IN + 4), ...l])
+          if (noteText(s) && ctx.work !== 'edits') {
+            if (isForYou(noteText(s))) out.push(...noteLines(s, Math.min(claudeMax, width - 6 - IN), IN + 4, ctx))
+            else for (const l of wrap([{ text: firstLine(s.said!, 400), style: { fg: C.gray, italic: true } }], width - 6 - IN)) out.push([pad(IN + 4), ...l])
+          }
           const { icon, text } = stepLabel(s, ctx.cwd)
           const isShown = s.isOpen ?? (ctx.work === 'all' || (ctx.work === 'edits' && isEdit(s)))
           const flip = () => {
@@ -799,17 +806,27 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       }
     }
 
-    // ---- What Claude wrote between its steps (not a reply): it showed as it streamed, so it stays,
-    // where it was. The latest, while Claude works and writes nothing newer, whole; the others one
-    // line each (a click shows all of it). A list of the steps open shows them with their steps.
-    // Its words since the last step are the reply it is writing (unless another step follows):
-    // drawn as it streams, one bubble per part, each quoting the message it answers.
+    // ---- What Claude wrote between its steps. Words meant for you (a link to open, a question, a
+    // result: isForYou) stay whole where they were, in a bubble of their own: Claude takes it you
+    // read them. Thinking out loud stays too, dimmed: whole while it is Claude's latest words, then its
+    // first row, which a click shows whole. A list of the steps open shows them with their steps.
+    // Its words since the last step: a reply part (from a <<reply>> mark on) streams into its bubble,
+    // quoting the message it answers. Words with no mark stream here, as thinking out loud does: they
+    // go into a bubble only once they turn out meant for you (isForYou, when a step comes) or the
+    // turn's answer (when it ends). Nothing is ever taken out of a bubble.
     const writing = working && !notYet ? shownSoFar([turn.pending, turn.live].filter(Boolean).join('\n\n')) : ''
-    const liveParts = stripTag(writing).trim() ? splitAnswer(writing, turn.topicId ? [turn.topicId] : []) : []
+    const { lead, marked } = splitAtMark(writing)
+    const liveNote = stripMarks(stripTag(lead)).trim()
+    const liveParts = stripTag(marked).trim() ? splitAnswer(marked, turn.topicId ? [turn.topicId] : []) : []
+    const writesNow = liveParts.length > 0 || !!liveNote
     const listsSaid = showSteps && isListOpen && ctx.work !== 'edits'
-    const notes = listsSaid || notYet || (ctx.isResultsOnly && !working) ? [] : turn.steps.filter(s => noteText(s))
+    const notes = listsSaid || notYet ? [] : turn.steps.filter(s => noteText(s) && (working || !ctx.isResultsOnly || isForYou(noteText(s))))
     for (const s of notes) {
-      const whole = s.isSaidOpen || (working && !liveParts.length && s === notes.at(-1))
+      if (isForYou(noteText(s))) {
+        out.push(...noteLines(s, claudeMax, IN, ctx))
+        continue
+      }
+      const whole = s.isSaidOpen || (working && !writesNow && s === notes.at(-1))
       const flip = whole && !s.isSaidOpen ? undefined : () => { s.isSaidOpen = !s.isSaidOpen; ctx.poke() }
       // Dim, as Markdown (as in the bubble they streamed in); folded, their first row and ▸.
       const rows = markdown(noteText(s), claudeMax - 2, ctx.copy).filter((l, i) => i || lineCells(l))
@@ -817,6 +834,15 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       ;(whole ? rows : rows.slice(0, 1)).forEach((l, i) => {
         const spans: Span[] = l.map(sp => ({ ...sp, style: { ...sp.style, italic: true, fg: sp.style?.bg != null ? sp.style.fg : C.gray }, ...(flip && !sp.action ? { action: flip } : {}) }))
         out.push([pad(IN), { text: '▎ ', style: { fg: C.faint }, ...(flip ? { action: flip } : {}) }, ...spans, ...(i === 0 && more ? [{ text: ' ▸', style: { fg: C.faint }, action: flip! }] : [])])
+      })
+    }
+    // Words with no mark, as they stream: as thinking out loud is drawn, whole, a caret at their end.
+    if (liveNote) {
+      const rows = markdown(liveNote, claudeMax - 2, ctx.copy, undefined, !!turn.live).filter((l, i) => i || lineCells(l))
+      rows.forEach((l, i) => {
+        const spans: Span[] = l.map(sp => ({ ...sp, style: { ...sp.style, italic: true, fg: sp.style?.bg != null ? sp.style.fg : C.gray } }))
+        const caret: Span[] = i === rows.length - 1 && !liveParts.length ? [{ text: '▍', style: { fg: C.cyan } }] : []
+        out.push([pad(IN), { text: '▎ ', style: { fg: C.faint } }, ...(isRtl(l) ? [...caret, ...spans] : [...spans, ...caret])])
       })
     }
 
@@ -978,6 +1004,15 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
 
 /** What Claude wrote before a step, as the chat shows it: no reply marks, no tag ('' for none). */
 const noteText = (s: Step) => (s.said ? stripMarks(stripTag(s.said)).trim() : '')
+
+/**
+ * Words before a step meant for you (isForYou): whole, in a bubble of their own as an early reply
+ * part is, their links opening as a reply's do. Never folded or cut.
+ */
+export function noteLines(s: Step, width: number, indent: number, ctx: ChatCtx): Line[] {
+  const body = markdown(noteText(s), width, ctx.copy, links(ctx))
+  return bubble(body, snug(body, width), indent, { fg: C.faint })
+}
 
 function clipped(line: Line, width: number): Line {
   const out: Line = []

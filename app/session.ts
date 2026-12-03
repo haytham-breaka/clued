@@ -26,7 +26,7 @@ export type Step = {
   result?: string
   isError?: boolean
   said?: string
-  /** What Claude wrote before it (`said`) shown whole in the chat, not as its first line. */
+  /** What Claude wrote before it (`said`), thinking out loud, shown whole rather than as its first row. */
   isSaidOpen?: boolean
   /** Shown with its details (diff, command and output), against what the work setting says. */
   isOpen?: boolean
@@ -109,6 +109,8 @@ export type Turn = {
   fired?: { prompt?: string; source?: string; job?: string }
   /** The latest of several follow-ups on the same messages: whether the earlier ones are shown. */
   showUpdates?: boolean
+  /** An update you had read when a later one on the same messages came: it may fold under that one. */
+  folds?: boolean
   /** Streaming text not yet known to be narration or the answer. */
   live: string
   /** Text finished in this turn and not yet followed by a tool. */

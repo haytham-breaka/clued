@@ -249,6 +249,12 @@ const hashOf = (s: string) => {
 
 /** A reply's parts, or its whole answer as one when it has none. */
 const partsOf = (t: Turn): Part[] => (t.parts?.length ? t.parts : t.answer ? [{ to: [], text: t.answer }] : [])
+/**
+ * What Claude wrote to you in a turn: what it wrote before its steps (a link it gave there is as much
+ * its result as one in a reply), then its replies. Words before a step have no part of their own: ↩
+ * goes to the turn.
+ */
+const wordsOf = (t: Turn): Part[] => [...t.steps.filter(s => s.said?.trim()).map(s => ({ to: [] as string[], text: s.said! })), ...partsOf(t)]
 
 type Group = 'visuals' | 'links' | 'docs'
 /** What one turn made, in order: each in its group; `first`: an earlier one of the same id wins (a file created, a page a tool printed). */
@@ -262,11 +268,12 @@ function turnFinds(t: Turn, nextAt: number | undefined, ctx: ArtCtx): Found {
   const shownPaths: string[] = []
   const at = replyAt(t)
   const parts = partsOf(t)
-  const topicOf = (p: Part) => p.to.map(ctx.topicTitle).find(Boolean)
+  const words = wordsOf(t)
+  const topicOf = (p: Part) => p.to.map(ctx.topicTitle).find(Boolean) ?? parts.map(x => x.to.map(ctx.topicTitle).find(Boolean)).find(Boolean)
   const add = (group: Group, a: Artifact, first = false) => items.push({ group, a, ...(first ? { first } : {}) })
   // Its replies: images, diagrams, the links given as the result.
-  const resultCount = parts.reduce((n, p) => n + resultLinks(p.text).filter(l => !isGithubCode(l.url)).length, 0)
-  for (const p of parts) {
+  const resultCount = words.reduce((n, p) => n + resultLinks(p.text).filter(l => !isGithubCode(l.url)).length, 0)
+  for (const p of words) {
     const part = p.id ? { part: p.id } : {}
     for (const v of visualsIn(p.text)) {
       if (v.kind === 'diagram') {
@@ -315,7 +322,7 @@ function turnFinds(t: Turn, nextAt: number | undefined, ctx: ArtCtx): Found {
 /** What a turn's finds depend on: its steps and their results, its reply, its time, the next turn's, its topics' titles. */
 function turnSig(t: Turn, nextAt: number | undefined, ctx: ArtCtx): string {
   const parts = partsOf(t)
-  return [t.steps.length, t.steps.filter(s => s.result != null).length, parts.length, parts.reduce((n, p) => n + p.text.length, 0), replyAt(t), nextAt ?? '', parts.map(p => p.to.map(ctx.topicTitle).join(',')).join(';'), ctx.cwd].join('|')
+  return [t.steps.length, t.steps.reduce((n, s) => n + (s.said?.length ?? 0), 0), t.steps.filter(s => s.result != null).length, parts.length, parts.reduce((n, p) => n + p.text.length, 0), replyAt(t), nextAt ?? '', parts.map(p => p.to.map(ctx.topicTitle).join(',')).join(';'), ctx.cwd].join('|')
 }
 
 /**

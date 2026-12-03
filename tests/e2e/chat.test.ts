@@ -98,10 +98,14 @@ describe('chat', () => {
       assert.match(s, /Claude is typing…/)
       assert.match(s, /● working/)
       assert.match(s, /Claude is working… you can still send messages \(Esc interrupts · Ctrl\+G to play\)/)
-      assert.ok(rowOf(s, '╭─ ↩ “stream it”'), 'the live bubble quotes the message')
+      // With no <<reply>> mark it may yet be thinking out loud before a step: no bubble while it
+      // streams (words never leave a bubble). The turn's end makes it the answer, in its bubble.
+      assert.ok(!rowOf(s, '╭─ ↩ “stream it”'), 'no bubble while it streams')
+      assert.match(s, /▎ Streaming the answer slowly▍/)
       app.release('stream')
       // The whole text can show a frame before the turn's end does (still with its caret): wait for the end.
       s = await app.waitFor(x => x.includes('Streaming the answer slowly, now finished.') && x.includes('○ idle'))
+      assert.ok(rowOf(s, '│ Streaming the answer slowly, now finished.'), 'the answer, in its bubble')
       assert.ok(!s.includes('▍'), 'no caret once it is done')
     }))
 
