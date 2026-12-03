@@ -48,14 +48,14 @@ test('Ctrl+T: every session; Enter takes this window to another; x stops one; a 
     // Back to the first (the folder asks which).
     app.reattach({ args: ['--resume', 'first'] })
     await app.waitIdle('Echo: the first one')
-    // The panel lists the others running.
-    let s = await app.waitFor('Other sessions')
-    assert.match(s, /✋ work · “Which database/)
+    // The panel lists the others running. Their state is read a moment after the section shows (a
+    // session first reads "nothing sent yet"): wait for the one that waits on you, not the section.
+    let s = await app.waitFor(/✋ work · “Which database/)
     assert.match(s, /all sessions {2}Ctrl\+T/)
     app.keys('C-t')
-    s = await app.waitFor('← back')
-    assert.match(s, /Sessions {3}3 across 1 folder · 3 running/)
-    assert.match(s, /Waiting on you +1\n[^\n]*▸ ✋ +work · notify-case ask Which database/)
+    // The same in the list: all three read, the one that waits on you under Waiting on you.
+    s = await app.waitFor(t => /Sessions {3}3 across 1 folder · 3 running/.test(t) && /Waiting on you +1\n[^\n]*▸ ✋ +work · notify-case ask Which database/.test(t))
+    assert.match(s, /← back/)
     assert.match(s, /“Which database should I use\?”/)
     assert.match(s, /the first one[^\n]*\n[^\n]*this window/)
     assert.match(s, /↑↓ move · Enter open here · t new tab · w waiting only · x stop · Esc back/)
