@@ -124,7 +124,7 @@ export type ChatCtx = {
  * isn't done, is laid out again on every frame; the others are copied.
  */
 export type TurnCache = { epoch: string; segs: WeakMap<Turn, Seg> }
-type Seg = { epoch: string; lines: Line[]; anchors: [string, number][]; owners: (string | undefined)[] }
+type Seg = { epoch: string; sig: string; lines: Line[]; anchors: [string, number][]; owners: (string | undefined)[] }
 
 /**
  * The chat's context, noting when the time or the spinner is read (`moves`). Getters on the class,
@@ -535,7 +535,7 @@ const deletedLine = (turn: Turn, width: number): Line => {
  * fold into the latest: the chain keeps one bubble for them, the earlier ones a click away.
  * `earlier`: the latest of a run → the ones folded under it; `foldedInto`: each of those → the latest.
  */
-export function foldedUpdates(turns: Turn[]): { earlier: Map<Turn, Turn[]>; foldedInto: Map<Turn, Turn> } {
+export function foldedUpdates(turns: Turn[], joins?: (prev: Turn, t: Turn) => boolean): { earlier: Map<Turn, Turn[]>; foldedInto: Map<Turn, Turn> } {
   const earlier = new Map<Turn, Turn[]>()
   const foldedInto = new Map<Turn, Turn>()
   const aboutOf = (t: Turn) => [...new Set((t.parts ?? []).flatMap(p => p.to))].sort().join(',')
@@ -545,9 +545,10 @@ export function foldedUpdates(turns: Turn[]): { earlier: Map<Turn, Turn[]>; fold
       if (run.length && aboutOf(run[0]!) !== aboutOf(t)) run = []
       run.push(t)
       // The one before folds into it with those folded under it, if it may (Turn.folds: you had
-      // read it when this came, and it isn't meant for you); else it stays, and so do they.
+      // read it when this came, and it isn't meant for you); else it stays, and so do they. Its last
+      // bubble right above this one's first, on the same message: they are one bubble (replyGroups), not a fold.
       const prev = run.at(-2)
-      if (prev?.folds) {
+      if (prev?.folds && !joins?.(prev, t)) {
         const fold = [...(earlier.get(prev) ?? []), prev]
         earlier.delete(prev)
         for (const x of fold) foldedInto.set(x, t)
@@ -558,14 +559,163 @@ export function foldedUpdates(turns: Turn[]): { earlier: Map<Turn, Turn[]>; fold
   return { earlier, foldedInto }
 }
 
+/** What Claude is writing in a turn not done yet: words with no mark (as thinking out loud), and reply parts from the first mark on. */
+type Writing = { note: string; parts: Part[] }
+const writingCache = new WeakMap<Turn, { src: string; w: Writing }>()
+function writingOf(turn: Turn): Writing {
+  if (turn.isDone) return { note: '', parts: [] }
+  const src = [turn.pending, turn.live].filter(Boolean).join('\n\n')
+  const was = writingCache.get(turn)
+  if (was && was.src === src) return was.w
+  const { lead, marked } = splitAtMark(shownSoFar(src))
+  const w = { note: stripMarks(stripTag(lead)).trim(), parts: stripTag(marked).trim() ? splitAnswer(marked, turn.topicId ? [turn.topicId] : []) : [] }
+  writingCache.set(turn, { src, w })
+  return w
+}
+
+/** One of Claude's reply parts as the chat draws it: done (`i`: its index in the turn's parts) or still being written (`live`). */
+export type Member = { turn: Turn; i: number; id: string; part: Part; live?: boolean }
+/** The settings that decide what the chat draws between two bubbles. */
+export type GroupOpts = Partial<Pick<ChatCtx, 'isResultsOnly' | 'work' | 'away' | 'showMessage' | 'showPart'>>
+export type Groups = {
+  /** Each part's id → the parts drawn in one bubble with it, in order (the first draws them; a part alone: just it). */
+  of: Map<string, Member[]>
+  earlier: Map<Turn, Turn[]>
+  foldedInto: Map<Turn, Turn>
+  /** A turn's own runs of parts on the same messages (its parts drawn alone in the view, all counted). */
+  runs: Map<Turn, number>
+  /** Per turn, what of its parts others draw or it draws of others': its lines kept from a frame stay right only while this is the same. */
+  sig: Map<Turn, string>
+  /** Turns drawing a part of a turn not done yet: laid out on every frame. */
+  moving: Set<Turn>
+}
+
+/** The id of a part being written, the `n`th of its turn's. */
+const liveId = (turn: Turn, n: number) => `live:${turn.key}:${n}`
+/** What a part answers: two parts answering the same may be one bubble. '' (answers nothing named): never. */
+const aboutKey = (p: Part) => (p.to.length ? `${[...p.to].sort().join(',')}|${[...(p.subs ?? [])].sort().join(',')}` : '')
+const joinable = (a: Member, b: Member) => !!aboutKey(a.part) && aboutKey(a.part) === aboutKey(b.part)
+
+/**
+ * Claude's reply parts that answer the same message and sit one right after the other in the chat are
+ * drawn as one bubble: in one turn (several <<reply T5>> parts) or across turns (an update Claude sent by
+ * itself on the message it had just answered). Nothing may sit between them: no message of yours, no
+ * other bubble, no line of its own (a divider, an error, a list of steps opened, words meant for you,
+ * thinking out loud shown whole, the row under an answer of several parts). What may: the next turn's
+ * ✻ Claude line, its work folded into one line, and its thinking out loud folded to its first row. Those
+ * are drawn after the bubble, which stays where its first part is: a part Claude writes now goes into it.
+ * A part alone is its own group. Adjacent updates on the same message join instead of folding (foldedUpdates).
+ */
+export function replyGroups(turns: Turn[], opts: GroupOpts = {}): Groups {
+  const work = opts.work ?? 'folded'
+  const hidesMessage = (t: Turn) => !!opts.showMessage && !opts.showMessage(t)
+  const shows = (t: Turn, p: Part) => !(opts.showPart && t.parts?.length && !opts.showPart(p))
+  /** Its parts as the chat draws them: the ones done, then the ones being written. */
+  const known = new Map<Turn, Member[]>()
+  const membersOf = (t: Turn): Member[] => {
+    const was = known.get(t)
+    if (was) return was
+    const text = t.answer ?? ''
+    const done: Member[] = (t.parts?.length ? t.parts : text ? [{ to: [] as string[], text: stripMarks(text) }] : []).map((part, i) => ({ turn: t, i, id: part.id ?? `${t.key}:${i}`, part }))
+    const notYet = !!t.queued && !t.isDone && !t.steps.length && !t.live && !t.pending && !t.parts?.length
+    const live = notYet ? [] : writingOf(t).parts.map((part, n) => ({ turn: t, i: n, id: liveId(t, n), part, live: true }))
+    const all = [...done.filter(m => shows(t, m.part)), ...live]
+    known.set(t, all)
+    return all
+  }
+  /** Its runs of parts on the same messages (all of them, shown in this view or not). */
+  const runsOf = (t: Turn) => {
+    const ps = t.parts?.length ? t.parts : t.answer ? [{ to: [] as string[], text: '' }] : []
+    return ps.reduce((n, p, i) => (i && aboutKey(p) && aboutKey(p) === aboutKey(ps[i - 1]!) ? n : n + 1), 0)
+  }
+  /** Something of its own after its parts: its error, or the row under an answer of several parts. */
+  const endsWithLine = (t: Turn) => !!t.error || (!!t.answer && runsOf(t) > 1)
+  /** Something drawn before its first part that a bubble can't reach across (see above). `withFold`: its fold line counts. */
+  const startsWithLine = (t: Turn, fold?: Map<Turn, Turn[]>) => {
+    if (fold?.has(t) || opts.away?.key === t.key) return true
+    if (t.followUp || hidesMessage(t)) {
+      if (t.fired && !hidesMessage(t)) return true
+    } else if (!t.deletes) return true
+    const working = !t.isDone
+    const showSteps = t.steps.length > 0 && !opts.isResultsOnly
+    const isListOpen = work === 'folded' ? t.isOpen : work === 'edits' && !t.steps.some(isEdit) ? t.isOpen : !t.isOpen
+    if (showSteps && isListOpen) return true
+    const w = writingOf(t)
+    if (w.note) return true
+    const writesNow = w.parts.length > 0 || !!w.note
+    const notes = t.steps.filter(s => noteText(s) && (working || !opts.isResultsOnly || isForYou(noteText(s))))
+    return notes.some(s => isForYou(noteText(s)) || s.isSaidOpen || (working && !writesNow && s === notes.at(-1)))
+  }
+  const lastOf = (t: Turn) => membersOf(t).at(-1)
+  // Updates on the same message: ones that join fold no more.
+  const { earlier, foldedInto } = foldedUpdates(turns, (prev, t) => {
+    const a = lastOf(prev)
+    const b = membersOf(t)[0]
+    return !!a && !!b && joinable(a, b) && !endsWithLine(prev) && !startsWithLine(t)
+  })
+  const of = new Map<string, Member[]>()
+  const runs = new Map<Turn, number>()
+  const sig = new Map<Turn, string>()
+  const moving = new Set<Turn>()
+  let open: Member[] | undefined
+  const drawn: Turn[] = []
+  for (const t of turns) {
+    const latest = foldedInto.get(t)
+    if (latest && !latest.showUpdates) continue
+    drawn.push(t)
+    runs.set(t, runsOf(t))
+    const ms = membersOf(t)
+    if (open && (ms.length ? !joinable(open.at(-1)!, ms[0]!) : false)) open = undefined
+    if (open && startsWithLine(t, earlier)) open = undefined
+    for (const m of ms) {
+      if (!open || !joinable(open.at(-1)!, m)) open = []
+      open.push(m)
+      of.set(m.id, open)
+    }
+    if (endsWithLine(t)) open = undefined
+  }
+  for (const t of drawn) {
+    const ms = membersOf(t)
+    if (!ms.some(m => (of.get(m.id)?.length ?? 1) > 1)) continue
+    sig.set(t, ms.map(m => {
+      const g = of.get(m.id)!
+      return g[0] === m ? g.map(x => x.id).join('+') : `^${g[0]!.id}`
+    }).join(','))
+    if (ms.some(m => { const g = of.get(m.id)!; return g[0] === m && g.some(x => !x.turn.isDone) })) moving.add(t)
+  }
+  return { of, earlier, foldedInto, runs, sig, moving }
+}
+
+/**
+ * The panel's rows for reply parts (Unread, Read): one per bubble. Parts drawn as one bubble (`of`,
+ * replyGroups) are one row, the first of them listed (in Unread: where the bubble's new words start);
+ * `also` holds the others, so ✓ on the row marks them all.
+ */
+export function rowsPerBubble<T extends { id: string; also?: string[] }>(list: readonly T[], of: ReadonlyMap<string, readonly Member[]>): T[] {
+  const out: T[] = []
+  const byHead = new Map<string, T>()
+  for (const p of list) {
+    const head = of.get(p.id)?.[0]?.id ?? p.id
+    const row = byHead.get(head)
+    if (row) row.also = [...(row.also ?? []), p.id]
+    else {
+      const { also: _, ...rest } = p
+      const copy = rest as T
+      byHead.set(head, copy)
+      out.push(copy)
+    }
+  }
+  return out
+}
+
 /**
  * Gets a reply part ready to be gone to in the main chat: an update folded under a later one is only
  * drawn once that fold is open, so it opens it. False: no turn holds that part (nothing to go to).
  */
-export function revealPart(turns: Turn[], id: string): boolean {
+export function revealPart(turns: Turn[], id: string, opts: GroupOpts = {}): boolean {
   const turn = turns.find(t => (t.parts ?? []).some((p, i) => (p.id ?? `${t.key}:${i}`) === id))
   if (!turn) return false
-  const latest = foldedUpdates(turns).foldedInto.get(turn)
+  const latest = replyGroups(turns, opts).foldedInto.get(turn)
   if (latest) latest.showUpdates = true
   return true
 }
@@ -599,7 +749,9 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
     owned = out.length
   }
 
-  const { earlier, foldedInto } = foldedUpdates(ctx.turns)
+  // Reply parts on the same message, one right after another, drawn as one bubble (read once, not through the watched context).
+  const groups = replyGroups(given.turns, given)
+  const { earlier, foldedInto } = groups
 
   // A big session: only its last part is loaded. A click loads as much again before it.
   if (ctx.earlier) {
@@ -611,7 +763,8 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
   for (const turn of ctx.turns) {
     const from = out.length
     const kept = cache?.segs.get(turn)
-    if (kept && kept.epoch === epoch) {
+    const sig = groups.sig.get(turn) ?? ''
+    if (kept && kept.epoch === epoch && kept.sig === sig) {
       out.push(...kept.lines)
       for (const [k, at] of kept.anchors) all[k] = at + from
       kept.owners.forEach((o, i) => o != null && (owners[from + i] = o))
@@ -621,8 +774,8 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
     anchors = {}
     layTurn(turn)
     Object.assign(all, anchors)
-    if (cache && turn.isDone && !watched!.moves)
-      cache.segs.set(turn, { epoch, lines: out.slice(from), anchors: Object.entries(anchors).map(([k, at]) => [k, at - from]), owners: Array.from({ length: out.length - from }, (_, i) => owners[from + i]) })
+    if (cache && turn.isDone && !watched!.moves && !groups.moving.has(turn))
+      cache.segs.set(turn, { epoch, sig, lines: out.slice(from), anchors: Object.entries(anchors).map(([k, at]) => [k, at - from]), owners: Array.from({ length: out.length - from }, (_, i) => owners[from + i]) })
     else cache?.segs.delete(turn)
   }
   return { lines: out, anchors: all, owners }
@@ -634,6 +787,167 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
     out.push([])
     anchors.away = out.length
     out.push([{ text: '─'.repeat(side), style: { fg: C.faint } }, { text: words, style: { fg: C.gray } }, { text: '─'.repeat(Math.max(2, width - 2 - side - cells(words))), style: { fg: C.faint } }])
+  }
+
+  /** Your reactions since Claude's previous answer, up to this turn's: what its answer may reply to. */
+  function reactedOf(turn: Turn) {
+    const at = ctx.turns.indexOf(turn)
+    let from = at
+    while (from > 0 && !ctx.turns[from - 1]!.answer) from--
+    return ctx.turns.slice(from, at + 1).flatMap(t => {
+      const link = t.reaction ? ctx.kept.links[t.key] : undefined
+      return link ? [{ turn: t, link }] : []
+    })
+  }
+
+  /**
+   * A reply bubble's tag: which of your messages it answers (a click goes to it); ● when unread. Answering
+   * several: `heads`, each on its own line at the top (a click goes to it).
+   */
+  function tagOf(turn: Turn, part: Part, isUnread: boolean): { tag?: Span; heads: Line[] } {
+    const reactedHere = reactedOf(turn)
+    const replied = part.to.map(t => ctx.messageOf(t, turn)).filter((m): m is Turn => !!m)
+    // What it answers, one quote each: a message, or each question of one that asks several
+    // (the ones the part names, T90.2, else all of them).
+    const quotes = part.to.flatMap(id => {
+      const m = ctx.messageOf(id, turn)
+      if (!m) return []
+      // Notes sent together from /review are numbered as the questions are (T5.2: the second note).
+      const qs = markFor(ctx.kept.reviewAsks, m.key, m.at)?.notes ?? questionsOf(m.text)
+      const named = (part.subs ?? []).filter(s => s.split('.')[0] === id).map(s => qs[Number(s.split('.')[1]) - 1]).filter((q): q is string => !!q)
+      return (qs.length ? (named.length ? named : qs) : [preview(m.text, 200)]).map(text => ({ anchor: `me:${m.key}`, text }))
+    })
+    // A reaction of yours this answers (a go-ahead): quoted too, as the reply you reacted to.
+    for (const r of reactedHere) {
+      const target = r.link.anchor?.startsWith('part:') ? ctx.turns.flatMap(x => x.parts ?? []).find(p => p.id === r.link.anchor!.slice(5)) : undefined
+      const about = target ? target.to : ctx.turns.findLast(x => x.key === r.link.key)?.parts?.flatMap(p => p.to) ?? []
+      if (about.some(id => part.to.includes(id)) || !quotes.length)
+        quotes.unshift({ anchor: r.link.anchor ?? `claude:${r.link.key}`, text: `your ${r.turn.reaction} on “${r.link.text}”` })
+    }
+    const many = quotes.length > 1
+    const quote = many ? `↩ ${quotes.length} ${replied.length > 1 || reactedHere.length ? 'messages' : 'questions'}` : quotes.length ? (quotes[0]!.text.startsWith('your ') && reactedHere.length ? `↩ ${clip(quotes[0]!.text, 44)}` : `↩ “${clip(preview(quotes[0]!.text, 40), 40)}”`) : ''
+    const tagText = [isUnread ? '● new' : '', quote].filter(Boolean).join('  ')
+    const tag: Span | undefined = tagText
+      ? { text: clip(tagText, claudeMax - 4), style: { fg: isUnread ? C.magenta : C.cyan, bold: isUnread }, ...(quotes.length === 1 ? { action: () => ctx.jump(quotes[0]!.anchor) } : {}) }
+      : undefined
+    const heads: Line[] = many
+      ? quotes.map(({ anchor, text }) => {
+          const go = () => ctx.jump(anchor)
+          const shown = anchor.startsWith('me:') ? `“${preview(text, 200)}”` : text
+          return [{ text: '↩ ', style: { fg: C.cyan }, action: go }, { text: clip(shown, claudeMax - 2), style: { fg: C.gray, italic: true }, action: go }]
+        })
+      : []
+    return { ...(tag ? { tag } : {}), heads }
+  }
+
+  /** Your replies to a reply (any of `keys`, its parts' anchors): first on its row, a click opens the chain. */
+  function chainSpans(turn: Turn, part: Part, keys: string[]): Span[] {
+    const root = part.to.map(t => ctx.messageOf(t, turn)).find((m): m is Turn => !!m)
+    const replies = Object.values(ctx.kept.links).filter(l => (l.all?.map(a => a.anchor) ?? [l.anchor]).some(a => !!a && keys.includes(a))).length
+    return replies && root ? [{ text: `⛓ ${replies} repl${replies > 1 ? 'ies' : 'y'} · chain`, style: { fg: C.cyan }, action: () => ctx.openChain(root) }, pad(2)] : []
+  }
+
+  /** Under a part that asks you something: ↩ answer starts a reply quoting the question (✓ answering while you write it); ✕ dismiss last. */
+  function waitRow(m: Member, isPicked: boolean): Line {
+    return [
+      pad(IN + 2), { text: '✋ waiting for your answer', style: { fg: C.yellow } },
+      ...(ctx.answer ? [pad(3), { text: fit(isPicked ? '✓ answering' : '↩ answer', '✓ answering', '↩ answer'), style: { fg: C.cyan, bold: !isPicked }, action: () => ctx.answer!(m.turn, m.i) }] : []),
+      { text: '   ✕ dismiss', style: { fg: C.gray }, action: () => ctx.dismiss([m.id]) },
+    ]
+  }
+
+  /** A part Claude is writing: a caret at the end of the last one (on the left of a line that reads right to left). */
+  function liveBody(m: Member): Line[] {
+    const isLast = m.i === writingOf(m.turn).parts.length - 1
+    // It changes with each word Claude sends: not kept in the markdown cache.
+    const body = markdown(m.part.text, claudeMax, ctx.copy, links(ctx), isLast && !!m.turn.live, wideMax)
+    if (isLast) {
+      const last = body.at(-1)
+      if (last && lineCells(last) < claudeMax) last[isRtl(last) ? 'unshift' : 'push']({ text: '▍', style: { fg: C.cyan } })
+      else body.push([{ text: '▍', style: { fg: C.cyan } }])
+    }
+    return body
+  }
+
+  /**
+   * Reply parts on the same message, one right after another (replyGroups): one bubble, their words one
+   * after another with a blank line between, none cut. Its tag is the first's; it is new while any of
+   * them is unread, and ● new marks the line where the unread words start (when that isn't the top). One
+   * row under it: ↩ reply and reactions go to the latest part (what Claude said last), ☆ save and ⧉ copy
+   * take all of it, ✓ mark read all of them. Each part keeps its anchors (part:, partEnd:) at its own lines,
+   * so a jump goes to it and reading it counts as before.
+   */
+  function layGroup(g: Member[]) {
+    const head = g[0]!
+    const done = g.filter(m => !m.live)
+    const target = done.at(-1)
+    const unreadAt = g.findIndex(m => !m.live && ctx.unread.has(m.id))
+    const isUnread = unreadAt >= 0
+    const keys = done.map(m => `part:${m.id}`)
+    const isPicked = keys.some(k => ctx.replying.has(k))
+    const body: Line[] = []
+    const spans: [number, number][] = []
+    g.forEach((m, k) => {
+      if (k) body.push(k === unreadAt ? [{ text: '● new', style: { fg: C.magenta } }] : [])
+      const from = body.length
+      body.push(...(m.live ? liveBody(m) : markdown(m.part.text, claudeMax, ctx.copy, ctx.media, false, wideMax)))
+      spans.push([from, body.length])
+    })
+    const live = head.live ? head.part.to.map(id => ctx.messageOf(id, head.turn)).find((x): x is Turn => !!x) : undefined
+    const { tag, heads } = head.live
+      ? { tag: live ? { text: clip(`↩ “${preview(live.text, 40)}”`, claudeMax - 4), style: { fg: C.cyan }, action: () => ctx.jump(`me:${live.key}`) } : undefined, heads: [] as Line[] }
+      : tagOf(head.turn, head.part, isUnread)
+    // Parts from more than one turn: the time of the latest, as the ✻ Claude line above has the first's.
+    const last = g.at(-1)!
+    const stamp = g.some(m => m.turn !== head.turn) && !last.live ? stampOf(replyTime(last.turn), today, width) : undefined
+    let inner = snug(body, wideMax)
+    if (tag) inner = Math.max(inner, Math.min(claudeMax, cells(tag.text) + 1))
+    if (stamp) inner = Math.max(inner, Math.min(claudeMax, (tag ? cells(tag.text) + 5 : 3) + cells(stamp.text)))
+    if (heads.length) inner = Math.max(inner, Math.min(claudeMax, Math.max(0, ...heads.map(lineCells))))
+    const top = heads.length ? heads.length + 1 : 0
+    const rows = heads.length ? [...heads.map(h => clipped(h, inner)), [{ text: '─'.repeat(inner), style: { fg: C.faint } }] as Line, ...body] : body
+    const at = out.length
+    g.forEach((m, k) => {
+      if (m.live) return
+      anchors[`part:${m.id}`] = k ? at + 1 + top + spans[k]![0] : at
+      if (k < g.length - 1) anchors[`partEnd:${m.id}`] = at + 1 + top + spans[k]![1]
+      if (m.i === 0) anchors[`claude:${m.turn.key}`] = anchors[`part:${m.id}`]!
+    })
+    // Your reactions on any of them, and on a whole answer it ends: in its border; a click takes one back.
+    const holders = (e: string) => [
+      ...done.filter(m => givenOn(ctx, `part:${m.id}`).includes(e)).map(m => () => ctx.react(m.turn, e, m.i)),
+      ...[...new Set(done.map(m => m.turn))].filter(t => t.answer && done.some(m => m.turn === t && m.i === (t.parts?.length ?? 1) - 1) && givenOn(ctx, `claude:${t.key}`).includes(e)).map(t => () => ctx.react(t, e)),
+    ]
+    const ends = [...new Set(done.map(m => m.turn))].filter(t => t.answer && done.some(m => m.turn === t && m.i === (t.parts?.length ?? 1) - 1)).map(t => `claude:${t.key}`)
+    const given = givenOn(ctx, ...keys, ...ends)
+    const react = (e: string) => {
+      const take = holders(e)
+      if (take.length) for (const f of take) f()
+      else if (target) ctx.react(target.turn, e, target.i)
+    }
+    const marks = reactionMarks(given.map(emoji => ({ emoji, take: () => react(emoji) })))
+    const pick: Span | undefined = isPicked && target ? { text: '✓ in your reply', style: { fg: C.cyan, bold: true }, action: () => ctx.reply('claude', target.turn, [target.i]) } : undefined
+    const feet: Span[] = [...marks, ...(pick ? [...(marks.length ? [{ text: ' · ', style: { fg: C.faint } }] : []), pick] : [])]
+    const asks = done.filter(m => ctx.waiting.has(m.id))
+    out.push(...bubble(rows, inner, IN, { fg: isPicked ? C.cyan : isUnread ? C.magenta : asks.length ? C.yellow : C.faint }, undefined, undefined, tag, feet, stamp))
+    for (const m of asks) out.push(waitRow(m, isPicked))
+    if (!last.live) anchors[`partEnd:${last.id}`] = out.length
+    if (!target) return
+    const key = `part:${target.id}`
+    const hovered = ctx.hover === key
+    const all = g.map(m => m.part.text).join('\n\n')
+    const savedAt = keys.filter(k => ctx.kept.saved?.some(x => x.anchor === k))
+    const ids = done.map(m => m.id)
+    out.push([pad(IN + 2), ...chainSpans(head.turn, head.part, keys), ...steady([
+      { text: fit(isPicked ? '✓ in your reply' : '↩ reply', '✓ in your reply', '↩ reply'), style: { fg: isPicked ? C.cyan : hovered ? C.gray : C.faint }, action: () => ctx.reply('claude', target.turn, [target.i]), keep: true }, pad(2),
+      // Saved once (on any of its parts): ★, and a click unsaves it; else it saves all of it, on the latest part.
+      { ...saveSpan(ctx, savedAt[0] ?? key, 'claude', all), action: () => (savedAt.length ? savedAt.forEach(k => ctx.save?.(k, 'claude', all)) : ctx.save?.(key, 'claude', all)) },
+      pad(2),
+      ...reactSlots(given, react), pad(1),
+      { text: '⧉ copy', style: { fg: C.gray }, action: () => ctx.copy(all) }, pad(2),
+      { text: fit(isUnread ? '✓ mark read' : '● mark unread', '✓ mark read', '● mark unread'), style: { fg: C.faint }, action: () => ctx.setRead(ids, isUnread) },
+    ], hovered)])
+    mark(key)
   }
 
   function layTurn(turn: Turn) {
@@ -781,7 +1095,18 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
     const notYet = !!turn.queued && working && !turn.steps.length && !turn.live && !turn.pending && !hasParts
     // Still the running turn, with a later message sent and not taken in yet.
     const queuedBelow = working && !turn.queued && (ctx.turns.slice(idx + 1).some(t => t.queued && !t.isDone && !t.reaction) || (!!ctx.heldBelow && !ctx.turns.slice(idx + 1).some(t => !t.isDone)))
-    if (!notYet && (showSteps || working || text || hasParts || carried)) {
+    const isListOpen = ctx.work === 'folded' ? turn.isOpen : ctx.work === 'edits' && !turn.steps.some(isEdit) ? turn.isOpen : !turn.isOpen
+    // Its words since the last step (see below), and what it wrote between its steps.
+    const { note: liveNote, parts: liveParts } = notYet ? { note: '', parts: [] } : writingOf(turn)
+    const writesNow = liveParts.length > 0 || !!liveNote
+    const listsSaid = showSteps && isListOpen && ctx.work !== 'edits'
+    const notes = listsSaid || notYet ? [] : turn.steps.filter(s => noteText(s) && (working || !ctx.isResultsOnly || isForYou(noteText(s))))
+    // All its reply parts went into the bubble of a turn before (the same message, nothing between):
+    // with nothing else of its own to show, no line of its own either (the bubble has its time).
+    const mine = (turn.parts?.length ? turn.parts.map((p, i) => p.id ?? `${turn.key}:${i}`) : text ? [`${turn.key}:0`] : []).concat(liveParts.map((_, n) => liveId(turn, n)))
+    const isAbsorbed = mine.length > 0 && mine.every(id => { const g = groups.of.get(id); return !g || g[0]!.turn !== turn })
+    const quiet = isAbsorbed && !working && !showSteps && !notes.length && !carried && !turn.error
+    if (!notYet && !quiet && (showSteps || working || text || hasParts || carried)) {
       owned = out.length
       // When it wrote its reply, as your messages show when they went (nothing when that isn't known).
       const time = stampOf(replyTime(turn), today, width)?.text
@@ -797,7 +1122,6 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
     }
 
     // ---- Claude's work, folded into one line (or listed, as the work setting says; a click flips it)
-    const isListOpen = ctx.work === 'folded' ? turn.isOpen : ctx.work === 'edits' && !turn.steps.some(isEdit) ? turn.isOpen : !turn.isOpen
     if (showSteps) {
       const last = turn.steps.at(-1)!
       const head: Span[] = working || stillHere
@@ -854,13 +1178,6 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
     // quoting the message it answers. Words with no mark stream here, as thinking out loud does: they
     // go into a bubble only once they turn out meant for you (isForYou, when a step comes) or the
     // turn's answer (when it ends). Nothing is ever taken out of a bubble.
-    const writing = working && !notYet ? shownSoFar([turn.pending, turn.live].filter(Boolean).join('\n\n')) : ''
-    const { lead, marked } = splitAtMark(writing)
-    const liveNote = stripMarks(stripTag(lead)).trim()
-    const liveParts = stripTag(marked).trim() ? splitAnswer(marked, turn.topicId ? [turn.topicId] : []) : []
-    const writesNow = liveParts.length > 0 || !!liveNote
-    const listsSaid = showSteps && isListOpen && ctx.work !== 'edits'
-    const notes = listsSaid || notYet ? [] : turn.steps.filter(s => noteText(s) && (working || !ctx.isResultsOnly || isForYou(noteText(s))))
     for (const s of notes) {
       if (isForYou(noteText(s))) {
         out.push(...noteLines(s, claudeMax, IN, ctx))
@@ -886,61 +1203,32 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       })
     }
 
-    // ---- Claude's answer: one bubble per reply, each quoting the messages it answers
+    // ---- Claude's answer: one bubble per reply, each quoting the messages it answers. Parts on the
+    // same message one right after another (in this turn, or this one's and the next's) are one bubble (replyGroups).
     if (text || hasParts) {
       const parts = turn.parts?.length ? turn.parts : [{ to: [] as string[], text: stripMarks(text) }]
-      // Several parts: each is its own message, with its own actions (reply, copy, reactions) on hover.
-      const multi = parts.length > 1
-      // Your reactions since Claude's previous answer, up to this one: what this answer may reply to.
-      const at = ctx.turns.indexOf(turn)
-      let from = at
-      while (from > 0 && !ctx.turns[from - 1]!.answer) from--
-      const reactedHere = ctx.turns.slice(from, at + 1).flatMap(t => {
-        const link = t.reaction ? ctx.kept.links[t.key] : undefined
-        return link ? [{ turn: t, link }] : []
-      })
+      // Several bubbles: each is its own message, with its own actions (reply, copy, reactions) on hover.
+      const multi = (groups.runs.get(turn) ?? parts.length) > 1
       if (multi) mark(`claude:${turn.key}`)
+      // Its parts all in one bubble with others (its own, or one a turn before draws): that bubble has the row.
+      const merged = !multi && (groups.of.get(parts[0]!.id ?? `${turn.key}:0`)?.length ?? 1) > 1
       parts.forEach((part, i) => {
         if (ctx.showPart && turn.parts?.length && !ctx.showPart(part)) return
         const id = part.id ?? `${turn.key}:${i}`
+        const g = groups.of.get(id)
+        if (g && g.length > 1) {
+          if (g[0]!.id === id) layGroup(g)
+          return
+        }
         const isUnread = ctx.unread.has(id)
         const asks = ctx.waiting.has(id)
         const body = markdown(part.text, claudeMax, ctx.copy, ctx.media, false, wideMax)
         let inner = snug(body, wideMax)
-        // The tag: which of your messages this answers (a click goes to it); ● when unread.
-        const replied = part.to.map(t => ctx.messageOf(t, turn)).filter((m): m is Turn => !!m)
-        // What it answers, one quote each: a message, or each question of one that asks several
-        // (the ones the part names, T90.2, else all of them).
-        const quotes = part.to.flatMap(id => {
-          const m = ctx.messageOf(id, turn)
-          if (!m) return []
-          // Notes sent together from /review are numbered as the questions are (T5.2: the second note).
-          const qs = markFor(ctx.kept.reviewAsks, m.key, m.at)?.notes ?? questionsOf(m.text)
-          const named = (part.subs ?? []).filter(s => s.split('.')[0] === id).map(s => qs[Number(s.split('.')[1]) - 1]).filter((q): q is string => !!q)
-          return (qs.length ? (named.length ? named : qs) : [preview(m.text, 200)]).map(text => ({ anchor: `me:${m.key}`, text }))
-        })
-        // A reaction of yours this answers (a go-ahead): quoted too, as the reply you reacted to.
-        for (const r of reactedHere) {
-          const target = r.link.anchor?.startsWith('part:') ? ctx.turns.flatMap(x => x.parts ?? []).find(p => p.id === r.link.anchor!.slice(5)) : undefined
-          const about = target ? target.to : ctx.turns.findLast(x => x.key === r.link.key)?.parts?.flatMap(p => p.to) ?? []
-          if (about.some(id => part.to.includes(id)) || !quotes.length)
-            quotes.unshift({ anchor: r.link.anchor ?? `claude:${r.link.key}`, text: `your ${r.turn.reaction} on “${r.link.text}”` })
-        }
-        const many = quotes.length > 1
-        const quote = many ? `↩ ${quotes.length} ${replied.length > 1 || reactedHere.length ? 'messages' : 'questions'}` : quotes.length ? (quotes[0]!.text.startsWith('your ') && reactedHere.length ? `↩ ${clip(quotes[0]!.text, 44)}` : `↩ “${clip(preview(quotes[0]!.text, 40), 40)}”`) : ''
-        const tagText = [isUnread ? '● new' : '', quote].filter(Boolean).join('  ')
-        const tag: Span | undefined = tagText
-          ? { text: clip(tagText, claudeMax - 4), style: { fg: isUnread ? C.magenta : C.cyan, bold: isUnread }, ...(quotes.length === 1 ? { action: () => ctx.jump(quotes[0]!.anchor) } : {}) }
-          : undefined
+        const { tag, heads } = tagOf(turn, part, isUnread)
         if (tag) inner = Math.max(inner, Math.min(claudeMax, cells(tag.text) + 1))
         // Answering several: each of them listed on its own line at the top, a click goes to it.
         let rows = body
-        if (many) {
-          const heads: Line[] = quotes.map(({ anchor, text }) => {
-            const go = () => ctx.jump(anchor)
-            const shown = anchor.startsWith('me:') ? `“${preview(text, 200)}”` : text
-            return [{ text: '↩ ', style: { fg: C.cyan }, action: go }, { text: clip(shown, claudeMax - 2), style: { fg: C.gray, italic: true }, action: go }]
-          })
+        if (heads.length) {
           inner = Math.max(inner, Math.min(claudeMax, Math.max(0, ...heads.map(lineCells))))
           rows = [...heads.map(h => clipped(h, inner)), [{ text: '─'.repeat(inner), style: { fg: C.faint } }], ...body]
         }
@@ -960,12 +1248,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
         const feet: Span[] = [...marks, ...(pick ? [...(marks.length ? [{ text: ' · ', style: { fg: C.faint } }] : []), pick] : [])]
         out.push(...bubble(rows, inner, IN, { fg: isPicked ? C.cyan : isUnread ? C.magenta : asks ? C.yellow : C.faint }, undefined, undefined, tag, feet))
         // ↩ answer starts a reply quoting the question (✓ answering while you write it); ✕ dismiss last.
-        if (asks)
-          out.push([
-            pad(IN + 2), { text: '✋ waiting for your answer', style: { fg: C.yellow } },
-            ...(ctx.answer ? [pad(3), { text: fit(isPicked ? '✓ answering' : '↩ answer', '✓ answering', '↩ answer'), style: { fg: C.cyan, bold: !isPicked }, action: () => ctx.answer!(turn, i) }] : []),
-            { text: '   ✕ dismiss', style: { fg: C.gray }, action: () => ctx.dismiss([id]) },
-          ])
+        if (asks) out.push(waitRow({ turn, i, id, part }, isPicked))
         anchors[`partEnd:${id}`] = out.length
         // Its own row when it is one of several, or a reply with no answer under it to hold the row
         // (written early, while Claude still works): so it can be reacted to as soon as it shows.
@@ -973,11 +1256,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
           // Its row is always there, so hovering moves nothing; reactions you left show in its border.
           const key = `part:${id}`
           const given = givenOn(ctx, key)
-          const row: Span[] = [pad(IN + 2)]
-          // Your replies to this part: first on the row, so the hover actions after it never shift it.
-          const root = part.to.map(t => ctx.messageOf(t, turn)).find((m): m is Turn => !!m)
-          const replies = Object.values(ctx.kept.links).filter(l => (l.all?.map(a => a.anchor) ?? [l.anchor]).includes(key)).length
-          if (replies && root) row.push({ text: `⛓ ${replies} repl${replies > 1 ? 'ies' : 'y'} · chain`, style: { fg: C.cyan }, action: () => ctx.openChain(root) }, pad(2))
+          const row: Span[] = [pad(IN + 2), ...chainSpans(turn, part, [key])]
           // Laid out once: off hover only ↩ reply and ★ saved stay, each in its hover column.
           const hovered = ctx.hover === key
           row.push(...steady([
@@ -992,7 +1271,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
           mark(key)
         }
       })
-      if (turn.answer) {
+      if (turn.answer && !merged) {
         const foot: Span[] = [pad(IN + 2)]
         // Replies to the answer as a whole; a reply to one of several parts shows on that part's row.
         const answeredBy = Object.entries(ctx.kept.links)
@@ -1025,25 +1304,23 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       }
       mark(`claude:${turn.key}`)
     }
-    // ---- While working: the reply as Claude writes it.
-    if (liveParts.length) {
-      liveParts.forEach((part, i) => {
-        if (i) out.push([])
-        // The part being written changes with each word Claude sends: not kept in the markdown cache.
-        const body = markdown(part.text, claudeMax, ctx.copy, links(ctx), i === liveParts.length - 1 && !!turn.live, wideMax)
-        // A caret at the end of the part being written.
-        if (i === liveParts.length - 1) {
-          const last = body.at(-1)
-          // Where the words end: on the left of a line that reads right to left.
-          if (last && lineCells(last) < claudeMax) last[isRtl(last) ? 'unshift' : 'push']({ text: '▍', style: { fg: C.cyan } })
-          else body.push([{ text: '▍', style: { fg: C.cyan } }])
-        }
-        const m = part.to.map(id => ctx.messageOf(id, turn)).find((x): x is Turn => !!x)
-        const tag: Span | undefined = m ? { text: clip(`↩ “${preview(m.text, 40)}”`, claudeMax - 4), style: { fg: C.cyan }, action: () => ctx.jump(`me:${m.key}`) } : undefined
-        const inner = Math.max(snug(body, wideMax), Math.min(claudeMax, tag ? cells(tag.text) + 1 : 0))
-        out.push(...bubble(body, inner, IN, { fg: C.faint }, undefined, undefined, tag))
-      })
-    }
+    // ---- While working: the reply as Claude writes it (into the bubble above when it goes on with the same message).
+    let drewLive = false
+    liveParts.forEach((part, i) => {
+      const g = groups.of.get(liveId(turn, i))
+      if (g && g.length > 1) {
+        if (g[0]!.id === liveId(turn, i)) layGroup(g)
+        return
+      }
+      if (drewLive) out.push([])
+      drewLive = true
+      // The part being written changes with each word Claude sends: not kept in the markdown cache.
+      const body = liveBody({ turn, i, id: liveId(turn, i), part, live: true })
+      const m = part.to.map(id => ctx.messageOf(id, turn)).find((x): x is Turn => !!x)
+      const tag: Span | undefined = m ? { text: clip(`↩ “${preview(m.text, 40)}”`, claudeMax - 4), style: { fg: C.cyan }, action: () => ctx.jump(`me:${m.key}`) } : undefined
+      const inner = Math.max(snug(body, wideMax), Math.min(claudeMax, tag ? cells(tag.text) + 1 : 0))
+      out.push(...bubble(body, inner, IN, { fg: C.faint }, undefined, undefined, tag))
+    })
 
     // Wrapped, not cut: the end says what to do next ("Send a message to start it again").
     if (turn.error) for (const l of wrap([{ text: `✕ ${turn.error}`, style: { fg: C.red } }], width - IN - 1, [pad(2)])) out.push([pad(IN), ...l])

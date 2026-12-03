@@ -101,42 +101,39 @@ describe('words never vanish once shown', () => {
       assert.deepEqual(unshown(app), [], 'nothing was taken away')
     }))
 
-  test("Claude's own turns: a tag alone never shows; an update you haven't read never folds, nor one meant for you", () =>
+  test("Claude's own turns: a tag alone never shows; updates on the message it just answered join its bubble, none folded away", () =>
     withApp({ width: W, height: H, unfocused: true }, async app => {
       const readAll = async () => {
         // Two or more: one link marks them all; one: its ✓.
         await app.click(app.screen().includes('mark all read') ? 'mark all read' : '✓ ●', { area: 'panel' })
         await app.waitFor(x => /Unread  Read +none│/.test(x))
       }
+      /** The reply bubbles in the chat: their top borders. */
+      const bubbles = (x: string) => chatOf(x).split('\n').filter(l => /^ {5}╭─/.test(l)).length
       await app.send('updates fold')
       await app.waitIdle('Started the job.')
       const from = frames(app).length
       app.release('fold')
       await app.waitIdle('Waiting for CI to finish.')
-      // The next update comes before you read this one: it stays, as it was.
+      // The next update comes before you read this one: into the same bubble, under it.
       app.release('fold2')
       let s = await app.waitIdle('Still waiting on CI.')
-      assert.match(chatOf(s), /Waiting for CI to finish\./)
-      assert.ok(!s.includes('earlier update'), 'nothing folded')
-      // Read, they fold under the next: thinking out loud, they may (a line keeps their words).
+      assert.match(chatOf(s), /Started the job\.[^]*Waiting for CI to finish\.[^]*Still waiting on CI\./)
+      assert.equal(bubbles(s), 1)
+      // Read, they no longer fold under the next: right above it, on the same message, they are its bubble.
       await readAll()
       app.release('fold3')
       s = await app.waitIdle('ci.example.dev/runs/7')
-      assert.match(chatOf(s), /▸ 2 earlier updates: “Still waiting on CI\.”/)
-      // That one hands you a link: read or not, it never folds.
+      assert.ok(!s.includes('earlier update'), 'nothing folded')
+      // Where the words you haven't read start.
+      assert.match(chatOf(s), /│ Still waiting on CI\. +│\n +│ ● new +│\n +│ CI is running: https:\/\/ci\.example\.dev\/runs\/7/)
       await readAll()
       app.release('fold4')
       s = await app.waitIdle('CI is green, merged.')
-      assert.match(chatOf(s), /CI is running: https:\/\/ci\.example\.dev\/runs\/7/)
+      assert.equal(bubbles(s), 1)
       const all = frames(app).slice(from)
       assert.ok(!all.some(f => /<▍|<clued/.test(f)), 'the tag, streamed a piece at a time, never showed')
-      neverGone(all, 'https://ci.example.dev/runs/7')
-      neverGone(all, 'Waiting for CI to finish.', '▸ 2 earlier updates')
-      await app.click('▸ 2 earlier updates', { area: 'chat' })
-      await app.waitFor(x => x.includes('▾ hide 2 earlier updates (above)') && x.includes('Waiting for CI to finish.'))
-      // sent.log says so, with counts only.
-      const log = unshown(app)
-      assert.equal(log.length, 2, log.join('\n'))
-      assert.ok(log.every(l => l.includes('"why":"update-folded"') && !l.includes('Waiting') && !l.includes('example')), 'never the words')
+      for (const words of ['Started the job.', 'Waiting for CI to finish.', 'Still waiting on CI.', 'https://ci.example.dev/runs/7']) neverGone(all, words)
+      assert.deepEqual(unshown(app), [], 'nothing folded away')
     }))
 })

@@ -16,6 +16,9 @@ const history = [
 describe('saved messages', () => {
   test('save a reply part and your own message; ★ Saved lists both, a click jumps, ✕ unsaves, Alt+S saves', () =>
     withApp({ unfocused: true, height: 30 }, async app => {
+      // A message before it: the split reply's first part answers that one, its second this one (two bubbles).
+      await app.send('hi')
+      await app.waitIdle('Echo: hi')
       await app.send('please split')
       await app.waitFor('And this part answers the split request.')
       // A reply part: its own ☆ save.

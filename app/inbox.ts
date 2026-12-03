@@ -273,7 +273,8 @@ export function readByTime(turns: readonly Turn[], read: Iterable<string>, now =
   return out
 }
 
-export type PartRef = { id: string; turn: Turn; index: number; part: Part; preview: string }
+/** `also`: other parts drawn in the same bubble (the panel's row for them all: ✓ marks them all read). */
+export type PartRef = { id: string; turn: Turn; index: number; part: Part; preview: string; also?: string[] }
 /**
  * Where one of your messages stands:
  * claude ⏳ not answered yet (Claude is on this turn); progress ▶ answered, but Claude said it still owes

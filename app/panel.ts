@@ -854,7 +854,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       header: [row(width, readTabs, [{ text: p.readList.length ? 'newest first' : 'none yet', style: { fg: C.faint } }])],
       // A click opens it again; ● on the left makes it unread.
       rows: p.readList.map(r => row(iw, [
-        { text: ' ●', style: { fg: C.faint }, action: () => p.unreadParts([r.id]) },
+        { text: ' ●', style: { fg: C.faint }, action: () => p.unreadParts([r.id, ...(r.also ?? [])]) },
         { text: ' ✓ ', style: { fg: C.faint }, action: () => p.openPart(r.id) },
         { text: slide(r.preview, p.hscroll), style: { fg: C.gray }, action: () => p.openPart(r.id) },
       ], [{ text: stamp(r.turn.at + (r.turn.durationMs ?? 0), now), style: { fg: C.faint }, action: () => p.openPart(r.id) }])),
@@ -866,11 +866,11 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       unread.length ? [{ text: `${unread.length} `, style: { fg: C.magenta, bold: true }, action: p.next }, { text: 'next ▸', style: { fg: C.magenta }, action: p.next }] : [{ text: 'none', style: { fg: C.faint } }])],
     // ✓ on the left marks one read, without opening it.
     rows: unread.map(u => row(iw, [
-      { text: ' ✓', style: { fg: C.green }, action: () => p.readParts([u.id]) },
+      { text: ' ✓', style: { fg: C.green }, action: () => p.readParts([u.id, ...(u.also ?? [])]) },
       { text: ' ● ', style: { fg: C.magenta }, action: () => p.openPart(u.id) },
       { text: slide(u.preview, p.hscroll), action: () => p.openPart(u.id) },
     ])),
-    ...(unread.length > 1 ? { footer: [row(width, [{ text: '    mark all read', style: { fg: C.gray }, action: () => p.readParts(unread.map(u => u.id)) }])] } : {}),
+    ...(unread.length > 1 ? { footer: [row(width, [{ text: '    mark all read', style: { fg: C.gray }, action: () => p.readParts(unread.flatMap(u => [u.id, ...(u.also ?? [])])) }])] } : {}),
   })
 
   // ---- Who is working on what: Claude itself, then (a section of their own) the agents it started,

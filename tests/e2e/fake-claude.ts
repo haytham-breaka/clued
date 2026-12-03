@@ -1152,6 +1152,23 @@ async function scenario(m: Msg) {
     await update(4, ['CI is green, ', 'merged.'], 'done')
     return
   }
+  // Two reply parts on the same message, one right after the other (merge-bubbles.test.ts): in one turn
+  // (a short part before a step, the longer answer after it), or across turns (a short answer, then an
+  // update Claude writes by itself on release-mf, streamed a piece at a time).
+  if (t.includes('two parts one message')) {
+    say(`<<reply ${m.topic}>>\nGood — glad it's back.\n${tag([{ id: m.topic, status: 'claude' }])}`)
+    tool('tp-1', 'Bash', { command: 'make check', description: 'Check it' })
+    toolResult('tp-1', 'ok')
+    return finish(m, `<<reply ${m.topic}>>\nThe check passed too: the panel draws it again after a reload, and the test for it is in.`)
+  }
+  if (t.includes('a follow-up on one message')) {
+    finish(m, "Good — glad it's back.", 'claude')
+    if (!(await release('mf', 20_000))) return
+    const words = [`<<reply ${m.topic}>>\n`, 'The check passed too: ', 'the panel draws it again ', 'after a reload.']
+    await deltas(...words, `\n${tag([{ id: m.topic, status: 'done' }])}`)
+    say(`${words.join('')}\n${tag([{ id: m.topic, status: 'done' }])}`)
+    return result()
+  }
   // Claude thinks a while, then shares a link before its next step (the link on the second row of its
   // words), works on, and asks whether you opened it.
   if (t.includes('share a link')) {

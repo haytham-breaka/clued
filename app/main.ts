@@ -39,8 +39,8 @@ import {
   YES,
 } from '../hooks/model.ts'
 import { writeAtomic } from './atomic.ts'
-import { agentLines, chatLines, heldLines, jobLines, requestLines, revealPart, shellLines, stepLabel, systemLines } from './chat.ts'
-import type { ChatCtx, TurnCache } from './chat.ts'
+import { agentLines, chatLines, heldLines, jobLines, replyGroups, requestLines, revealPart, rowsPerBubble, shellLines, stepLabel, systemLines } from './chat.ts'
+import type { ChatCtx, GroupOpts, TurnCache } from './chat.ts'
 import { answer, answeredInput, askLines, current as askNow, DISMISSED, newAsk, otherHint, pick, takesTyped, typedOther } from './ask.ts'
 import type { Ask } from './ask.ts'
 import type { RequestInfo } from './chat.ts'
@@ -3131,13 +3131,19 @@ function chainSize(turn: Turn): number {
 }
 
 /** Scrolls to a reply part (in Main when this view hides it) and counts it read. */
+/** What decides, in the main chat, which reply parts are drawn as one bubble (replyGroups). */
+const groupOpts = (): GroupOpts => ({ isResultsOnly: S.isResultsOnly, work: S.kept.work ?? 'folded', ...(S.awayMark ? { away: S.awayMark } : {}) })
+
+/** The panel's Unread and Read rows: one per bubble the main chat draws (rowsPerBubble). */
+const rowPerBubble = (list: PartRef[]) => rowsPerBubble(list, replyGroups(S.turns, groupOpts()).of)
+
 function openPart(id: string) {
   closeAgent()
   S.lastJump = id
   S.replyPick = id
   // An update folded under a later one is drawn once its fold is open. A part no turn holds any
   // more can't be gone to: counted read, so it doesn't sit in Unread for good.
-  if (!revealPart(S.turns, id)) {
+  if (!revealPart(S.turns, id, groupOpts())) {
     markRead([id])
     return toast('That reply is no longer in the chat: marked it read.')
   }
@@ -4020,15 +4026,18 @@ function finishTurn(resultText: string, isError: boolean, durationMs: number) {
   const newest = S.turns.at(-1)
   if (newest?.followUp && newest.parts?.length) {
     const about = (t: Turn) => [...new Set((t.parts ?? []).flatMap(p => p.to))].sort().join(',')
+    const now: Turn[] = []
     for (let i = S.turns.length - 2; i >= 0; i--) {
       const t = S.turns[i]!
       if (t.followUp && !t.parts?.length && !t.steps.length) continue
       if (!t.followUp || !t.parts?.length || about(t) !== about(newest)) break
       if (t.folds || !mayFold(t)) continue
       t.folds = true
-      // Its line, where it was, says so (chat.ts).
-      logUnshown('update-folded', { turn: t.key, under: newest.key, parts: t.parts.length, chars: t.parts.reduce((n, p) => n + p.text.length, 0) })
+      now.push(t)
     }
+    // Its line, where it was, says so (chat.ts). One right above the next on the same message joins its bubble instead: not folded.
+    const { foldedInto } = now.length ? replyGroups(S.turns, groupOpts()) : { foldedInto: new Map<Turn, Turn>() }
+    for (const t of now) if (foldedInto.has(t)) logUnshown('update-folded', { turn: t.key, under: newest.key, parts: t.parts!.length, chars: t.parts!.reduce((n, p) => n + p.text.length, 0) })
   }
   // Claude's reactions, from its tags: on your latest message, or on a topic's message when Claude put
   // "react" on that topic (tagReactions). One each: the first. A message Claude reacted to has its reply
@@ -5913,7 +5922,7 @@ function paint() {
         unsave: anchor => { const x = S.kept.saved?.find(y => y.anchor === anchor); if (x) saveMessage(x.anchor, x.who, x.text) },
         isReadTab: S.isReadTab,
         readTab: on => { S.isReadTab = on; S.listAt.read = 0; draw() },
-        readList: S.isReadTab ? readList() : [],
+        readList: S.isReadTab ? rowPerBubble(readList()) : [],
         work: S.kept.work ?? 'folded',
         setWork: w => { setWork(w); draw() },
         agents: [...S.agents.values()],
@@ -5935,7 +5944,7 @@ function paint() {
         scroll: S.listAt,
         height: H,
         side: d => { S.hscroll = Math.max(0, S.hscroll + d); draw() },
-        box: S.box,
+        box: { ...S.box, unread: rowPerBubble(S.box.unread) },
         openPart,
         answer: answerPart,
         dismiss,

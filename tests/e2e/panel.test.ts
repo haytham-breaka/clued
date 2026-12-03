@@ -293,7 +293,9 @@ describe('panel', () => {
       app.release('bg')
       // Its ✓ in the panel comes as the turn ends, a frame or more after the reply's words.
       s = await app.waitIdle('The background job is done.')
-      assert.match(s, /Claude · \d\d:\d\d · followed up/)
+      // On the message it had just answered, right under that answer: one bubble, with the update's time.
+      assert.match(s, /│ Started it in the background\. +│\n.*│ +│\n.*│ The background job is done\. +│/)
+      assert.match(s, /╭─ (?:● new {2})?↩ “background agent please” ─+ \d\d:\d\d ─╮/)
       assert.match(s, /✓ background agent please/)
       await app.waitFor(/✓ \w+ \(implementer\)/)
       // Read once you look: kept under the id it will have on resume too (keyed by the agent).

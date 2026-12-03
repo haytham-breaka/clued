@@ -156,8 +156,11 @@ describe('a reaction gives feedback at once', () => {
       assert.match(s, MARK)
       writeFileSync(join(app.dir, 'release-pause'), '')
       s = await app.waitIdle('Finished after the pause.')
+      // The answer on the same message, right under it, joins its bubble: the 👍 stays in that bubble's border.
       const rows = s.split('\n')
-      assert.match(rows[rows.findIndex(l => l.includes('The part written before the pause.')) + 1]!, MARK)
+      const at = rows.findIndex(l => l.includes('The part written before the pause.'))
+      assert.match(rows[at + 2]!, /│ Finished after the pause\. +│/)
+      assert.match(rows[at + 3]!, MARK)
     }))
 
   test('a 👍 given before a /reload still goes with the next message; one on a message from before the resume works', async () => {

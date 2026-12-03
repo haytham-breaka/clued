@@ -407,11 +407,12 @@ describe('an unread part folded out of sight', () => {
     isWorking: false, agentName: () => undefined, openAgent: noop, setRead: noop, dismiss: noop,
   } as ChatCtx, 100)
   // Two agents report on the same message, one after the other: the chat folds the first under the
-  // second, as you had read it (Turn.folds), then marked it unread again.
+  // second, as you had read it (Turn.folds), then marked it unread again. Words meant for you sit
+  // before the second's bubble: not one right after the other, so they fold (adjacent, they'd be one bubble).
   const setup = () => {
     const ask = turn('run the agents', { topicId: 'T1', answer: 'Both are running.' })
     const one = turn('', { key: 'follow-a1', followUp: [ask.key], answer: 'The README PR is reopened.', folds: true })
-    const two = turn('', { key: 'follow-a2', followUp: [ask.key], answer: 'The second agent is done.' })
+    const two = turn('', { key: 'follow-a2', followUp: [ask.key], answer: 'The second agent is done.', steps: [{ tool: { id: 's1', name: 'Bash', input: {} }, said: 'The report is at https://ci.example.dev/r/1', result: 'ok' }] })
     const turns = [ask, one, two]
     const board = boardOf(topic('T1', [ask.key], 'done'))
     assignParts(turns, board)
