@@ -120,6 +120,22 @@ export function workersOf(m: MessageRef, main: { for: string[] } | undefined, ag
   return out
 }
 
+/**
+ * The panel's Agents order (Claude's own row stays above them all): working first, then those waiting
+ * on their own background work, then those an exit stopped (▶ continue), then the ones that ended
+ * (done, failed, or stopped by hand). Working and waiting: the one started latest first (a continued or
+ * resumed one counts from then); stopped and ended: the one that ended latest first. A tie keeps the
+ * order they first started in, so rows never swap between frames.
+ */
+export function agentOrder(agents: readonly Agent[]): Agent[] {
+  const group = (a: Agent) => (a.state === 'running' ? (a.waiting ? 1 : 0) : a.state === 'stopped' && a.cut ? 2 : 3)
+  const when = (a: Agent) => (a.state === 'running' ? a.startedAt : a.endedAt ?? a.startedAt)
+  return agents
+    .map((a, i) => ({ a, i, g: group(a), t: when(a) }))
+    .sort((x, y) => x.g - y.g || y.t - x.t || x.i - y.i)
+    .map(x => x.a)
+}
+
 /** One thing in an agent's own chat: words it wrote, or a tool it used. */
 export type AgentEntry = { text: string } | { step: Step }
 
@@ -845,7 +861,8 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
   // (Bash run_in_background): what each runs, how long, how it ended. A click opens its command and its
   // output so far. One whose owner isn't listed is under Claude.
   // One an exit stopped stays a day: it may be continued.
-  const shownAgents = p.agents.filter(a => a.state === 'running' || now - (a.endedAt ?? now) < (a.cut && a.state === 'stopped' ? 24 * 3_600_000 : AGENT_KEEP_MS))
+  // Working ones on top: see agentOrder.
+  const shownAgents = agentOrder(p.agents.filter(a => a.state === 'running' || now - (a.endedAt ?? now) < (a.cut && a.state === 'stopped' ? 24 * 3_600_000 : AGENT_KEEP_MS)))
   /** Under each worker: the message it is on (a click goes to that message, for context) and its latest step. */
   const about = (rows: Line[], keys: string[], last: string, dim: boolean, openLast: () => void) => {
     const turns = keys.map(p.turnOf).filter((t): t is Turn => !!t)
@@ -854,7 +871,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     if (msg) rows.push(row(iw, [{ text: '   ' }, ...imageSpans(slide(msg, p.hscroll), imagesOf(turns[0]), { fg: C.gray, dim, underline: true }, toMessage)]))
     if (last) rows.push(row(iw, [{ text: '   ' }, { text: slide(`· ${last}`, p.hscroll), style: { fg: C.faint }, action: openLast }]))
   }
-  // One section for everyone working: Claude first, then each agent it started, by name and role.
+  // One section for everyone working: Claude first, then each agent it started (working ones first: agentOrder), by name and role.
   // Each one's lines share its key ('main', else the agent's id): a click on its mark, when any of them
   // is cut, shows them whole (again closes them); else the mark opens it, as the rest of its row does.
   const shells = p.shells ?? []

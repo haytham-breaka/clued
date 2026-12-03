@@ -2,7 +2,7 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { keyOf } from '../../hooks/model.ts'
 import type { MessageRef } from '../../app/inbox.ts'
-import { grownRows, GROW_LINES, isGrownRow, isPickedRow, lazyList, panelLines, PANEL_NARROW, PANEL_WIDE, rowKeyOf, workersOf } from '../../app/panel.ts'
+import { agentOrder, grownRows, GROW_LINES, isGrownRow, isPickedRow, lazyList, panelLines, PANEL_NARROW, PANEL_WIDE, rowKeyOf, workersOf } from '../../app/panel.ts'
 import type { Agent, PanelCtx } from '../../app/panel.ts'
 import type { Turn } from '../../app/session.ts'
 import { C, lineCells } from '../../app/text.ts'
@@ -613,5 +613,68 @@ describe('the pointer on a panel row grows nothing; a click on a mark opens one'
     const short = panelLines(ctx([], { agents: [agent({ name: 'Short', last: 'Read a.ts' })], openAgent: id => log.push(`agent ${id}`), toggleRow: k => log.push(`toggle ${k}`) }), 60).lines
     short.find(l => l.some(s => s.text === '◐ '))!.find(s => s.text === '◐ ')!.action!()
     assert.equal(log.at(-1), 'agent a1')
+  })
+})
+
+describe('the Agents order: working ones on top', () => {
+  const T = Date.now()
+  const agent = (id: string, over: Partial<Agent> = {}): Agent => ({
+    id, name: `Task ${id}`, type: 'general-purpose', isBackground: true, for: [], startedAt: T - 60_000, state: 'running', steps: 1,
+    last: 'Read a.ts', prompt: '', log: [], tasks: [], person: id, ...over,
+  })
+  const ids = (list: Agent[]) => agentOrder(list).map(a => a.id)
+  const ended = (id: string, state: Agent['state'], endedAt: number, over: Partial<Agent> = {}) => agent(id, { state, startedAt: endedAt - 30_000, endedAt, ...over })
+
+  test('working, then waiting, then stopped by an exit, then ended; latest first in each', () => {
+    const list = [
+      ended('done-old', 'done', T - 9_000),
+      agent('wait-old', { startedAt: T - 50_000, waiting: { since: T - 1_000, note: '' } }),
+      agent('run-old', { startedAt: T - 40_000 }),
+      ended('cut-old', 'stopped', T - 8_000, { cut: 'exit' }),
+      ended('failed-new', 'failed', T - 2_000),
+      agent('run-new', { startedAt: T - 10_000 }),
+      ended('cut-new', 'stopped', T - 3_000, { cut: 'reload' }),
+      agent('wait-new', { startedAt: T - 20_000, waiting: { since: T - 5_000, note: '' } }),
+      // Stopped by hand (no exit): it ended, like a done one.
+      ended('killed', 'stopped', T - 5_000),
+    ]
+    assert.deepEqual(ids(list), ['run-new', 'run-old', 'wait-new', 'wait-old', 'cut-new', 'cut-old', 'failed-new', 'killed', 'done-old'])
+    // It sorts a copy: the list it was given keeps its start order.
+    assert.equal(list[0]!.id, 'done-old')
+  })
+
+  test('a tie keeps the start order, the same every frame', () => {
+    const list = [agent('a', { startedAt: T - 1_000 }), agent('b', { startedAt: T - 1_000 }), ended('c', 'done', T - 500), ended('d', 'done', T - 500)]
+    assert.deepEqual(ids(list), ['a', 'b', 'c', 'd'])
+    assert.deepEqual(ids(list), ids([...list]))
+  })
+
+  test('a done agent goes below one started after it; one that resumes from waiting moves up', () => {
+    const first = agent('first', { startedAt: T - 30_000 })
+    const second = agent('second', { startedAt: T - 20_000 })
+    assert.deepEqual(ids([first, second]), ['second', 'first'])
+    // first ends: below second, still running.
+    Object.assign(first, { state: 'done', endedAt: T - 1_000 })
+    const third = agent('third', { startedAt: T - 500 })
+    assert.deepEqual(ids([first, second, third]), ['third', 'second', 'first'])
+    // second waits on its CI: below third (working), above first (done).
+    second.waiting = { since: T - 400, note: 'CI' }
+    assert.deepEqual(ids([first, second, third]), ['third', 'second', 'first'])
+    third.waiting = { since: T - 300, note: 'merge' }
+    assert.deepEqual(ids([first, second, third]), ['third', 'second', 'first'])
+    // second's CI reports and it works again: above third, still waiting.
+    delete second.waiting
+    assert.deepEqual(ids([first, second, third]), ['second', 'third', 'first'])
+  })
+
+  test('in the panel: Claude first, then working agents, each with its own background commands under it', () => {
+    const done = ended('d1', 'done', T - 60_000, { person: 'James', name: 'Old review' })
+    const run = agent('r1', { person: 'Jake', name: 'New build', startedAt: T - 5_000 })
+    const shell = (id: string, by: string, description: string) => ({ shell: { id, command: 'npm test', description, state: 'running' as const, startedAt: T - 1_000, for: [], by } })
+    const p = ctx([], { agents: [done, run], main: { for: [], last: 'thinking' }, shells: [shell('s1', 'd1', 'Old watch'), shell('s2', 'r1', 'New watch')] as never })
+    const lines = text(p, 60)
+    const at = (what: string) => lines.findIndex(l => l.includes(what))
+    assert.ok(at('Claude (lead)') < at('Jake'), lines.join('\n'))
+    assert.ok(at('Jake') < at('New watch') && at('New watch') < at('James') && at('James') < at('Old watch'), lines.join('\n'))
   })
 })

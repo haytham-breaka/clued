@@ -217,12 +217,14 @@ describe('drawn', () => {
     assert.match(lines[at + 1]!, /^ +waiting · I'll wait for CI to finish\. *$/)
     assert.match(lines[at + 2]!, /^ {3}└ ◐ Watch CI +1m *$/)
     assert.match(lines[at + 3]!, /^ {7}\$ gh pr checks 9 --watch *$/)
-    // Only its own commands: not another agent's (under that agent); one of its own that ended is listed, as ended.
+    // Leo works, so he is above her; each one's commands move with it.
     const leo = lines.findIndex(l => l.includes('Leo'))
-    const mine = lines.slice(at, leo)
+    assert.ok(leo < at, lines.join('\n'))
+    // Only its own commands: not another agent's (under that agent); one of its own that ended is listed, as ended.
+    const mine = lines.slice(at)
     assert.ok(!mine.some(l => /Other/.test(l)))
     assert.ok(mine.some(l => /└ ✓ Old +done/.test(l)), mine.join('\n'))
-    assert.ok(lines.slice(leo).some(l => /└ ◐ Other/.test(l)))
+    assert.ok(lines.slice(leo, at).some(l => /└ ◐ Other/.test(l)))
     // The running one is as it was.
     assert.match(lines.find(l => l.includes('Leo'))!, /◐ Leo \(implementer\)/)
     // A click on the command opens it.
