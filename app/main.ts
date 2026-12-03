@@ -7351,6 +7351,9 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
     }
     return
   }
+  // A double-click is two clicks on one spot in a row: a press anywhere else in between (the mode
+  // row's ✕, a tab) makes the next click on that spot a click of its own, however soon it comes.
+  if (isPress && b < 64 && !(b & 32) && !(Math.abs(S.lastClick.x - x) <= 1 && S.lastClick.y === y)) S.lastClick.at = 0
   // Drag the divider to resize the panel.
   if (b === 0 && isPress && panelShown() && !S.isFolded && x === pw + 1) {
     S.dragging = true

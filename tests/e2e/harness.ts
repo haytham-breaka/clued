@@ -362,9 +362,10 @@ export async function launch(opts: LaunchOpts = {}) {
     /** Clicks (press and release) on the first cell of `text` (plus `dx`), or at a row and column. */
     async click(at: string | { row: number; col: number }, opts: Find = {}) {
       const p = await app.at(at, opts)
-      // Two clicks on one spot within 400 ms are a double-click to the app (it selects a word), timed as
-      // it reads them: on a busy machine it reads the last one late. Its effect was waited for since,
-      // so it has read it by now: the next goes 450 ms from now.
+      // Two clicks in a row on one spot within 400 ms are a double-click to the app (it selects a word;
+      // a click elsewhere between them makes them two), timed as it reads them: on a busy machine it
+      // reads the last one late. Its effect was waited for since, so it has read it by now: the next
+      // goes 450 ms from now.
       if (lastClick.row === p.row && Math.abs(lastClick.col - p.col) <= 1) await sleep(450)
       lastClick = p
       app.raw(`\x1b[<0;${p.col};${p.row}M\x1b[<0;${p.col};${p.row}m`)

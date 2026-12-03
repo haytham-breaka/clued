@@ -97,6 +97,19 @@ describe('mouse', () => {
       await app.waitFor('big! world')
     }))
 
+  test('two clicks on one spot with a click elsewhere between them are two clicks, not a double-click', () =>
+    withApp({ unfocused: true }, async app => {
+      app.type('hello wide world')
+      const w = await app.at('wide', { area: 'chat' })
+      const click = (row: number, col: number) => `\x1b[<0;${col};${row}M\x1b[<0;${col};${row}m`
+      // All at once, well within a double-click's time: in the word, on the mode row's blank end (the
+      // last row), in the word again. The last one places the cursor: no word selected, nothing copied.
+      app.raw(click(w.row, w.col + 1) + click(34, 120) + click(w.row, w.col + 1))
+      app.type('!')
+      const s = await app.waitFor('hello w!ide world')
+      assert.ok(!s.includes('Copied'), s)
+    }))
+
   test('a reply to a message from before a compaction brings its request\'s chain to Claude; a recent one does not', () =>
     withApp({ unfocused: true, height: 70 }, async app => {
       await app.send('deploy the api on port 8137')
