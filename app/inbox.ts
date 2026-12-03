@@ -79,6 +79,24 @@ export function lostRepliesAsked(text: string): string[] | undefined {
 /** Whether text holds reply marks (a reply written mid-turn, not narration). */
 export const hasMarks = (text: string) => /^[ \t]*<<reply\s+[^>]*>>[ \t]*$/im.test(text)
 
+/** How a tag opens: the start of one at the end of streamed words may still turn into it. */
+const OPENS = ['<clued>', '<threadline>']
+
+/**
+ * What of words still streaming can show now. A last line that may yet become a <<reply>> mark (`<`,
+ * `<<rep`, `<<reply T4>`) and the start of a tag (`<`, `<clu`) wait for the next words: shown, they
+ * would vanish a frame later, once they turn out to be a mark or a tag (a whole one is never shown).
+ */
+export function shownSoFar(text: string): string {
+  let t = text
+  const nl = t.lastIndexOf('\n')
+  const line = t.slice(nl + 1)
+  if (/^[ \t]*<(?:<[^\n]*)?$/.test(line) && !/^[ \t]*<<reply\s+[^>]*>>[ \t]*$/i.test(line)) t = t.slice(0, Math.max(0, nl))
+  const lt = t.lastIndexOf('<')
+  if (lt >= 0 && OPENS.some(o => t.length - lt < o.length && o.startsWith(t.slice(lt)))) t = t.slice(0, lt)
+  return t
+}
+
 /** Drops the reply marks (for previews and notes). */
 export const stripMarks = (text: string) => text.replace(MARK, '').replace(/\n{3,}/g, '\n\n').trim()
 

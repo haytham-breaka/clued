@@ -26,6 +26,8 @@ export type Step = {
   result?: string
   isError?: boolean
   said?: string
+  /** What Claude wrote before it (`said`) shown whole in the chat, not as its first line. */
+  isSaidOpen?: boolean
   /** Shown with its details (diff, command and output), against what the work setting says. */
   isOpen?: boolean
   /** Details shown whole, not cut at DETAIL_ROWS. */

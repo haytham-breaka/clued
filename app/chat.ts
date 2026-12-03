@@ -6,7 +6,7 @@ import { commandEnd, styleHead } from './command.ts'
 import { imageSpans } from './images.ts'
 import { markdown } from './markdown.ts'
 import type { Media } from './markdown.ts'
-import { preview, questionsOf, splitAnswer, stripMarks } from './inbox.ts'
+import { preview, questionsOf, shownSoFar, splitAnswer, stripMarks } from './inbox.ts'
 import { block, codeRows, diffHead, diffRows, hunkGap, K, langOf, readRows, shellRows } from './code.ts'
 import type { Lang, Row } from './code.ts'
 import type { Kept, Step, Turn, Work } from './session.ts'
@@ -606,7 +606,11 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
     const before = earlier.get(turn)
     if (before) {
       const flip = () => { turn.showUpdates = !turn.showUpdates; ctx.poke() }
-      out.push([], [pad(4), { text: turn.showUpdates ? `▾ hide ${before.length} earlier update${before.length > 1 ? 's' : ''} (above)` : `▸ ${before.length} earlier update${before.length > 1 ? 's' : ''}`, style: { fg: C.cyan }, action: flip }])
+      const n = `${before.length} earlier update${before.length > 1 ? 's' : ''}`
+      // Folded, the line says what the last of them said: its words went here, they didn't vanish.
+      const gist = preview(before.at(-1)!.parts?.map(p => p.text).join(' ') ?? '', 200)
+      const label = turn.showUpdates ? `▾ hide ${n} (above)` : `▸ ${n}${gist ? `: “${clip(gist, Math.max(10, width - cells(n) - 14))}”` : ''}`
+      out.push([], [pad(4), { text: label, style: { fg: C.cyan }, action: flip }])
     }
 
     // ---- Yours, on the right
@@ -795,6 +799,27 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       }
     }
 
+    // ---- What Claude wrote between its steps (not a reply): it showed as it streamed, so it stays,
+    // where it was. The latest, while Claude works and writes nothing newer, whole; the others one
+    // line each (a click shows all of it). A list of the steps open shows them with their steps.
+    // Its words since the last step are the reply it is writing (unless another step follows):
+    // drawn as it streams, one bubble per part, each quoting the message it answers.
+    const writing = working && !notYet ? shownSoFar([turn.pending, turn.live].filter(Boolean).join('\n\n')) : ''
+    const liveParts = stripTag(writing).trim() ? splitAnswer(writing, turn.topicId ? [turn.topicId] : []) : []
+    const listsSaid = showSteps && isListOpen && ctx.work !== 'edits'
+    const notes = listsSaid || notYet || (ctx.isResultsOnly && !working) ? [] : turn.steps.filter(s => noteText(s))
+    for (const s of notes) {
+      const whole = s.isSaidOpen || (working && !liveParts.length && s === notes.at(-1))
+      const flip = whole && !s.isSaidOpen ? undefined : () => { s.isSaidOpen = !s.isSaidOpen; ctx.poke() }
+      // Dim, as Markdown (as in the bubble they streamed in); folded, their first row and ▸.
+      const rows = markdown(noteText(s), claudeMax - 2, ctx.copy).filter((l, i) => i || lineCells(l))
+      const more = !whole && rows.length > 1
+      ;(whole ? rows : rows.slice(0, 1)).forEach((l, i) => {
+        const spans: Span[] = l.map(sp => ({ ...sp, style: { ...sp.style, italic: true, fg: sp.style?.bg != null ? sp.style.fg : C.gray }, ...(flip && !sp.action ? { action: flip } : {}) }))
+        out.push([pad(IN), { text: '▎ ', style: { fg: C.faint }, ...(flip ? { action: flip } : {}) }, ...spans, ...(i === 0 && more ? [{ text: ' ▸', style: { fg: C.faint }, action: flip! }] : [])])
+      })
+    }
+
     // ---- Claude's answer: one bubble per reply, each quoting the messages it answers
     if (text || hasParts) {
       const parts = turn.parts?.length ? turn.parts : [{ to: [] as string[], text: stripMarks(text) }]
@@ -926,12 +951,7 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
       }
       mark(`claude:${turn.key}`)
     }
-    // ---- While working: Claude's latest words, kept on screen as a soft note (never a bubble that
-    // vanishes when a tool call turns out to follow them).
-    // Its words since the last step are the reply it is writing (unless another step follows):
-    // drawn as it streams, one bubble per part, each quoting the message it answers.
-    const writing = working && !notYet ? [turn.pending, turn.live].filter(Boolean).join('\n\n').replace(/\n?<<[^>\n]*$/, '') : ''
-    const liveParts = stripTag(writing).trim() ? splitAnswer(writing, turn.topicId ? [turn.topicId] : []) : []
+    // ---- While working: the reply as Claude writes it.
     if (liveParts.length) {
       liveParts.forEach((part, i) => {
         if (i) out.push([])
@@ -949,18 +969,15 @@ export function chatLines(given: ChatCtx, width: number): { lines: Line[]; ancho
         const inner = Math.max(snug(body, wideMax), Math.min(claudeMax, tag ? cells(tag.text) + 1 : 0))
         out.push(...bubble(body, inner, IN, { fg: C.faint }, undefined, undefined, tag))
       })
-    } else if (working && !notYet) {
-      const note = stripMarks(stripTag(turn.steps.at(-1)?.said || ''))
-      if (note) {
-        const rows = wrap([{ text: note.replace(/\s+/g, ' '), style: { fg: C.gray, italic: true } }], Math.min(claudeMax, width - IN - 4))
-        for (const l of rows.slice(-3)) out.push([pad(IN), { text: '▎ ', style: { fg: C.faint } }, ...l])
-      }
     }
 
     // Wrapped, not cut: the end says what to do next ("Send a message to start it again").
     if (turn.error) for (const l of wrap([{ text: `✕ ${turn.error}`, style: { fg: C.red } }], width - IN - 1, [pad(2)])) out.push([pad(IN), ...l])
   }
 }
+
+/** What Claude wrote before a step, as the chat shows it: no reply marks, no tag ('' for none). */
+const noteText = (s: Step) => (s.said ? stripMarks(stripTag(s.said)).trim() : '')
 
 function clipped(line: Line, width: number): Line {
   const out: Line = []

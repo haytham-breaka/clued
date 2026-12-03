@@ -47,7 +47,7 @@ import { canRerun, newShells, onShellCall, onShellLevel, onShellResult, onShells
 import type { Job } from './scheduled.ts'
 import { claudeCodeOwn, entryMark, SYSTEM_LOOK_MS, SystemJobs } from './system-jobs.ts'
 import type { SysEntry } from './system-jobs.ts'
-import { assignParts, deletedPrompt, hasMarks, inbox, lostRepliesPrompt, matches, partId, partPrints, questionOf, questionsOf, readByTime, splitAnswer, stripMarks } from './inbox.ts'
+import { assignParts, deletedPrompt, hasMarks, inbox, lostRepliesPrompt, matches, partId, partPrints, questionOf, questionsOf, readByTime, shownSoFar, splitAnswer, stripMarks } from './inbox.ts'
 import type { Inbox, PartRef } from './inbox.ts'
 import { Claude } from './claude.ts'
 import { choice, currentAt, effortLabel, move, newPicker, parseModels, pickerLines, shiftEffort } from './models.ts'
@@ -217,6 +217,15 @@ function logSend(what: string, fields: Record<string, unknown>) {
     appendFileSync(SEND_LOG, `${new Date().toISOString()} ${what} ${JSON.stringify({ session: S.sessionId.slice(0, 8), ...fields })}\n`)
   } catch {}
 }
+/**
+ * Words the chat had shown that it took away or put elsewhere: why, and how many characters (never
+ * the words), so a report of words that vanished can be checked against sent.log later.
+ */
+function logUnshown(why: string, fields: Record<string, number | string>) {
+  logSend('unshown', { why, ...fields })
+}
+/** Words with their spacing made one space: to tell whether some words are still among others. */
+const flat = (s: string) => s.replace(/\s+/g, ' ').trim()
 const prefs = (() => {
   try {
     return JSON.parse(readFileSync(PREFS, 'utf8')) as { width?: number; folded?: boolean; windows?: Record<string, number>; notify?: Notify; holdMs?: number; queue?: boolean; gameBest?: number; gamePlays?: number; gameHints?: boolean; hints?: string[] }
@@ -2151,7 +2160,7 @@ function qaState(m: Qa): QaState {
   const running = S.isWorking ? later.find(t => !t.isDone && !t.reaction) : undefined
   if (running && (running === turn || ref?.active || askedAgainInline.has(m))) {
     // Its words as Claude writes them: the parts that name it (unmarked words, in its own turn).
-    const writing = [running.pending, running.live].filter(Boolean).join('\n\n').replace(/\n?<<[^>\n]*$/, '')
+    const writing = shownSoFar([running.pending, running.live].filter(Boolean).join('\n\n'))
     const live = stripTag(writing).trim() ? splitAnswer(writing, running.topicId ? [running.topicId] : []) : []
     const mine = live.filter(mineOf).map(p => p.text)
     return { kind: 'streaming', text: [text, ...mine].filter(Boolean).join('\n\n') }
@@ -2948,7 +2957,7 @@ function mainAgent(): Agent | undefined {
       log.push({ step: s })
     }
     for (const e of t.early ?? []) log.push({ text: stripMarks(e) })
-    const live = !t.isDone ? t.live || t.pending : ''
+    const live = !t.isDone ? shownSoFar(t.live || t.pending) : ''
     if (live) log.push({ text: stripMarks(stripTag(live)) })
   }
   const steps = chain.reduce((n, t) => n + t.steps.length, 0)
@@ -3121,6 +3130,9 @@ function start(resume?: string) {
     S.kept = loadKept(resume, cwd)
     S.kept.account = account.name
     const history = readHistory(cwd, resume, S.kept.starts)
+    // The same session again (a /model, Claude Code started after it stopped): the chat is read from
+    // the session file again, and what only the stream had is not in it.
+    const shownWas = resume === wasSession ? shownChars(S.turns) : undefined
     S.turns = history.turns
     S.historyFrom = history.from
     // The context as the session left it, so the status line isn't empty until the next reply.
@@ -3132,6 +3144,11 @@ function start(resume?: string) {
     keep()
     restoreEarly(S.turns)
     assignParts(S.turns, S.kept.board)
+    if (shownWas) {
+      const now = shownChars(S.turns)
+      const lost = [...shownWas].reduce((n, [k, c]) => n + Math.max(0, c - (now.get(k) ?? c)), 0)
+      if (lost) logUnshown('read-again', { chars: lost })
+    }
     noteOld(S.turns)
     // The jobs the session file shows (the Claude Code that ran them has stopped).
     S.jobs = jobsFromTurns(S.turns, Date.now())
@@ -3166,6 +3183,11 @@ function start(resume?: string) {
   S.claude = claude
   refreshStatus()
   draw()
+}
+
+/** How many characters of Claude's words each turn shows (its replies and its notes), by its key. */
+function shownChars(turns: readonly Turn[]): Map<string, number> {
+  return new Map(turns.map(t => [t.key, [...(t.parts ?? []).map(p => p.text), ...t.steps.map(s => s.said ?? '')].reduce((n, x) => n + x.length, 0)] as const))
 }
 
 /** Mid-turn replies the transcript lost, from the app's own copy. */
@@ -3242,6 +3264,9 @@ const waiting = (t: Turn) => echoes && !!t.delivery && !t.reaction
  */
 function handOver(turn: Turn, now = Date.now()) {
   for (const t of S.turns.filter(x => !x.isDone && x !== turn && !waiting(x))) {
+    // Its words so far move under that message, in the same frame (its line says it went on below).
+    const moved = stripTag(shownSoFar([t.pending, t.live].filter(Boolean).join('\n\n'))).length
+    if (moved) logUnshown('moved-to-next-message', { from: t.key, to: turn.key, chars: moved })
     turn.pending = [t.pending, turn.pending].filter(Boolean).join('\n\n')
     t.pending = ''
     // Words still streaming go on there too: if Claude Code drops their block, what streamed (its
@@ -3664,6 +3689,8 @@ function finishTurn(resultText: string, isError: boolean, durationMs: number) {
   // A message Claude Code hasn't taken in stays open: it runs next, as a turn of its own.
   const open = S.turns.filter(t => !t.isDone && !waiting(t))
   const last = open.at(-1)
+  // What each showed as it was written, to tell (in sent.log) if its answer drops any of it.
+  const wasShown = open.map(t => [t, flat(stripMarks(stripTag(shownSoFar([t.pending, t.live].filter(Boolean).join('\n\n')))))] as const)
   // Not signed in, or the sign-in ran out: the turn says so, and how to sign in, as its error alone.
   // Its words are the result's (and, from a Claude Code that doesn't mark them, its reply's too).
   const notSignedIn = isError && (authFailed || isAuthError(resultText))
@@ -3671,6 +3698,19 @@ function finishTurn(resultText: string, isError: boolean, durationMs: number) {
   if (notSignedIn) {
     if (last && last.pending.trim() === resultText.trim()) last.pending = ''
     resultText = ''
+  }
+  // Words that streamed (and showed) but whose whole block never came: the turn was interrupted, the
+  // stream broke off, or Claude Code dropped the block. They stay, as the turn's last words; the
+  // result's text, when it holds them whole (with their tag), stands for them.
+  // (Only open turns stream: so there is a `last` whenever there are such words.)
+  const streamed = open.map(t => t.live).join('')
+  const words = stripMarks(stripTag(shownSoFar(streamed)))
+  let failure = ''
+  if (last && words && !stripMarks(stripTag(last.pending)).includes(words)) {
+    const whole = stripMarks(stripTag(resultText)).includes(words) ? resultText : streamed
+    last.pending = last.pending ? `${last.pending}\n\n${whole}` : whole
+    // A turn that failed: its error is the result's, the words before it Claude's.
+    if (isError && whole === streamed) failure = resultText.trim() || 'Claude stopped before the end of this reply.'
   }
   // The turn ended on a part already shown: that part is the final answer (where it is, so it keeps its id).
   const tail = S.turns.findLast(x => x.tail != null)
@@ -3696,7 +3736,7 @@ function finishTurn(resultText: string, isError: boolean, durationMs: number) {
     last.answer = stripTag(raw)
     last.tagged = tagIds(raw)
     last.pending = ''
-    if (isError) last.error = firstLine(raw, 200)
+    if (isError) last.error = firstLine(failure.trim() || raw, 200)
   }
   if (last && notSignedIn) last.error = NOT_SIGNED_IN
   if (last) last.durationMs = durationMs || last.durationMs
@@ -3707,19 +3747,28 @@ function finishTurn(resultText: string, isError: boolean, durationMs: number) {
   S.kept.board = settled.board
   // Split into replies now the topics are known; new parts start unread (the inbox lists what waits on you).
   assignParts(S.turns, S.kept.board)
+  for (const [t, was] of wasShown) {
+    const now = flat((t.parts ?? []).map(p => p.text).join(' '))
+    if (was && !now.includes(was)) logUnshown('answer-differs', { turn: t.key, shown: was.length, answer: now.length })
+  }
   // A new update on the same messages as the updates just before it (an agent reporting in): the chat
   // folds those into it, so they are not left unread where you cannot see them.
   const newest = S.turns.at(-1)
   if (newest?.followUp && newest.parts?.length) {
     const about = (t: Turn) => [...new Set((t.parts ?? []).flatMap(p => p.to))].sort().join(',')
     const old: string[] = []
+    // The update just before it was on show: it folds now (the ones before it had folded already).
+    let shownLast: Turn | undefined
     for (let i = S.turns.length - 2; i >= 0; i--) {
       const t = S.turns[i]!
       if (t.followUp && !t.parts?.length && !t.steps.length) continue
       if (!t.followUp || !t.parts?.length || about(t) !== about(newest)) break
+      shownLast ??= t
       t.parts.forEach((_, k) => old.push(partId(t, k)))
     }
     if (old.length) markRead(old)
+    // Its line, where it was, says so (chat.ts).
+    if (shownLast?.parts) logUnshown('update-folded', { turn: shownLast.key, under: newest.key, parts: shownLast.parts.length, chars: shownLast.parts.reduce((n, p) => n + p.text.length, 0) })
   }
   // Claude's reactions, from its tags: on your latest message, or on a topic's message when Claude put
   // "react" on that topic (tagReactions). One each: the first. A message Claude reacted to has its reply

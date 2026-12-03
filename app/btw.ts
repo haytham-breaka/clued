@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { Claude } from './claude.ts'
 import type { ClaudeEvent, Options } from './claude.ts'
-import { stripMarks } from './inbox.ts'
+import { shownSoFar, stripMarks } from './inbox.ts'
 import { COMMAND } from './command.ts'
 import { markdown } from './markdown.ts'
 import { projectDir } from './session.ts'
@@ -103,7 +103,7 @@ export class Btw {
           return
         case 'text-delta':
           streamed += e.text
-          a.answer = cleanAnswer(streamed)
+          a.answer = cleanAnswer(shownSoFar(streamed))
           break
         case 'text':
           said += (said ? '\n\n' : '') + e.text
@@ -186,14 +186,13 @@ export class Btw {
     // The question as you asked it: /btw in the colour of a command, as in the box and your messages.
     out.push([pad(2), b('╭ '), { text: '/btw', style: COMMAND }, { text: ` ${q}`, style: { fg: C.gray, italic: true } }, pad(Math.max(1, room - cells(q) + 2)), close])
     const bodyW = Math.max(10, Math.min(80, width - 6))
-    const body: Line[] =
-      a.state === 'failed'
-        ? wrap([{ text: `✕ ${a.error}`, style: { fg: C.red } }], bodyW)
-        : [
-            // Dimmed: Claude's words, but not a reply in the conversation.
-            ...(a.answer ? markdown(a.answer, bodyW, d.copy).map(l => l.map(s => ({ ...s, style: { ...s.style, fg: s.style?.bg != null ? s.style.fg : C.gray } }))) : []),
-            ...(a.state === 'asking' ? [[{ text: `${d.spin} thinking about it aside…`, style: { fg: C.faint, italic: true } }]] : []),
-          ]
+    // Dimmed: Claude's words, but not a reply in the conversation. A side question that failed keeps
+    // the words that came before (they were on screen), its error under them.
+    const body: Line[] = [
+      ...(a.answer ? markdown(a.answer, bodyW, d.copy).map(l => l.map(s => ({ ...s, style: { ...s.style, fg: s.style?.bg != null ? s.style.fg : C.gray } }))) : []),
+      ...(a.state === 'asking' ? [[{ text: `${d.spin} thinking about it aside…`, style: { fg: C.faint, italic: true } }]] : []),
+      ...(a.state === 'failed' ? wrap([{ text: `✕ ${a.error}`, style: { fg: C.red } }], bodyW) : []),
+    ]
     for (const l of body) out.push([pad(2), b('│ '), ...l])
     out.push([
       pad(2),

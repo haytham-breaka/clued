@@ -408,7 +408,9 @@ describe('panel', () => {
     return withApp({ setup, args: ['--resume', 'folded'], unfocused: true, height: 40, width: 150 }, async app => {
       let s = await app.waitFor('▸ 1 earlier update')
       assert.match(s, /1 next ▸/)
-      assert.equal(chatRowsWith(s, 'The README PR is reopened.'), 0, 'folded: not in the chat yet')
+      // Folded: only its line says what it was.
+      assert.equal(chatRowsWith(s, 'The README PR is reopened.'), 1)
+      assert.equal(chatRowsWith(s, '▸ 1 earlier update: “The README PR is reopened.”'), 1, 'folded: only its line quotes it')
       await app.click('The README PR is reopened.', { area: 'panel' })
       s = await app.waitFor('▾ hide 1 earlier update')
       assert.equal(chatRowsWith(s, 'The README PR is reopened.'), 1, 'the click lands on it')

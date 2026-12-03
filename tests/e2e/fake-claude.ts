@@ -956,6 +956,52 @@ async function scenario(m: Msg) {
     say(tag([{ id: m.topic, status: 'done' }]))
     return result()
   }
+  // Words that must never vanish once shown (no-vanish.test.ts). Each streams as deltas, a pause after
+  // each so the app paints it, as Claude Code streams them.
+  const deltas = async (...pieces: string[]) => {
+    for (const text of pieces) {
+      out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } })
+      await sleep(200)
+    }
+  }
+  // Words before a step (narration), then a step, another with no words of its own, then the answer.
+  if (t.includes('narrate then work')) {
+    const said = 'Checking the build first.\n\nThen the tests, one by one.'
+    await deltas('Checking the build ', 'first.\n\nThen the tests, ', 'one by one.')
+    say(said)
+    tool('nw-1', 'Bash', { command: 'make', description: 'Build it' })
+    toolResult('nw-1', 'ok')
+    await sleep(300)
+    tool('nw-2', 'Read', { file_path: `${cwd}/README.md` })
+    toolResult('nw-2', '# Readme')
+    await sleep(300)
+    await deltas('All green', ' now.\n<clu', `ed>${JSON.stringify({ topics: [{ id: m.topic, title: `Topic ${m.topic}`, status: 'done' }] })}</clued>`)
+    return finish(m, 'All green now.')
+  }
+  // The stream breaks off (overloaded): no whole text block, an error for a result.
+  if (t.includes('answer breaks off')) {
+    await deltas('Halfway through ', 'the answer')
+    return result({ is_error: true, result: 'API Error: Overloaded' })
+  }
+  // Claude's own turns after the answer, as when a background job reports in: one that writes only
+  // its tag, streamed a piece at a time ("<", "clued", the rest), and two updates on this message, the
+  // second folding the first under it.
+  if (t.includes('updates fold')) {
+    finish(m, 'Started the job.', 'claude')
+    if (!(await release('fold', 20_000))) return
+    const done = (status: string) => `<clued>${JSON.stringify({ topics: [{ id: m.topic, title: `Topic ${m.topic}`, status }] })}</clued>`
+    await deltas('<', 'clued', done('claude').slice(6))
+    say(done('claude'))
+    result()
+    await sleep(300)
+    await deltas('Waiting for ', 'CI to finish.\n', done('claude'))
+    say(`Waiting for CI to finish.\n${done('claude')}`)
+    result()
+    await sleep(600)
+    await deltas('CI is green, ', 'merged.\n', done('done'))
+    say(`CI is green, merged.\n${done('done')}`)
+    return result()
+  }
   // The last text is a reply part with its tag, and the result repeats it (as Claude Code's does).
   if (t.includes('end on a part')) {
     const text = `<<reply ${m.topic}>>\nThe only part.\n${tag([{ id: m.topic, status: 'done' }])}`
