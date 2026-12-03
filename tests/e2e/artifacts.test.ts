@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { rowOf, withApp, writeSession } from './harness.ts'
+import { frozenClock, rowOf, withApp, writeSession } from './harness.ts'
 import type { App } from './harness.ts'
 import { fakeGh, prJson } from './fake-gh.ts'
 
@@ -172,7 +172,10 @@ describe('the Artifacts tab', () => {
     }))
 
   test('removed ones stay removed after a restart; "N removed · show" brings them back; a narrow panel keeps ↩ only', async () => {
-    const t0 = Date.now() - 3600_000
+    // The app's clock is frozen at mid-day (frozenClock), the session an hour before: its rows say the
+    // time alone ("13:32"), never a weekday, which a real clock just past midnight would add.
+    const NOW = Date.UTC(2026, 11, 3, 14, 32)
+    const t0 = NOW - 3600_000
     const at = (min: number) => new Date(t0 + min * 60_000).toISOString()
     const history = (work: string) => [
       { type: 'user', timestamp: at(0), message: { content: 'Draw the checkout flow and give me the report.' } },
@@ -182,15 +185,16 @@ describe('the Artifacts tab', () => {
     ]
     let saved: unknown
     await withApp({
-      args: ['--resume', 'art'], height: 40, setup: ({ dir, home, work }) => {
+      args: ['--resume', 'art'], height: 40, env: frozenClock(NOW), setup: ({ dir, home, work }) => {
         fakeGh(dir)
-        writeFileSync(join(dir, 'pr.json'), JSON.stringify(prJson(Date.now(), { number: 170, title: 'Faster checkout', url: 'https://github.com/acme/shop/pull/170' })))
+        writeFileSync(join(dir, 'pr.json'), JSON.stringify(prJson(NOW, { number: 170, title: 'Faster checkout', url: 'https://github.com/acme/shop/pull/170' })))
         writeFileSync(join(work, 'flow.png'), png(30, 20))
         writeSession(home, work, 'art', history(work))
       },
     }, async app => {
       let s = panelOf(app, await app.waitFor('Images & diagrams'))
       assert.match(s, /▣ Checkout flow with/)
+      assert.match(rowOf(s, '▣ Checkout'), / 13:36 ↩/)
       assert.match(s, /↗ Report/)
       assert.match(s, /✻ opened by Claude/)
       // ✓ done (under the pointer) takes Claude's PR off the list, for good in this session.
@@ -204,7 +208,7 @@ describe('the Artifacts tab', () => {
       saved = kept(app.home, 'art')
     })
     await withApp({
-      args: ['--resume', 'art'], width: 100, height: 40, setup: ({ dir, home, work }) => {
+      args: ['--resume', 'art'], width: 100, height: 40, env: frozenClock(NOW), setup: ({ dir, home, work }) => {
         fakeGh(dir)
         writeFileSync(join(work, 'flow.png'), png(30, 20))
         writeSession(home, work, 'art', history(work))
