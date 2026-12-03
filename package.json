@@ -15,7 +15,7 @@
     "typecheck": "tsc --ignoreConfig --types node --noEmit --strict --allowImportingTsExtensions --module nodenext --moduleResolution nodenext --target es2023 --skipLibCheck app/main.ts app/attach.ts app/setup-cli.ts app/feedback-cli.ts app/update-cli.ts hooks/model.ts tests/unit/*.ts tests/e2e/*.ts eval/usability/*.ts eval/coverage.ts eval/coverage-core.ts eval/picture-judge.ts eval/picture-judge-core.ts scripts/test-shard.ts eval/live/*.ts eval/long-core.ts"
   },
   "devDependencies": {
-    "@types/node": "^22.20.6",
+    "@types/node": "^22.20.7",
     "c8": "^12.0.0",
     "typescript": "^7.0.2"
   }
