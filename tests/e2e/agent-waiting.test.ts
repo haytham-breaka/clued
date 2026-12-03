@@ -38,7 +38,7 @@ describe('an agent waiting on its own background work', () => {
       const [, on, words, cmd, line] = linesFrom(s, '◷ James', 5)
       assert.match(on!, /↳ “the agent waits on its own work”/)
       assert.match(words!, /^ +waiting · I'll wait for CI to finish\./)
-      assert.match(cmd!, /◐ Watch CI +running \d+s/)
+      assert.match(cmd!, /└ ◐ Watch CI +\d+s/)
       assert.match(line!, /\$ gh pr checks 9 --watch(?! ·)/)
       // Your message is still being worked on, by it.
       assert.match(s, /the agent waits on its own work +James · waiting/)

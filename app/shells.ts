@@ -1,6 +1,6 @@
 // Background shell commands: a Bash call with run_in_background (or one Claude Code moved to the
 // background when it ran past its timeout). Claude Code runs it apart from the turn and writes its
-// output to a file; the panel lists each under Background, and a click opens its command and output.
+// output to a file; the panel lists each in Agents, under whoever ran it, and a click opens its command and output.
 //
 // What the stream shows (Claude Code 2.1, headless): the Bash tool_use (input: command, description,
 // run_in_background), a `task_started` system event (task_type local_bash, is_backgrounded, the call's

@@ -88,6 +88,7 @@ describe('words never vanish once shown', () => {
       const chat = chatOf(s).split('\n')
       assert.ok(chat.findIndex(l => l.includes('preview.example.dev/run/42')) < chat.findIndex(l => l.includes('Did the preview page load')), 'above the question')
       // The Artifacts tab lists its link, as it would a reply's.
+      await app.openTab('Art')
       await app.waitFor(x => /↗ (?:preview\.example\.dev|Topic)/.test(x) && x.includes('Pages & links'))
     }))
 

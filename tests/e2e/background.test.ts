@@ -1,5 +1,5 @@
-// Background shell commands (Bash run_in_background): listed under Background in the panel with
-// how long they run and how they ended, a click opens the command and its output (followed while it
+// Background shell commands (Bash run_in_background): listed in the panel's Agents, each under whoever
+// started it, with how long they run and how they ended, a click opens the command and its output (followed while it
 // runs), ✕ stop asks Claude to stop one, ↻ run again asks Claude to run a stopped or failed one again,
 // and they come back from the session file on resume.
 
@@ -39,12 +39,14 @@ describe('background commands', () => {
   test('one row while it runs; its view follows the output; it ends done with its exit code, and Claude follows up', () =>
     withApp({ setup: widePanel, width: 160, height: 50 }, async app => {
       let s = await app.screen()
-      assert.ok(!s.includes('Background'), 'no section without a command')
+      assert.ok(!s.includes('└'), 'no command row without a command')
       await app.send('start a background command')
       await app.waitFor('Started the slow tests in the background.')
-      s = await app.waitFor(/Background +1 running/)
-      assert.match(rowOf(s, '◐ Run the slow tests'), /◐ Run the slow tests +running \d+s/)
-      assert.match(s, /\$ npm test -- --slow/)
+      s = await app.waitFor(/Agents +1 in background/)
+      assert.ok(!s.includes('Background '), 'no Background section: the command is under whoever ran it')
+      assert.match(rowOf(s, '◐ Run the slow tests'), /└ ◐ Run the slow tests +\d+s/)
+      // Claude ran it: under Claude's row.
+      assert.match(subRowOf(s, '✻ Claude'), /└ ◐ Run the slow tests/)
       assert.ok(!s.includes('↻ run again'), 'nothing to run again while it runs')
 
       // Its view: what it is, who ran it and for which message, the command and its output so far.
@@ -76,7 +78,7 @@ describe('background commands', () => {
       assert.ok(!s.includes('✕ stop'), 'nothing to stop')
       assert.ok(!s.includes('↻ run again'), 'a command that ended done is not offered to run again, in its view or its row')
       assert.match(rowOf(s, '✓ Run the slow tests'), /done \d+s ago/)
-      assert.match(s, /Background +all done/)
+      assert.match(s, /Agents +all done/)
       app.keys('Escape')
       s = await app.waitFor('The slow tests passed.')
       assert.ok(!s.includes('Output so far'))
@@ -86,11 +88,11 @@ describe('background commands', () => {
     withApp({ setup: widePanel, width: 160, height: 50 }, async app => {
       await app.send('now try more commands')
       let s = await app.waitFor('The lint failed, and I stopped the dev server.')
-      s = await app.waitFor(/Background +1 running/)
-      assert.match(rowOf(s, '✕ Lint everything'), /failed \(exit 2\) \d+s ago/)
+      s = await app.waitFor(/Agents +1 in background/)
+      assert.match(rowOf(s, '✕ Lint everything'), /└ ✕ Lint everything +failed \d+s ago/)
       // No description: the row shows its command.
       assert.match(rowOf(s, '■ npm run dev'), /stopped \d+s ago/)
-      assert.match(rowOf(s, '◐ Wait a long time'), /running \d+s/)
+      assert.match(rowOf(s, '◐ Wait a long time'), /└ ◐ Wait a long time +\d+s/)
       assert.ok(!/[◐✓✕■] Clean the build/.test(s), 'a call that never ran is not listed')
       // Failed and stopped: ↻ run again on their rows; not on the running one.
       assert.match(subRowOf(s, '✕ Lint everything'), /\$ make lint · ran \d+s +↻ run again/)
@@ -132,7 +134,7 @@ describe('background commands', () => {
     withApp({ setup: widePanel, width: 160, height: 50 }, async app => {
       await app.send('now try more commands')
       await app.waitFor('The lint failed, and I stopped the dev server.')
-      await app.waitFor(/Background +1 running/)
+      await app.waitFor(/Agents +1 in background/)
 
       // From the failed command's row in the panel.
       await rerunFromPanel(app, '✕ Lint everything')
@@ -162,8 +164,11 @@ describe('background commands', () => {
     withApp({ setup: widePanel, width: 160, height: 50 }, async app => {
       await app.send('the agent runs a command')
       await app.waitFor('The build helper says the build failed.')
-      const s = await app.waitFor(/✕ Build the app +failed \(exit 1\)/)
-      assert.match(subRowOf(s, '✕ Build the app'), /\$ make build · by James \(implementer\) ·.* ↻ run again/)
+      const s = await app.waitFor(/└ ✕ Build the app +failed/)
+      assert.match(subRowOf(s, '✕ Build the app'), /\$ make build · ran .* ↻ run again/)
+      // Under the agent that ran it.
+      const ls = s.split('\n')
+      assert.ok(ls.findIndex(l => l.includes('James (implementer)')) < ls.findIndex(l => l.includes('✕ Build the app')), s)
       await app.click('Build the app', { area: 'panel' })
       await inView(app, 'Build the app')
       await app.waitFor(/\$ Background command +bagent9 +· +failed \(exit 1\) +↻ run again/)
@@ -178,22 +183,20 @@ describe('background commands', () => {
     withApp({ setup: widePanel, width: 160, height: 50 }, async app => {
       await app.send('the agent waits on CI')
       await app.waitFor('Started the merge helper.')
-      let s = await app.waitFor(/◐ Wait for CI +running/)
-      assert.match(s, /◐ Serve the docs +running/)
-      assert.match(s, /2 running/)
-      // Who ran each: the agent Claude Code names as its parent; the call (from the transcript) gives the command.
-      s = await app.waitFor(/\$ gh pr checks 7 --watch · by /)
-      assert.doesNotMatch(subRowOf(s, 'Wait for CI'), /Claude \(lead\)/)
+      let s = await app.waitFor(/└ ◐ Wait for CI +\d+s/)
+      assert.match(s, /└ ◐ Serve the docs +\d+s/)
+      // Who ran each: the agent Claude Code names as its parent, so both are under it, not under Claude.
+      const at = (s: string, text: string) => s.split('\n').findIndex(l => l.includes(text))
+      assert.ok(at(s, 'Claude (lead)') < at(s, 'Merge helper') && at(s, 'Merge helper') < at(s, 'Wait for CI') && at(s, 'Merge helper') < at(s, 'Serve the docs'), s)
       // The agent ends: its commands are still running, as Claude Code still lists them.
       app.release('aw-agent')
       await app.settle()
-      s = await app.waitFor(/◐ Serve the docs +running/)
-      assert.match(s, /◐ Wait for CI +running/)
+      s = await app.waitFor(/◐ Serve the docs +\d+s/)
+      assert.match(s, /◐ Wait for CI +\d+s/)
       // CI ends: no word of it in the stream, only in the agent's transcript.
       app.release('aw-ci')
       s = await app.waitFor(/✓ Wait for CI +done/)
-      assert.match(s, /◐ Serve the docs +running/)
-      assert.match(s, /1 running/)
+      assert.match(s, /◐ Serve the docs +\d+s/)
     }))
 
   test('on resume, commands come back from the session file: ended as it says, or stopped with its Claude Code', async () => {
@@ -219,8 +222,8 @@ describe('background commands', () => {
     }
     await withApp({ setup, args: ['--resume', 'old-b'], width: 160, height: 50 }, async app => {
       let s = await app.waitFor('The suite failed.')
-      s = await app.waitFor(/Background +all done/)
-      assert.match(rowOf(s, '✕ Run the suite'), /failed \(exit 1\) \d+m \d+s ago/)
+      s = await app.waitFor(/└ ✕ Run the suite/)
+      assert.match(rowOf(s, '✕ Run the suite'), /failed \d+m ago/)
       assert.match(rowOf(s, '■ Watch the files'), /stopped/)
       await app.click('Run the suite', { area: 'panel' })
       await inView(app, 'Run the suite')

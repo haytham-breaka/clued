@@ -8,7 +8,7 @@ import { jobMark, jobName, scheduleLine, stateLabel } from './scheduled.ts'
 import type { Job } from './scheduled.ts'
 import { entryLine, entryMark } from './system-jobs.ts'
 import type { SysEntry } from './system-jobs.ts'
-import { canRerun, shellName, shellState } from './shells.ts'
+import { canRerun, shellName } from './shells.ts'
 import type { Shell } from './shells.ts'
 import type { Saved, Step, Turn, Work } from './session.ts'
 import { canContinue, currentTask, cutCause, cutLabel, isWaiting, pulseOf, workingFor } from './tasks.ts'
@@ -168,9 +168,72 @@ const pulseText = (pulse: Pulse | undefined, now: number, plain?: string, short 
 
 export const FOLDED = 7
 
+/** The tabs of the row at the panel's foot, in its order: what you look up, not what needs you now. */
+export type TabId = 'saved' | 'artifacts' | 'prs' | 'scheduled' | 'sessions'
+export const TAB_IDS: readonly TabId[] = ['saved', 'artifacts', 'prs', 'scheduled', 'sessions']
+
+/**
+ * Something from a tab that needs you now, listed in Waiting on you after Claude's questions: a PR's
+ * failed check or new comment, another session waiting on you. `key`: what ✕ drops (it stays in its tab).
+ */
+export type Promoted = { key: string; mark: string; fg: number; text: string; open: () => void }
+
+/** What a tab has that needs you now, before the app gives it its click (see Promoted). */
+export type Promotion = { key: string; kind: 'fail' | 'comment' | 'session'; mark: string; fg: number; text: string; url?: string; session?: string }
+
+/**
+ * What the tabs have that needs you now, for Waiting on you, unless you dropped it (`dropped`, by key):
+ * each open PR (yours from /review, or Claude's) whose check fails (`✗ PR #193: test (macos) failed`) or
+ * whose conversation has comments you haven't seen (`💬 PR #193: new comment from bob`), and each other
+ * session waiting on you (`✋ work · “Which region…”`). A key names what it is about (the failing check,
+ * the count of comments, since when the session waits), so the next failure, comment or question shows
+ * again after you dropped one.
+ */
+export function promotions(prs: readonly Reviewing[], sessions: readonly { key: string; cwd: string; state: string; at: number; waitText?: string; where?: string }[], dropped: ReadonlySet<string>, folder: (cwd: string) => string): Promotion[] {
+  const out: Promotion[] = []
+  for (const x of shownReviews([...prs])) {
+    if (x.state !== 'OPEN') continue
+    if (x.checks === 'fail') out.push({ key: `fail:${x.url}:${x.failed ?? ''}`, kind: 'fail', mark: '✗', fg: C.red, text: `PR #${x.number}: ${x.failed ?? 'a check'} failed`, url: x.url })
+    const fresh = x.comments - x.seen
+    if (fresh > 0) out.push({ key: `comment:${x.url}:${x.comments}`, kind: 'comment', mark: '💬', fg: C.magenta, text: `PR #${x.number}: ${fresh === 1 ? 'new comment' : `${fresh} new comments`}${x.lastBy ? ` from ${x.lastBy}` : ''}`, url: x.url })
+  }
+  for (const i of sessions) {
+    if (i.state !== 'waiting' || i.where === 'this') continue
+    out.push({ key: `session:${i.key}:${i.at}`, kind: 'session', mark: '✋', fg: C.yellow, text: `${folder(i.cwd)} · ${i.waitText ? `“${i.waitText}”` : 'waiting on you'}`, session: i.key })
+  }
+  return out.filter(x => !dropped.has(x.key))
+}
+
+/**
+ * The tabs with something new since you last opened them: each tab's `sigs` (what it lists, as a
+ * string that changes when something is added or changes) against what it was when you last had it
+ * open (`seen`). The open tab is seen as it is now; one never seen counts what it has as new, except
+ * `quiet` ones (seen as they are the first time: the PRs and sessions you had before this one began).
+ * `seen` comes back updated; `changed` when it did.
+ */
+export function freshTabs(sigs: Partial<Record<TabId, string>>, seen: Partial<Record<TabId, string>>, open: TabId | '', quiet: readonly TabId[] = []): { fresh: Set<TabId>; seen: Partial<Record<TabId, string>>; changed: boolean } {
+  const next = { ...seen }
+  const fresh = new Set<TabId>()
+  for (const id of TAB_IDS) {
+    const sig = sigs[id]
+    if (sig == null) continue
+    if (id === open || (next[id] == null && quiet.includes(id))) next[id] = sig
+    else if (sig !== (next[id] ?? '')) fresh.add(id)
+  }
+  return { fresh, seen: next, changed: JSON.stringify(next) !== JSON.stringify(seen) }
+}
+
 export type PanelCtx = {
   /** The other sessions running (app/sessions.ts otherRows), for its width and its rows' width. */
-  others?: (width: number, rowWidth: number) => { header: Line; rows: Line[]; footer: Line } | undefined
+  others?: (width: number, rowWidth: number) => { header: Line; rows: Line[]; footer: Line; count: number } | undefined
+  /** The tab open above the tab row ('' or none: folded), opening one (the open one again, or '', folds it). */
+  tab?: TabId | ''
+  openTab?: (id: TabId | '') => void
+  /** The tabs with something new since you last opened them (a yellow • after their count). */
+  freshTabs?: ReadonlySet<TabId>
+  /** What the tabs have that needs you now (Waiting on you lists them), and ✕ on one (or dismiss all). */
+  promoted?: Promoted[]
+  drop?: (keys: string[]) => void
   /** Messages you saved to get back to later; a click goes to one, ✕ unsaves it. */
   saved?: readonly Saved[]
   openSaved?: (anchor: string) => void
@@ -245,7 +308,7 @@ export type PanelCtx = {
   openJob: (toolId: string) => void
   jobView: string
   /**
-   * The system's own scheduler (crontab, launchd agents), in a tab beside Scheduled: given once this
+   * The system's own scheduler (crontab, launchd agents), an inner tab beside Scheduled: given once this
    * session's Claude ran something there (or while the tab is open). Each entry, whether a call of Claude's added or changed it, and whether it is
    * Claude Code's own background service; a click opens one (its view is jobView's, as `sys:<key>`).
    */
@@ -276,15 +339,13 @@ export type PanelCtx = {
    */
   reviews?: { list: Reviewing[]; here: Set<string>; open: (url: string) => void; done: (url: string) => void; byClaude?: Map<string, number> }
   /**
-   * What Claude made in this session (artifacts.ts), in a tab beside ★ Saved: images and diagrams,
+   * What Claude made in this session (artifacts.ts), its own tab in the tab row: images and diagrams,
    * pages and links, and (folded) the documents it created. `picked`: the row the keys are on (its
    * actions show under it while the tab has the keys, `isFocused`: a click on its mark gives them).
    * `justRemoved`: shown in its place as "removed · undo" for a moment.
    */
   artifacts?: {
     list: Artifacts & { removed: number }
-    isTab: boolean
-    tab: (on: boolean) => void
     isFocused: boolean
     picked?: string
     justRemoved?: string
@@ -341,6 +402,9 @@ function legendLines(width: number, close: () => void): Line[] {
     item('⚠', C.red, 'reply lost'),
     row(width, [{ text: '  ↩ ', style: { fg: C.faint }, action: close }, { text: 'replied  ', style: { fg: C.gray }, action: close }, { text: '↻ ', style: { fg: C.faint }, action: close }, { text: 'status', style: { fg: C.gray }, action: close }]),
     row(width, [{ text: '  mark: open chain · text: jump', style: { fg: C.faint }, action: close }]),
+    // The panel's layout: what needs you on top, what you look up in the tab row at its foot.
+    row(width, [{ text: '  tab row ', style: { fg: C.gray }, action: close }, { text: '(foot): click or Alt+1…5', style: { fg: C.faint }, action: close }]),
+    item('•', C.yellow, 'new in a tab since you looked'),
   ]
 }
 
@@ -510,7 +574,7 @@ export const ART_ICON: Record<ArtKind, { ch: string; fg: number }> = {
  * its actions: ↗ open, ↩ in chat, ✕ remove. The pointer on a row changes nothing. One just removed says
  * so in its place, with undo; those removed before are counted under the list, a click brings them back.
  */
-function artifactsSection(a: NonNullable<PanelCtx['artifacts']>, width: number, isNarrow: boolean, tabs: Span[], hscroll: number, now: number): PanelSection {
+function artifactsSection(a: NonNullable<PanelCtx['artifacts']>, width: number, isNarrow: boolean, header: Line[], hscroll: number, now: number): PanelSection {
   const iw = width - 1
   const { visuals, links, docs } = a.list
   const sel = a.isFocused ? a.picked : undefined
@@ -553,7 +617,6 @@ function artifactsSection(a: NonNullable<PanelCtx['artifacts']>, width: number, 
     ]), x.id)
     focus = [from, rows.length - 1]
   }
-  const gone = a.justRemoved ? 1 : 0
   const has = (l: Artifact[]) => l.filter(x => x.id !== a.justRemoved).length
   if (visuals.length) {
     group(isNarrow ? 'Images, diagrams' : 'Images & diagrams', has(visuals))
@@ -572,11 +635,10 @@ function artifactsSection(a: NonNullable<PanelCtx['artifacts']>, width: number, 
     }
   }
   if (!rows.length) push(row(iw, [{ text: '   nothing left to show', style: { fg: C.faint, italic: true } }]))
-  const count = visuals.length + links.length + (a.isDocs ? docs.length : 0) - gone
   return {
     id: 'artifacts',
     cap: 16,
-    header: [row(width, tabs, [{ text: String(count), style: { fg: C.faint } }])],
+    header,
     rows,
     keys,
     ...(focus ? { focus } : {}),
@@ -586,7 +648,64 @@ function artifactsSection(a: NonNullable<PanelCtx['artifacts']>, width: number, 
 
 export type PanelList = { start: number; end: number; total: number; max: number }
 
-export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: number; lists?: Record<string, PanelList> } {
+/** A tab in the tab row: how many it has, and whether something is new there since you last opened it. */
+export type TabInfo = { id: TabId; count: number; isNew?: boolean }
+const CLOSE = '✕ close'
+/** Each tab's name in the row: its word, a shorter one, and a mark alone (for a narrow panel). */
+const TAB_WORDS: Record<TabId, readonly [string, string, string]> = {
+  saved: ['★', '★', '★'],
+  artifacts: ['Artifacts', 'Art', '◇'],
+  prs: ['PRs', 'PRs', '⇄'],
+  scheduled: ['⏰', '⏰', '⏰'],
+  sessions: ['Sessions', 'Sess', '◎'],
+}
+/** The row's forms, widest first: which name, whether a mark keeps a space before its count, the separator. */
+const TAB_FORMS: { word: 0 | 1 | 2; gap: boolean; sep: string }[] = [
+  { word: 0, gap: true, sep: ' · ' },
+  { word: 1, gap: true, sep: ' · ' },
+  { word: 1, gap: false, sep: ' · ' },
+  { word: 1, gap: false, sep: ' ' },
+  { word: 2, gap: false, sep: ' ' },
+]
+
+/**
+ * The tab row, one line `width` wide: each tab's name and count (`★ 2 · Artifacts 4 · PRs 2 · ⏰ 1 ·
+ * Sessions 2`), the open one highlighted, a yellow • after one with something new. Narrower, the
+ * words go short, then the spaces, then only marks are left; still too wide, the tabs before the open
+ * one go first (‹ says some are left out), then the end is cut.
+ */
+export function tabRow(tabs: TabInfo[], open: TabId | '', width: number, click: (id: TabId) => void): Line {
+  const build = (f: (typeof TAB_FORMS)[number], from = 0): Span[] => {
+    const out: Span[] = from ? [{ text: '‹ ', style: { fg: C.faint }, action: () => click(tabs[from - 1]!.id) }] : []
+    tabs.slice(from).forEach((t, i) => {
+      if (i) out.push({ text: f.sep, style: { fg: C.faint } })
+      const w = TAB_WORDS[t.id][f.word]
+      const label = `${w}${[...w].length > 1 || f.gap ? ' ' : ''}${t.count}`
+      const isOpen = t.id === open
+      out.push({ text: isOpen ? ` ${label} ` : label, style: isOpen ? { bg: C.cyan, fg: 16, bold: true } : { fg: C.gray }, action: () => click(t.id) })
+      if (t.isNew && !isOpen) out.push({ text: '•', style: { fg: C.yellow, bold: true }, action: () => click(t.id) })
+    })
+    return out
+  }
+  const fits = (l: Span[]) => l.reduce((n, x) => n + cells(x.text), 0) <= width
+  for (const f of TAB_FORMS) {
+    const l = build(f)
+    if (fits(l)) return row(width, l)
+  }
+  const last = TAB_FORMS.at(-1)!
+  const at = tabs.findIndex(t => t.id === open)
+  for (let from = 1; from <= at; from++) {
+    const l = build(last, from)
+    if (fits(l)) return row(width, l)
+  }
+  return row(width, build(last, Math.max(0, at)))
+}
+
+/**
+ * The panel's lines, `head` of them pinned at the top and `foot` at the bottom (the open tab and the
+ * tab row), the rest between them; where each section's box is (`lists`), and the tabs the row shows.
+ */
+export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: number; foot: number; lists?: Record<string, PanelList>; tabs: TabId[] } {
   /** The clicks on a message's [image N] markers. */
   const imagesOf = (t: Turn | undefined) => (t ? p.image?.(t) : undefined)
   if (p.isFolded || width < MIN_FULL) {
@@ -598,9 +717,10 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       rule(width),
     ]
     if (p.box.unread.length) L.push(row(width, [{ text: '●', style: { fg: C.magenta }, action: p.next }], [{ text: String(p.box.unread.length), style: { fg: C.magenta, bold: true }, action: p.next }]))
-    if (p.box.waiting.length) {
-      const first = () => p.openPart(p.box.waiting[0]!.id)
-      L.push(row(width, [{ text: '✋', action: first }], [{ text: String(p.box.waiting.length), style: { fg: C.yellow, bold: true }, action: first }]))
+    const asks = p.box.waiting.length + (p.promoted?.length ?? 0)
+    if (asks) {
+      const first = () => (p.box.waiting.length ? p.openPart(p.box.waiting[0]!.id) : p.promoted![0]!.open())
+      L.push(row(width, [{ text: '✋', action: first }], [{ text: String(asks), style: { fg: C.yellow, bold: true }, action: first }]))
     }
     const saved = p.saved ?? []
     if (saved.length) {
@@ -619,8 +739,8 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       const first = () => p.reviews!.open(prs[0]!.url)
       L.push(row(width, [{ text: '⇄', style: { fg: C.cyan, bold: true }, action: first }], [{ text: String(prs.filter(x => x.state === 'OPEN').length || prs.length), style: { fg: C.cyan, bold: true }, action: first }]))
     }
-    if (p.box.unread.length || p.box.waiting.length || saved.length || running || live || bg.length || prs.length) L.push(rule(width))
-    return { lines: L, head: 2 }
+    if (p.box.unread.length || asks || saved.length || running || live || bg.length || prs.length) L.push(rule(width))
+    return { lines: L, head: 2, foot: 0, tabs: [] }
   }
 
   const L: Line[] = []
@@ -657,8 +777,39 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
   const item = (lead: Span, text: string, action: () => void, dim = false, right: Span[] = []): Line =>
     row(iw, [lead, { text: slide(text, p.hscroll), style: { dim }, action }], right)
 
+  // ---- Waiting on you: Claude's questions, then what the tabs have that needs you now (a PR's failed
+  // check or new comment, another session waiting on you).
+  const promoted = p.promoted ?? []
+  if (waiting.length || promoted.length) {
+    const all = waiting.length + promoted.length
+    sections.push({
+      id: 'waiting',
+      cap: 5,
+      header: [row(width, [{ text: 'Waiting on you', style: { bold: true, fg: C.yellow } }], [{ text: String(all), style: { fg: C.yellow, bold: true } }])],
+      // ✕ on the left dismisses one: you won't answer it, and Claude is told not to wait. A click on the
+      // question goes to it and starts your answer, as its ↩ answer does. One from a tab: ✕ drops it
+      // from here (it stays in its tab), a click goes where its tab's row would.
+      rows: [
+        ...waiting.map(w => row(iw, [
+          { text: ' ✕', style: { fg: C.gray }, action: () => p.dismiss([w.id]) },
+          { text: ' ✋ ', style: { fg: C.yellow }, action: () => (p.answer ?? p.openPart)(w.id) },
+          { text: slide(w.question, p.hscroll), action: () => (p.answer ?? p.openPart)(w.id) },
+        ])),
+        ...promoted.map(x => row(iw, [
+          { text: ' ✕', style: { fg: C.gray }, action: () => p.drop?.([x.key]) },
+          { text: ` ${x.mark} `, style: { fg: x.fg }, action: x.open },
+          { text: slide(x.text, p.hscroll), action: x.open },
+        ])),
+      ],
+      ...(all > 1 ? { footer: [row(width, [{ text: '    dismiss all', style: { fg: C.gray }, action: () => {
+        if (waiting.length) p.dismiss(waiting.map(w => w.id))
+        if (promoted.length) p.drop?.(promoted.map(x => x.key))
+      } }])] } : {}),
+    })
+  }
+
   // ---- Replies you haven't read, or (its other tab) the ones you read last.
-  const tabs: Span[] = [
+  const readTabs: Span[] = [
     { text: 'Unread', style: p.isReadTab ? { fg: C.gray } : { bold: true, fg: unread.length ? C.magenta : undefined, underline: true }, action: () => (p.isReadTab ? p.readTab(false) : p.next()) },
     { text: '  ' },
     { text: 'Read', style: p.isReadTab ? { bold: true, underline: true } : { fg: C.gray }, action: () => p.readTab(true) },
@@ -667,7 +818,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     sections.push({
       id: 'read',
       cap: 6,
-      header: [row(width, tabs, [{ text: p.readList.length ? 'newest first' : 'none yet', style: { fg: C.faint } }])],
+      header: [row(width, readTabs, [{ text: p.readList.length ? 'newest first' : 'none yet', style: { fg: C.faint } }])],
       // A click opens it again; ● on the left makes it unread.
       rows: p.readList.map(r => row(iw, [
         { text: ' ●', style: { fg: C.faint }, action: () => p.unreadParts([r.id]) },
@@ -678,7 +829,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
   else sections.push({
     id: 'unread',
     cap: 6,
-    header: [row(width, tabs,
+    header: [row(width, readTabs,
       unread.length ? [{ text: `${unread.length} `, style: { fg: C.magenta, bold: true }, action: p.next }, { text: 'next ▸', style: { fg: C.magenta }, action: p.next }] : [{ text: 'none', style: { fg: C.faint } }])],
     // ✓ on the left marks one read, without opening it.
     rows: unread.map(u => row(iw, [
@@ -689,112 +840,10 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     ...(unread.length > 1 ? { footer: [row(width, [{ text: '    mark all read', style: { fg: C.gray }, action: () => p.readParts(unread.map(u => u.id)) }])] } : {}),
   })
 
-  // ---- Questions waiting on you.
-  if (waiting.length)
-    sections.push({
-      id: 'waiting',
-      cap: 5,
-      header: [row(width, [{ text: 'Waiting on you', style: { bold: true, fg: C.yellow } }], [{ text: String(waiting.length), style: { fg: C.yellow, bold: true } }])],
-      // ✕ on the left dismisses one: you won't answer it, and Claude is told not to wait. A click on the
-      // question goes to it and starts your answer, as its ↩ answer does.
-      rows: waiting.map(w => row(iw, [
-        { text: ' ✕', style: { fg: C.gray }, action: () => p.dismiss([w.id]) },
-        { text: ' ✋ ', style: { fg: C.yellow }, action: () => (p.answer ?? p.openPart)(w.id) },
-        { text: slide(w.question, p.hscroll), action: () => (p.answer ?? p.openPart)(w.id) },
-      ])),
-      ...(waiting.length > 1 ? { footer: [row(width, [{ text: '    dismiss all', style: { fg: C.gray }, action: () => p.dismiss(waiting.map(w => w.id)) }])] } : {}),
-    })
-
-  // ---- The other sessions running (in the background, or in other windows): a click opens one here.
-  const others = p.others?.(width, iw)
-  if (others) sections.push({ id: 'others', cap: 8, header: [others.header], rows: others.rows, footer: [others.footer] })
-
-  // ---- Messages you saved to get back to later, newest first. ✕ unsaves one; a click goes to it. Its
-  // other tab, Artifacts, is what Claude made in this session (with nothing saved, the only one).
-  const saved = [...(p.saved ?? [])].reverse()
-  const art = p.artifacts
-  const hasArt = !!art && art.list.visuals.length + art.list.links.length + art.list.docs.length + art.list.removed > 0
-  const isArt = !!art && hasArt && (art.isTab || !saved.length)
-  /** The two tabs' names, the open one bold and underlined; with nothing saved, Artifacts alone. */
-  const savedTabs = (): Span[] => {
-    if (!hasArt) return [{ text: '★ Saved', style: { bold: true, fg: C.yellow } }]
-    return [
-      ...(saved.length ? [{ text: '★ Saved', style: isArt ? { fg: C.gray } : { bold: true, fg: C.yellow, underline: true }, action: () => art!.tab(false) }, { text: '  ' }] : []),
-      { text: 'Artifacts', style: isArt ? { bold: true, fg: C.blue, underline: true } : { fg: C.gray }, action: () => art!.tab(true) },
-    ]
-  }
-  if (isArt) sections.push(artifactsSection(art, width, isNarrow, savedTabs(), p.hscroll, now))
-  else if (saved.length) {
-    // A click on its mark (you, ✻) opens one: its whole text, and under it ↗ go to · ✕ unsave; again closes it.
-    const opened = new Set(p.grow ?? [])
-    const rows: Line[] = []
-    const keys: string[] = []
-    for (const x of saved) {
-      const open = () => p.openSaved?.(x.anchor)
-      const unsave = () => p.unsave?.(x.anchor)
-      const isOpen = opened.has(`saved:${x.anchor}`)
-      const toggle = p.toggleRow ? () => p.toggleRow!(`saved:${x.anchor}`) : open
-      rows.push(row(iw, [
-        { text: ' ✕', style: { fg: C.gray }, action: unsave },
-        { text: x.who === 'me' ? ' you ' : ' ✻ ', style: { fg: x.who === 'me' ? C.cyan : C.gray, bold: isOpen }, action: toggle },
-        ...imageSpans(slide(preview(x.text, 200), isOpen ? 0 : p.hscroll), imagesOf(x.who === 'me' ? p.turnOf(x.anchor.slice(3)) : undefined), undefined, open),
-      ], [{ text: stamp(x.at, now), style: { fg: C.faint }, action: open }]))
-      keys.push(x.anchor)
-      if (!isOpen) continue
-      rows.push(row(iw, [
-        { text: '   ' },
-        { text: '↗ go to', style: { fg: C.cyan, bold: true }, action: open },
-        { text: isNarrow ? ' ' : '   ' },
-        { text: '✕ unsave', style: { fg: C.gray }, action: unsave },
-      ]))
-      keys.push(x.anchor)
-    }
-    sections.push({
-      id: 'saved',
-      cap: 5,
-      header: [row(width, savedTabs(), [{ text: String(saved.length), style: { fg: C.yellow, bold: true } }])],
-      rows,
-      keys,
-    })
-  }
-
-  // ---- PRs: the ones you are reviewing (/review) and the ones Claude opened in this session (✻ under
-  // theirs), open ones first, the one opened last on top. The row under the pointer has ✓ done at its
-  // right, in place of its note (the same line: nothing moves); merged and closed ones stay, dimmed, till then.
-  const prs = shownReviews(p.reviews?.list ?? [])
-  if (prs.length && p.reviews) {
-    const r = p.reviews
-    const open = prs.filter(x => x.state === 'OPEN').length
-    const fresh = prs.reduce((n, x) => n + Math.max(0, x.comments - x.seen), 0)
-    const rows: Line[] = []
-    const keys: string[] = []
-    prs.forEach((x, i) => {
-      const go = () => r.open(x.url)
-      const { left, right } = reviewRow(x, iw, { here: r.here, isHover: p.hover === `reviews:${i}`, open: go, done: () => r.done(x.url) })
-      rows.push(row(iw, left, right))
-      keys.push(String(i))
-      const by = r.byClaude?.get(x.url)
-      if (by == null) return
-      const dim = x.state !== 'OPEN'
-      rows.push(row(iw, [
-        { text: '   ' },
-        { text: '✻ ', style: { fg: dim ? C.faint : C.magenta, bold: !dim }, action: go },
-        { text: isNarrow ? 'by Claude' : 'opened by Claude', style: { fg: dim ? C.faint : C.magenta }, action: go },
-        ...(isNarrow ? [] : [{ text: ` · ${stamp(by, now)}`, style: { fg: C.gray }, action: go }]),
-      ]))
-      keys.push(String(i))
-    })
-    sections.push({
-      id: 'reviews',
-      cap: 6,
-      header: [row(width, [{ text: 'PRs', style: { bold: true, fg: C.cyan } }], fresh && !isNarrow ? [{ text: `💬${fresh} new · `, style: { fg: C.magenta } }, { text: String(open), style: { fg: C.faint } }] : [{ text: open === prs.length ? String(open) : `${open} open`, style: { fg: C.faint } }])],
-      rows,
-      keys,
-    })
-  }
-
   // ---- Who is working on what: Claude itself, then (a section of their own) the agents it started,
-  // each with the messages it is on.
+  // each with the messages it is on, and under each the background commands and Monitors it started
+  // (Bash run_in_background): what each runs, how long, how it ended. A click opens its command and its
+  // output so far. One whose owner isn't listed is under Claude.
   // One an exit stopped stays a day: it may be continued.
   const shownAgents = p.agents.filter(a => a.state === 'running' || now - (a.endedAt ?? now) < (a.cut && a.state === 'stopped' ? 24 * 3_600_000 : AGENT_KEEP_MS))
   /** Under each worker: the message it is on (a click goes to that message, for context) and its latest step. */
@@ -808,9 +857,41 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
   // One section for everyone working: Claude first, then each agent it started, by name and role.
   // Each one's lines share its key ('main', else the agent's id): a click on its mark, when any of them
   // is cut, shows them whole (again closes them); else the mark opens it, as the rest of its row does.
-  if (p.main || shownAgents.length) {
+  const shells = p.shells ?? []
+  const listed = new Set(shownAgents.map(a => a.id))
+  const shellsOf = (owner: string | undefined) => shells.filter(x => (owner ? x.shell.by === owner : !x.shell.by || !listed.has(x.shell.by)))
+  if (p.main || shownAgents.length || shells.length) {
     const rows: Line[] = []
     const keys: string[] = []
+    /**
+     * A background command under whoever started it: `└`, its mark, what it runs, how long or how it
+     * ended; stopped or failed, ↻ run again under it. `isWaitedOn`: an agent waits on it, so its command
+     * line shows under it while it runs (when the row shows its description).
+     */
+    const shellRows = (list: typeof shells, isWaitedOn = false) => {
+      for (const { shell: s } of list) {
+        const go = () => p.openShell?.(s.id)
+        const isOn = p.jobView === s.id
+        const isRunning = s.state === 'running'
+        const icon = isRunning ? { t: '◐', fg: C.cyan } : s.state === 'done' ? { t: '✓', fg: C.green } : s.state === 'failed' ? { t: '✕', fg: C.red } : { t: '■', fg: C.gray }
+        // Its ◐ says it runs: how long, in its largest unit; ended, how and when (the exit code is in its view).
+        // (Its state in words only when its name still fits beside them: its mark says it too.)
+        const when = `${waited(now - (s.endedAt ?? now))} ago`
+        const right = isRunning ? waited(now - s.startedAt) : !isNarrow && 6 + cells(shellName(s, 80)) + 1 + cells(`${s.state} ${when}`) <= iw ? `${s.state} ${when}` : when
+        rows.push(row(iw, [
+          { text: isOn ? '  ▸ ' : '  └ ', style: { fg: isOn ? C.cyan : C.faint }, action: go },
+          { text: `${icon.t} `, style: { fg: icon.fg }, action: go },
+          { text: slide(shellName(s, 80), p.hscroll), style: { bold: isOn, dim: !isRunning && !isOn, fg: isOn ? C.cyan : isRunning ? undefined : C.gray }, action: go },
+        ], [{ text: right, style: { fg: isRunning ? C.cyan : s.state === 'failed' ? C.red : C.faint }, action: go }]))
+        const cmd = s.command.trim().split('\n')[0]!
+        if (isWaitedOn && isRunning && cmd && s.description.trim()) rows.push(row(iw, [{ text: '      ' }, { text: slide(`$ ${cmd}`, p.hscroll), style: { fg: C.faint }, action: go }]))
+        // Stopped or failed: ↻ run again under it, beside what it ran and how long, when the row has room.
+        if (canRerun(s) && p.rerunShell && iw >= 6 + RERUN.length + 1) {
+          const sub = [s.description.trim() && cmd && `$ ${cmd}`, s.endedAt ? `ran ${ago(s.endedAt - s.startedAt)}` : ''].filter(Boolean).join(' · ')
+          rows.push(row(iw, [{ text: '      ' }, ...(sub && iw >= 6 + RERUN.length + 2 + 8 ? [{ text: slide(sub, p.hscroll), style: { fg: C.faint }, action: go }] : [])], [{ text: RERUN, style: { fg: C.cyan, bold: true }, action: () => p.rerunShell!(s.id) }]))
+        }
+      }
+    }
     /** Keys the lines pushed since `from` as `key`; its mark (a span of its first line) opens them whole when one is cut. */
     const own = (from: number, key: string, mark: Span) => {
       while (keys.length < rows.length) keys.push(key)
@@ -832,6 +913,7 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       { text: onN, style: { fg: C.magenta }, action: open },
     ], [{ text: leadNote, style: { fg: p.main?.pulse?.kind === 'quiet' || p.main?.pulse?.kind === 'you' ? C.yellow : p.main ? C.cyan : C.faint }, action: open }]))
     if (p.main) about(rows, p.main.for, p.main.last, false, open)
+    shellRows(shellsOf(undefined))
     own(0, 'main', leadMark)
     // One waiting on its own background work (its turn stopped, its CI watch or merge script runs on)
     // is still at work: counted apart, and listed with what it waits on.
@@ -887,59 +969,17 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
         const label = cells(cutLabel(a)) <= room ? cutLabel(a) : cutCause(a)
         rows.push(row(iw, [{ text: '   ' }, { text: label, style: { fg: C.gray }, action: open }], go))
       }
-      // Waiting: the background commands of its own it waits on, as under Background (a click opens one).
-      if (waits)
-        for (const { shell: s } of (p.shells ?? []).filter(x => x.shell.by === a.id && x.shell.state === 'running')) {
-          const go = () => p.openShell?.(s.id)
-          rows.push(row(iw, [
-            { text: '   ' },
-            { text: '◐ ', style: { fg: C.cyan }, action: go },
-            { text: slide(shellName(s, 80), p.hscroll), style: { fg: p.jobView === s.id ? C.cyan : undefined }, action: go },
-          ], [{ text: `${isNarrow ? '' : 'running '}${ago(now - s.startedAt)}`, style: { fg: C.cyan }, action: go }]))
-          const cmd = s.command.trim().split('\n')[0]!
-          if (cmd && s.description.trim()) rows.push(row(iw, [{ text: '     ' }, { text: slide(`$ ${cmd}`, p.hscroll), style: { fg: C.faint }, action: go }]))
-        }
+      shellRows(shellsOf(a.id), waits)
       own(from, a.id, agentMark)
     }
     const stopped = shownAgents.filter(a => a.state === 'stopped' && a.cut).length
+    const liveShells = shells.filter(x => x.shell.state === 'running').length
     sections.push({
       id: 'agents',
       cap: 12,
-      header: [row(width, [{ text: 'Agents', style: { bold: true, fg: C.magenta } }], [{ text: waitingN ? waitingHead(running, waitingN, width - cells('Agents') - 1) : running ? `${running} working` : stopped ? `${stopped} stopped` : 'all done', style: { fg: running || waitingN ? C.cyan : stopped ? C.gray : C.faint } }])],
+      header: [row(width, [{ text: 'Agents', style: { bold: true, fg: C.magenta } }], [{ text: waitingN ? waitingHead(running, waitingN, width - cells('Agents') - 1) : running ? `${running} working` : liveShells ? `${liveShells} in background` : stopped ? `${stopped} stopped` : 'all done', style: { fg: running || waitingN || liveShells ? C.cyan : stopped ? C.gray : C.faint } }])],
       rows,
       keys,
-    })
-  }
-
-  // ---- Background shell commands (Bash run_in_background): what each runs, how long, how it ended.
-  // A click opens its command and its output so far.
-  const shells = p.shells ?? []
-  if (shells.length) {
-    const rows: Line[] = []
-    for (const { shell: s, by } of shells) {
-      const open = () => p.openShell?.(s.id)
-      const isOn = p.jobView === s.id
-      const isRunning = s.state === 'running'
-      const icon = isRunning ? { t: '◐', fg: C.cyan } : s.state === 'done' ? { t: '✓', fg: C.green } : s.state === 'failed' ? { t: '✕', fg: C.red } : { t: '■', fg: C.gray }
-      const right = isRunning ? `${isNarrow ? '' : 'running '}${ago(now - s.startedAt)}` : `${isNarrow ? '' : `${shellState(s)} `}${ago(now - (s.endedAt ?? now))} ago`
-      rows.push(row(iw, [
-        { text: isOn ? '▸' : ' ', style: { fg: C.cyan }, action: open },
-        { text: `${icon.t} `, style: { fg: icon.fg }, action: open },
-        { text: slide(shellName(s, 80), p.hscroll), style: { bold: isRunning || isOn, dim: !isRunning && !isOn, fg: isOn ? C.cyan : undefined }, action: open },
-      ], [{ text: right, style: { fg: isRunning ? C.cyan : s.state === 'failed' ? C.red : C.faint }, action: open }]))
-      // Under it: the command itself (when the row shows its description), and who ran it.
-      const cmd = s.description.trim() ? s.command.trim().split('\n')[0]! : ''
-      const sub = [cmd && `$ ${cmd}`, by && `by ${by}`, !isRunning && s.endedAt ? `ran ${ago(s.endedAt - s.startedAt)}` : ''].filter(Boolean).join(' · ')
-      // Stopped or failed: ↻ run again at its end, when the row has room for it beside a little of the rest.
-      const again = canRerun(s) && p.rerunShell && iw >= 3 + RERUN.length + 1 + (sub ? 12 : 0) ? [{ text: RERUN, style: { fg: C.cyan, bold: true }, action: () => p.rerunShell!(s.id) }] : []
-      if (sub || again.length) rows.push(row(iw, [{ text: '   ' }, ...(sub ? [{ text: slide(sub, p.hscroll), style: { fg: C.faint }, action: open }] : [])], again))
-    }
-    const live = shells.filter(x => x.shell.state === 'running').length
-    sections.push({
-      id: 'background',
-      cap: 8,
-      header: [row(width, [{ text: 'Background', style: { bold: true, fg: C.cyan } }], [{ text: live ? `${live} running` : 'all done', style: { fg: live ? C.cyan : C.faint } }])],
-      rows,
     })
   }
 
@@ -970,76 +1010,6 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
         ])
       }),
     })
-
-  // ---- Scheduled jobs (crons, /loop wakeups): what each is, when it runs next, how it stands. Its
-  // other tab, System, is the system's own scheduler (crontab, launchd), once this session's Claude has
-  // run something there: what this session added or changed, or (show all) every entry.
-  const sys = p.system
-  const isSys = !!sys && (sys.isTab || !p.jobs.length)
-  /** The first of `notes` that fits beside the header's tabs (none when none does). */
-  const fitRight = (left: number, notes: Span[][]) => notes.find(n => left + 1 + n.reduce((w, x) => w + cells(x.text), 0) <= width) ?? []
-  const tabsOf = (right: (left: number) => Span[]): Line[] => {
-    if (!sys) return [row(width, [{ text: 'Scheduled', style: { bold: true, fg: C.yellow } }], right(9))]
-    const left: Span[] = [
-      { text: 'Scheduled', style: isSys ? { fg: C.gray } : { bold: true, fg: C.yellow, underline: true }, action: () => sys.tab(false) },
-      { text: '  ' },
-      { text: 'System', style: isSys ? { bold: true, fg: C.yellow, underline: true } : { fg: C.gray }, action: () => sys.tab(true) },
-    ]
-    return [row(width, left, right(17))]
-  }
-  if (isSys) {
-    const rows: Line[] = []
-    for (const { entry: e, isClaude, isDaemon } of sys.entries) {
-      const key = `sys:${e.key}`
-      const open = () => sys.open(e.key)
-      const isOn = p.jobView === key
-      // Who added it: a call of Claude's this session (✻ by Claude; narrow, just ✻), or Claude Code's own service.
-      const by: Span[] = isClaude ? [{ text: isNarrow ? '✻' : '✻ by Claude', style: { fg: C.magenta, bold: true }, action: open }] : isDaemon ? [{ text: isNarrow ? '✻' : 'Claude Code', style: { fg: C.faint }, action: open }] : []
-      rows.push(row(iw, [
-        { text: isOn ? '▸' : ' ', style: { fg: C.yellow }, action: open },
-        { text: entryMark(e), style: { fg: e.kind === 'launchd' && !e.loaded ? C.faint : C.yellow }, action: open },
-        { text: slide(isDaemon ? 'Claude Code background service' : e.name, p.hscroll), style: { bold: isOn || isClaude, fg: isOn ? C.yellow : undefined }, action: open },
-      ], by))
-      rows.push(row(iw, [{ text: '   ' }, { text: slide(entryLine(e, now), p.hscroll), style: { fg: e.lastExit ? C.red : C.gray }, action: open }]))
-    }
-    if (!rows.length) rows.push(row(iw, [{ text: `   ${sys.note ?? (sys.isAll ? 'no crontab entries' : 'nothing added in this session')}`, style: { fg: C.faint, italic: true } }]))
-    else if (sys.note) rows.push(row(iw, [{ text: `   ${sys.note}`, style: { fg: C.faint, italic: true } }]))
-    // Only this session's, or every entry: kept with the session. Below the list, where it always shows.
-    const more = sys.all - sys.entries.length
-    const toggle = sys.isAll ? "only this session's" : more > 0 ? `show all ${sys.all} job${sys.all === 1 ? '' : 's'}` : ''
-    const mine = sys.entries.filter(x => x.isClaude).length
-    const total = sys.entries.length
-    sections.push({
-      id: 'system',
-      cap: 8,
-      header: tabsOf(left => fitRight(left, mine
-        ? [[{ text: `${mine} by Claude`, style: { fg: C.magenta } }], [{ text: `✻ ${mine}`, style: { fg: C.magenta } }]]
-        : [[{ text: total ? String(total) : 'none', style: { fg: C.faint } }]])),
-      rows,
-      ...(toggle ? { footer: [row(width, [{ text: `    ${toggle}`, style: { fg: C.gray }, action: sys.toggle }])] } : {}),
-    })
-  } else if (p.jobs.length) {
-    const rows: Line[] = []
-    let live = 0
-    for (const { job: j, by } of p.jobs) {
-      const isLive = j.state === 'scheduled' || j.state === 'setting up' || j.state === 'unknown'
-      if (isLive) live++
-      const open = () => p.openJob(j.toolId)
-      const isOn = p.jobView === j.toolId
-      rows.push(row(iw, [
-        { text: isOn ? '▸' : ' ', style: { fg: C.yellow }, action: open },
-        { text: `${jobMark(j)} `, style: { fg: isLive ? C.yellow : C.faint }, action: open },
-        { text: slide(jobName(j, 80), p.hscroll), style: { bold: isOn, dim: !isLive && !isOn, fg: isOn ? C.yellow : undefined }, action: open },
-      ], [{ text: stateLabel(j), style: { fg: j.state === 'scheduled' ? C.cyan : j.state === 'failed' ? C.red : C.faint }, action: open }]))
-      rows.push(row(iw, [{ text: '   ' }, { text: slide(`${scheduleLine(j, now)}${by ? ` · by ${by}` : ''}`, p.hscroll), style: { fg: C.gray, dim: !isLive }, action: open }]))
-    }
-    sections.push({
-      id: 'scheduled',
-      cap: 8,
-      header: tabsOf(left => fitRight(left, [[{ text: live ? `${live} active` : 'none active', style: { fg: live ? C.cyan : C.faint } }], ...(live ? [[{ text: String(live), style: { fg: C.cyan } }]] : [])])),
-      rows,
-    })
-  }
 
   // ---- Your recent messages: in progress, then in queue, then the rest newest first.
   const found = p.query ? messages.filter(m => matches(m.turn.text, p.query!)) : messages
@@ -1092,10 +1062,189 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
       }),
     })
 
+  // ---- The tab row at the foot: what you look up (★ Saved, Artifacts, PRs, Scheduled, Other sessions),
+  // each with its count, shown once it has something. A click opens one above the row, with its title
+  // and ✕ close; the sections above give it room. Only one is open at a time.
+  const saved = [...(p.saved ?? [])].reverse()
+  const art = p.artifacts
+  // Artifacts counts what it lists (New documents once shown, as its section always counted).
+  const artN = art ? art.list.visuals.length + art.list.links.length + (art.isDocs ? art.list.docs.length : 0) - (art.justRemoved ? 1 : 0) : 0
+  const prs = p.reviews ? shownReviews(p.reviews.list) : []
+  const sys = p.system
+  const closeW = cells(CLOSE) + 1
+  const others = p.others?.(width - closeW, iw)
+  const tabs: TabInfo[] = [
+    ...(saved.length ? [{ id: 'saved' as const, count: saved.length }] : []),
+    ...(art && artN + art.list.docs.length + art.list.removed > 0 ? [{ id: 'artifacts' as const, count: artN }] : []),
+    ...(prs.length ? [{ id: 'prs' as const, count: prs.length }] : []),
+    ...(p.jobs.length || sys ? [{ id: 'scheduled' as const, count: p.jobs.length || (sys?.entries.length ?? 0) }] : []),
+    ...(others ? [{ id: 'sessions' as const, count: others.count }] : []),
+  ].map(t => ({ ...t, isNew: !!p.freshTabs?.has(t.id) }))
+  const open: TabId | '' = p.tab && tabs.some(t => t.id === p.tab) ? p.tab : ''
+  let tabSec: Section | undefined
+  const close: Span = { text: CLOSE, style: { fg: C.gray }, action: () => p.openTab?.('') }
+  /** An open tab's title line: its name, the first of `notes` that fits, and ✕ close at the right. */
+  const tabHead = (left: Span[], notes: Span[][] = []): Line[] => {
+    const lw = left.reduce((n, x) => n + cells(x.text), 0)
+    const note = notes.find(n => lw + 1 + n.reduce((w, x) => w + cells(x.text), 0) + 2 + cells(CLOSE) <= width)
+    // Too narrow for its words beside the name: ✕ alone.
+    const x = lw + 1 + cells(CLOSE) <= width ? close : { ...close, text: '✕' }
+    return [row(width, left, [...(note ? [...note, { text: '  ' }] : []), x])]
+  }
+
+  if (open === 'artifacts') tabSec = artifactsSection(art!, width, isNarrow, tabHead([{ text: 'Artifacts', style: { bold: true, fg: C.blue } }]), p.hscroll, now)
+  else if (open === 'saved') {
+    // A click on its mark (you, ✻) opens one: its whole text, and under it ↗ go to · ✕ unsave; again closes it.
+    const opened = new Set(p.grow ?? [])
+    const rows: Line[] = []
+    const keys: string[] = []
+    for (const x of saved) {
+      const open = () => p.openSaved?.(x.anchor)
+      const unsave = () => p.unsave?.(x.anchor)
+      const isOpen = opened.has(`saved:${x.anchor}`)
+      const toggle = p.toggleRow ? () => p.toggleRow!(`saved:${x.anchor}`) : open
+      rows.push(row(iw, [
+        { text: ' ✕', style: { fg: C.gray }, action: unsave },
+        { text: x.who === 'me' ? ' you ' : ' ✻ ', style: { fg: x.who === 'me' ? C.cyan : C.gray, bold: isOpen }, action: toggle },
+        ...imageSpans(slide(preview(x.text, 200), isOpen ? 0 : p.hscroll), imagesOf(x.who === 'me' ? p.turnOf(x.anchor.slice(3)) : undefined), undefined, open),
+      ], [{ text: stamp(x.at, now), style: { fg: C.faint }, action: open }]))
+      keys.push(x.anchor)
+      if (!isOpen) continue
+      rows.push(row(iw, [
+        { text: '   ' },
+        { text: '↗ go to', style: { fg: C.cyan, bold: true }, action: open },
+        { text: isNarrow ? ' ' : '   ' },
+        { text: '✕ unsave', style: { fg: C.gray }, action: unsave },
+      ]))
+      keys.push(x.anchor)
+    }
+    tabSec = {
+      id: 'saved',
+      cap: 5,
+      header: tabHead([{ text: '★ Saved', style: { bold: true, fg: C.yellow } }]),
+      rows,
+      keys,
+    }
+  }
+
+  // ---- PRs: the ones you are reviewing (/review) and the ones Claude opened in this session (✻ under
+  // theirs), open ones first, the one opened last on top. The row under the pointer has ✓ done at its
+  // right, in place of its note (the same line: nothing moves); merged and closed ones stay, dimmed, till then.
+  if (open === 'prs') {
+    const r = p.reviews!
+    const openN = prs.filter(x => x.state === 'OPEN').length
+    const fresh = prs.reduce((n, x) => n + Math.max(0, x.comments - x.seen), 0)
+    const rows: Line[] = []
+    const keys: string[] = []
+    prs.forEach((x, i) => {
+      const go = () => r.open(x.url)
+      const { left, right } = reviewRow(x, iw, { here: r.here, isHover: p.hover === `reviews:${i}`, open: go, done: () => r.done(x.url) })
+      rows.push(row(iw, left, right))
+      keys.push(String(i))
+      const by = r.byClaude?.get(x.url)
+      if (by == null) return
+      const dim = x.state !== 'OPEN'
+      rows.push(row(iw, [
+        { text: '   ' },
+        { text: '✻ ', style: { fg: dim ? C.faint : C.magenta, bold: !dim }, action: go },
+        { text: isNarrow ? 'by Claude' : 'opened by Claude', style: { fg: dim ? C.faint : C.magenta }, action: go },
+        ...(isNarrow ? [] : [{ text: ` · ${stamp(by, now)}`, style: { fg: C.gray }, action: go }]),
+      ]))
+      keys.push(String(i))
+    })
+    tabSec = {
+      id: 'reviews',
+      cap: 6,
+      header: tabHead([{ text: 'PRs', style: { bold: true, fg: C.cyan } }], [
+        ...(fresh ? [[{ text: `💬${fresh} new`, style: { fg: C.magenta } }, { text: ` · ${openN === prs.length ? openN : `${openN} open`}`, style: { fg: C.faint } }], [{ text: `💬${fresh}`, style: { fg: C.magenta } }]] : []),
+        [{ text: openN === prs.length ? String(openN) : `${openN} open`, style: { fg: C.faint } }],
+      ]),
+      rows,
+      keys,
+    }
+  }
+
+  // ---- Scheduled jobs (crons, /loop wakeups): what each is, when it runs next, how it stands. Its
+  // other tab, System, is the system's own scheduler (crontab, launchd), once this session's Claude has
+  // run something there: what this session added or changed, or (show all) every entry.
+  const isSys = !!sys && (sys.isTab || !p.jobs.length)
+  /** Its header: Scheduled, and System beside it once that is given (the one shown bold and underlined). */
+  const tabsOf = (notes: Span[][]): Line[] => {
+    if (!sys) return tabHead([{ text: 'Scheduled', style: { bold: true, fg: C.yellow } }], notes)
+    const left: Span[] = [
+      { text: 'Scheduled', style: isSys ? { fg: C.gray } : { bold: true, fg: C.yellow, underline: true }, action: () => sys.tab(false) },
+      { text: '  ' },
+      { text: 'System', style: isSys ? { bold: true, fg: C.yellow, underline: true } : { fg: C.gray }, action: () => sys.tab(true) },
+    ]
+    return tabHead(left, notes)
+  }
+  if (open === 'scheduled' && isSys) {
+    const rows: Line[] = []
+    for (const { entry: e, isClaude, isDaemon } of sys.entries) {
+      const key = `sys:${e.key}`
+      const open = () => sys.open(e.key)
+      const isOn = p.jobView === key
+      // Who added it: a call of Claude's this session (✻ by Claude; narrow, just ✻), or Claude Code's own service.
+      const by: Span[] = isClaude ? [{ text: isNarrow ? '✻' : '✻ by Claude', style: { fg: C.magenta, bold: true }, action: open }] : isDaemon ? [{ text: isNarrow ? '✻' : 'Claude Code', style: { fg: C.faint }, action: open }] : []
+      rows.push(row(iw, [
+        { text: isOn ? '▸' : ' ', style: { fg: C.yellow }, action: open },
+        { text: entryMark(e), style: { fg: e.kind === 'launchd' && !e.loaded ? C.faint : C.yellow }, action: open },
+        { text: slide(isDaemon ? 'Claude Code background service' : e.name, p.hscroll), style: { bold: isOn || isClaude, fg: isOn ? C.yellow : undefined }, action: open },
+      ], by))
+      rows.push(row(iw, [{ text: '   ' }, { text: slide(entryLine(e, now), p.hscroll), style: { fg: e.lastExit ? C.red : C.gray }, action: open }]))
+    }
+    if (!rows.length) rows.push(row(iw, [{ text: `   ${sys.note ?? (sys.isAll ? 'no crontab entries' : 'nothing added in this session')}`, style: { fg: C.faint, italic: true } }]))
+    else if (sys.note) rows.push(row(iw, [{ text: `   ${sys.note}`, style: { fg: C.faint, italic: true } }]))
+    // Only this session's, or every entry: kept with the session. Below the list, where it always shows.
+    const more = sys.all - sys.entries.length
+    const toggle = sys.isAll ? "only this session's" : more > 0 ? `show all ${sys.all} job${sys.all === 1 ? '' : 's'}` : ''
+    const mine = sys.entries.filter(x => x.isClaude).length
+    const total = sys.entries.length
+    tabSec = {
+      id: 'system',
+      cap: 8,
+      header: tabsOf(mine
+        ? [[{ text: `${mine} by Claude`, style: { fg: C.magenta } }], [{ text: `✻ ${mine}`, style: { fg: C.magenta } }]]
+        : [[{ text: total ? String(total) : 'none', style: { fg: C.faint } }]]),
+      rows,
+      ...(toggle ? { footer: [row(width, [{ text: `    ${toggle}`, style: { fg: C.gray }, action: sys.toggle }])] } : {}),
+    }
+  } else if (open === 'scheduled') {
+    const rows: Line[] = []
+    let live = 0
+    for (const { job: j, by } of p.jobs) {
+      const isLive = j.state === 'scheduled' || j.state === 'setting up' || j.state === 'unknown'
+      if (isLive) live++
+      const open = () => p.openJob(j.toolId)
+      const isOn = p.jobView === j.toolId
+      rows.push(row(iw, [
+        { text: isOn ? '▸' : ' ', style: { fg: C.yellow }, action: open },
+        { text: `${jobMark(j)} `, style: { fg: isLive ? C.yellow : C.faint }, action: open },
+        { text: slide(jobName(j, 80), p.hscroll), style: { bold: isOn, dim: !isLive && !isOn, fg: isOn ? C.yellow : undefined }, action: open },
+      ], [{ text: stateLabel(j), style: { fg: j.state === 'scheduled' ? C.cyan : j.state === 'failed' ? C.red : C.faint }, action: open }]))
+      rows.push(row(iw, [{ text: '   ' }, { text: slide(`${scheduleLine(j, now)}${by ? ` · by ${by}` : ''}`, p.hscroll), style: { fg: C.gray, dim: !isLive }, action: open }]))
+    }
+    tabSec = {
+      id: 'scheduled',
+      cap: 8,
+      header: tabsOf([[{ text: live ? `${live} active` : 'none active', style: { fg: live ? C.cyan : C.faint } }], ...(live ? [[{ text: String(live), style: { fg: C.cyan } }]] : [])]),
+      rows,
+    }
+  }
+
+  // ---- The other sessions running (in the background, or in other windows): a click opens one here.
+  if (open === 'sessions' && others) tabSec = { id: 'others', cap: 8, header: [[...others.header, { text: ' ' }, close]], rows: others.rows, footer: [others.footer] }
+
   // Fit: each section gets the rows it has, up to its cap; while that is more than the panel holds,
   // the tallest gives one up (none goes below 2 while it has 2).
+  // The open tab first: over the tab row, at most about half the panel (its box scrolls inside); the
+  // sections above get the rest.
+  const tabLine = tabs.length ? tabRow(tabs, open, width, id => p.openTab?.(id === open ? '' : id)) : undefined
+  const avail = Math.max(0, p.height - head - (tabLine ? 1 : 0))
+  const tabFixed = tabSec ? tabSec.header.length + (tabSec.footer?.length ?? 0) + (sections.length ? 1 : 0) : 0
+  const tabSize = tabSec ? Math.min(tabSec.rows.length, Math.max(2, Math.floor(avail / 2) - tabFixed)) : 0
   const fixed = sections.reduce((n, sec, i) => n + sec.header.length + (sec.footer?.length ?? 0) + (i ? 1 : 0), 0)
-  const room = Math.max(0, p.height - head - fixed)
+  const room = Math.max(0, avail - fixed - tabFixed - tabSize)
   const size = sections.map(sec => Math.min(sec.rows.length, sec.cap))
   for (let total = size.reduce((a, b) => a + b, 0); total > room; total--) {
     let k = -1
@@ -1105,6 +1254,9 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     if (k < 0) break
     size[k]!--
   }
+  // The open tab is the last section, its size already set.
+  const tabAt = tabSec ? sections.push(tabSec) - 1 : -1
+  if (tabSec) size.push(tabSize)
 
   /** Each section's lines as shown: the row each is of (`o`, -1 for an answer under a message) and the line. */
   type Entry = { o: number; line: Line }
@@ -1181,7 +1333,9 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
   })
 
   const lists: Record<string, { start: number; end: number; total: number; max: number }> = {}
+  let footFrom = -1
   sections.forEach((sec, si) => {
+    if (si === tabAt) footFrom = L.length
     if (si) L.push(rule(width))
     L.push(...sec.header)
     const n = size[si]!
@@ -1223,5 +1377,9 @@ export function panelLines(p: PanelCtx, width: number): { lines: Line[]; head: n
     }
     L.push(...(sec.footer ?? []))
   })
-  return { lines: L, head, lists }
+  if (tabLine) {
+    if (footFrom < 0) footFrom = L.length
+    L.push(tabLine)
+  }
+  return { lines: L, head, lists, foot: footFrom < 0 ? 0 : L.length - footFrom, tabs: tabs.map(t => t.id) }
 }

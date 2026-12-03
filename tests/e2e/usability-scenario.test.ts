@@ -42,7 +42,7 @@ describe('the usability scenario', { concurrency: true }, () => {
       // The panel: the question waiting on you is one of the messages; the agents; the background command.
       assert.match(s, /James \(reviewer\)/)
       assert.match(s, /Jake \(implementer\)/)
-      assert.match(s, /Background +1 running/)
+      assert.match(s, /└ ◐ /)
       // The test run, with its command running in the background, is in progress and bg's: not "not started", not "waiting".
       assert.doesNotMatch(s, /Not started|▶ start/)
       assert.match(s, /Run the full test[^│\n]* bg│/)

@@ -431,6 +431,8 @@ describe('panel', () => {
       writeFileSync(join(a.home, '.clued', 'sessions', 'stale.json'), JSON.stringify({ board: {}, reactions: {}, links: {}, readInit: true, readIds: 2, read: [`${keyOf('hello there')}:0`], saved }))
     }
     return withApp({ setup, args: ['--resume', 'stale'], unfocused: true, height: 34, width: 150 }, async app => {
+      // Saved: under ★ in the tab row.
+      await app.openTab('★')
       await app.waitFor('A reply that went away.')
       await app.click('A reply that went away.', { area: 'panel' })
       await app.waitFor('That reply is no longer in the chat: marked it read.')
@@ -446,7 +448,7 @@ describe('panel', () => {
       app.type('draft text')
       await app.click('?', { area: 'panel' })
       let s = await app.waitFor('Claude is on it, no reply yet')
-      for (const l of ['replied, still owes work', 'in progress: being worked on', 'waiting on you', 'not answered', '⚠ reply lost', '↩ replied  ↻ status', 'mark: open chain · text: jump'])
+      for (const l of ['replied, still owes work', 'in progress: being worked on', 'waiting on you', 'not answered', '⚠ reply lost', '↩ replied  ↻ status', 'mark: open chain · text: jump', 'tab row (foot): click or Alt+1…5', 'new in a tab since you looked'])
         assert.ok(s.includes(l), l)
       assert.ok(!s.includes('no update'))
       await app.click('done', { area: 'panel' })

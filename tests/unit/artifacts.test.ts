@@ -274,45 +274,55 @@ describe('the panel', () => {
     removed: 0,
   }
   const arts = (log: string[], over: Partial<NonNullable<PanelCtx['artifacts']>> = {}): NonNullable<PanelCtx['artifacts']> => ({
-    list, isTab: true, isFocused: false, isDocs: false,
-    tab: on => log.push(`tab ${on}`), docs: on => log.push(`docs ${on}`), pick: id => log.push(`pick ${id}`),
+    list, isFocused: false, isDocs: false,
+    docs: on => log.push(`docs ${on}`), pick: id => log.push(`pick ${id}`),
     open: a => log.push(`open ${a.id}`), inChat: a => log.push(`chat ${a.id}`), remove: a => log.push(`remove ${a.id}`),
     undo: () => log.push('undo'), restore: () => log.push('restore'), ...over,
   })
   const saved = [{ anchor: 'me:k', who: 'me' as const, text: 'Load-test the cart', at }]
 
-  test('beside ★ Saved: the tabs, groups with counts, times and ↩, New documents folded; ★ Saved chosen shows the saved', () => {
+  test('its own tab in the tab row: groups with counts, times and ↩, New documents folded; ★ Saved is the tab beside it', () => {
     const log: string[] = []
-    let out = panelLines(ctx({ saved, artifacts: arts(log) }), 34)
+    let out = panelLines(ctx({ saved, artifacts: arts(log), tab: 'artifacts', openTab: id => log.push(`tab ${id}`) }), 34)
     let t = out.lines.map(plain)
-    const head = t.findIndex(l => l.startsWith('★ Saved'))
-    assert.match(t[head]!, /^★ Saved {2}Artifacts +4$/)
+    const head = t.findIndex(l => l.startsWith('Artifacts'))
+    assert.match(t[head]!, /^Artifacts +✕ close$/)
     assert.match(t[head + 1]!, /^ {2}Images & diagrams +3$/)
     assert.match(t[head + 2]!, /^ {2}▢ coupon-mobile\.png +15:24 ↩$/)
     assert.match(t[head + 3]!, /^ {2}▥ p95 latency, before a… 15:24 ↩$/)
     assert.match(t[head + 5]!, /^ {2}Pages & links +1$/)
     assert.match(t[head + 7]!, /^ {2}┄ New documents +1 show ▸$/)
-    // Clicks: the tab, a title opens, ↩ goes to the chat, the mark picks, show ▸ unfolds.
-    out.lines[head]!.find(s => s.text === '★ Saved')!.action!()
+    // The tab row under it: "★ 1 · Artifacts 5", the open one highlighted.
+    assert.equal(t.at(-1), '★ 1 ·  Artifacts 4')
+    // Clicks: ✕ close, a title opens, ↩ goes to the chat, the mark picks, show ▸ unfolds; in the row, ★ opens Saved and the open tab folds.
+    out.lines[head]!.find(s => s.text === '✕ close')!.action!()
     out.lines[head + 2]!.find(s => s.text === 'coupon-mobile.png')!.action!()
     out.lines[head + 2]!.find(s => s.text === '↩')!.action!()
     out.lines[head + 2]!.find(s => s.text === '▢ ')!.action!()
     out.lines[head + 7]!.find(s => s.text === 'show ▸')!.action!()
-    assert.deepEqual(log, ['tab false', 'open a', 'chat a', 'pick a', 'docs true'])
-    // The saved tab chosen: its messages, Artifacts a click away.
-    t = panelLines(ctx({ saved, artifacts: arts(log, { isTab: false }) }), 34).lines.map(plain)
-    assert.ok(t.some(l => /^★ Saved {2}Artifacts +1$/.test(l)), t.join('\n'))
+    out.lines.at(-1)!.find(s => s.text === '★ 1')!.action!()
+    out.lines.at(-1)!.find(s => s.text.includes('Artifacts'))!.action!()
+    assert.deepEqual(log, ['tab ', 'open a', 'chat a', 'pick a', 'docs true', 'tab saved', 'tab '])
+    // ★ Saved open: its messages; Artifacts a click away in the row.
+    t = panelLines(ctx({ saved, artifacts: arts(log), tab: 'saved' }), 34).lines.map(plain)
+    assert.ok(t.some(l => /^★ Saved +✕ close$/.test(l)), t.join('\n'))
     assert.ok(t.some(l => l.includes('you Load-test the cart')))
-    // Nothing saved: Artifacts alone; nothing made: no section.
-    t = panelLines(ctx({ artifacts: arts(log, { isTab: false }) }), 34).lines.map(plain)
-    assert.ok(t.some(l => /^Artifacts +4$/.test(l)), t.join('\n'))
-    t = panelLines(ctx({ artifacts: arts(log, { list: { visuals: [], links: [], docs: [], removed: 0 } }) }), 34).lines.map(plain)
-    assert.ok(!t.some(l => l.startsWith('Artifacts')))
+    assert.ok(!t.some(l => l.includes('coupon-mobile')))
+    // Folded: only the row; nothing made: no Artifacts tab.
+    t = panelLines(ctx({ artifacts: arts(log) }), 34).lines.map(plain)
+    assert.equal(t.at(-1), 'Artifacts 4')
+    assert.ok(!t.some(l => l.includes('coupon-mobile')))
+    t = panelLines(ctx({ artifacts: arts(log, { list: { visuals: [], links: [], docs: [], removed: 0 } }), tab: 'artifacts' }), 34).lines.map(plain)
+    assert.ok(!t.some(l => l.includes('Artifacts')))
+    // All removed: the tab stays (0), for "N removed · show".
+    t = panelLines(ctx({ artifacts: arts(log, { list: { visuals: [], links: [], docs: [], removed: 2 } }), tab: 'artifacts' }), 34).lines.map(plain)
+    assert.equal(t.at(-1), ' Artifacts 0')
+    assert.ok(t.some(l => l.includes('2 removed · show')))
   })
 
   test('picked (a click on its mark gives the keys): whole, what it is, its actions; just removed: undo in its place; removed ones counted under it', () => {
     const log: string[] = []
-    let out = panelLines(ctx({ artifacts: arts(log, { isFocused: true, picked: 'd', isDocs: true, list: { ...list, removed: 2 } }) }), 34)
+    let out = panelLines(ctx({ tab: 'artifacts', artifacts: arts(log, { isFocused: true, picked: 'd', isDocs: true, list: { ...list, removed: 2 } }) }), 34)
     let t = out.lines.map(plain)
     const i = t.findIndex(l => l.includes('Coupon rules page'))
     assert.match(t[i]!, /^ ▸◈ Coupon rules page +15:24 ↩$/)
@@ -329,16 +339,16 @@ describe('the panel', () => {
     out.lines[foot]!.find(s => s.text === 'show')!.action!()
     assert.equal(log.at(-1), 'restore')
     // The pointer on another row changes nothing (no grow, no pick): only a click does; one just removed says so.
-    t = panelLines(ctx({ hover: 'artifacts:a', artifacts: arts(log, { isFocused: true, picked: 'd', justRemoved: 'b' }) }), 34).lines.map(plain)
+    t = panelLines(ctx({ tab: 'artifacts', hover: 'artifacts:a', artifacts: arts(log, { isFocused: true, picked: 'd', justRemoved: 'b' }) }), 34).lines.map(plain)
     assert.ok(t.some(l => /^ {2}▢ coupon-mobile\.png/.test(l)))
     assert.ok(t.some(l => /^ ▸◈ Coupon rules page/.test(l)))
     assert.ok(t.some(l => /^ {4}p95 latency, before… removed · undo$/.test(l) || /p95 latency.* removed · undo$/.test(l)), t.join('\n'))
-    assert.ok(t.some(l => /^★ Saved|^Artifacts +3$/.test(l)))
+    assert.ok(t.some(l => /^Artifacts +✕ close$/.test(l)))
   })
 
   test('narrow: short group names, ↩ only, the picked row whole with short actions; the PRs section marks Claude\'s', () => {
     const log: string[] = []
-    const t = panelLines(ctx({ artifacts: arts(log, { isFocused: true, picked: 'b' }) }), 26).lines.map(plain)
+    const t = panelLines(ctx({ tab: 'artifacts', artifacts: arts(log, { isFocused: true, picked: 'b' }) }), 26).lines.map(plain)
     assert.ok(t.some(l => /^ {2}Images, diagrams +3$/.test(l)))
     assert.ok(t.some(l => /^ {2}▢ coupon-mobile\.png +↩$/.test(l)))
     const i = t.findIndex(l => l.includes('▸▥'))
@@ -348,7 +358,7 @@ describe('the panel', () => {
     // PRs: Claude's with ✻ under it.
     const r: Reviewing = { url: 'u164', repo: 'acme/shop', number: 164, title: 'Reject expired coupon codes', state: 'OPEN', checks: 'running', comments: 0, seen: 0, openedAt: at, checkedAt: at }
     const reviews = { list: [r], here: new Set(['acme/shop']), open: (u: string) => log.push(`pr ${u}`), done: noop, byClaude: new Map([['u164', at]]) }
-    let p = panelLines(ctx({ reviews }), 34)
+    let p = panelLines(ctx({ reviews, tab: 'prs' }), 34)
     let lines = p.lines.map(plain)
     const h = lines.findIndex(l => l.startsWith('PRs'))
     assert.match(lines[h + 1]!, /#164 Reject expired coupon/)
@@ -356,7 +366,7 @@ describe('the panel', () => {
     assert.equal(rowKeyOf(p.lines[h + 2]!), 'reviews:0')
     p.lines[h + 2]!.find(s => s.text.includes('opened by Claude'))!.action!()
     assert.equal(log.at(-1), 'pr u164')
-    lines = panelLines(ctx({ reviews }), 26).lines.map(plain)
+    lines = panelLines(ctx({ reviews, tab: 'prs' }), 26).lines.map(plain)
     assert.ok(lines.some(l => /^ {4}✻ by Claude$/.test(l)), lines.join('\n'))
   })
 })

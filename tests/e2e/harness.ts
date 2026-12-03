@@ -370,6 +370,24 @@ export async function launch(opts: LaunchOpts = {}) {
       await sleep(80)
       return p
     },
+    /**
+     * Clicks a tab in the panel's tab row (its last row): ★ (Saved), Art (Artifacts), PRs, ⏰
+     * (Scheduled), Sess (Other sessions), as the row names them at any width but the narrowest.
+     */
+    async openTab(name: '★' | 'Art' | 'PRs' | '⏰' | 'Sess') {
+      // Where it is in the tab row (the panel's last row with anything on it), once it is there.
+      const find = () => {
+        const div = app.divider()
+        const ls = lines()
+        const r = ls.length - 1 - [...ls].reverse().findIndex(l => !!l.trim())
+        const panel = [...ls[r]!].join('')
+        const i = panel.indexOf(name)
+        return i < 0 || cells(panel.slice(0, i)) + 1 >= div ? null : { row: r + 1, col: cells(panel.slice(0, i)) + 1 }
+      }
+      await app.settle()
+      await app.waitFor(() => !!find()).catch(() => { throw new Error(`No ${name} tab in the tab row:\n${screen()}`) })
+      return app.click(find()!)
+    },
     /** Moves the pointer over a cell (no button). */
     async hover(at: string | { row: number; col: number }, opts: Find = {}) {
       const p = await app.at(at, opts)

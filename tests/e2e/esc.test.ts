@@ -16,7 +16,11 @@ const VIEWS: [string, (app: App) => Promise<unknown>, string | RegExp][] = [
   ['the game', async app => app.keys('C-g'), 'Playing Comet'],
   ["Claude's own view", app => app.click('Claude (lead)', { area: 'panel' }), '← back'],
   ['a request', app => app.click('⛓ chain', { area: 'chat' }), '← back'],
-  ['a scheduled job', app => app.click('Check the deploy', { area: 'panel' }), 'What it is for'],
+  ['a tab of the panel', app => app.openTab('⏰'), '✕ close'],
+  ['a scheduled job', async app => {
+    await app.openTab('⏰')
+    await app.click('Check the deploy', { area: 'panel' })
+  }, 'What it is for'],
   ['a background command', app => app.click('Run the slow tes', { area: 'panel' }), '$ Background · Run the slow tests'],
   ['/setup', app => app.send('/setup'), 'Esc back to chat'],
   ['/feedback', app => app.send('/feedback'), '⚑ feedback'],
@@ -37,7 +41,7 @@ describe('Esc after a view', () => {
       // It ends (the fake takes no other message while it runs); its row and view stay.
       app.release('bsh-more')
       app.release('bsh-end')
-      await app.waitFor(/Background +all done/)
+      await app.waitFor(/└ ✓ Run the slow/)
       await app.waitFor('○ idle')
       await sleep(1500)
       await app.send('hold on')

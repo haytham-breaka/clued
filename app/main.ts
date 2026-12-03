@@ -94,8 +94,8 @@ import { Auth, isAuthError, LOGIN_ARGS, METHODS, NOT_SIGNED_IN } from './login.t
 import { cloneDir, fitNotice, isBusy, nextPending, noticeOf, noticeSpans, pollMs, runningWords, settleMs, Updater, viewLines as updateLines, viewText as updateText } from './update.ts'
 import type { ActionId, Follow, Running, View as UpdateView } from './update.ts'
 import type { ClaudeEvent, LiveTask, Usage } from './claude.ts'
-import { FOLDED, MIN_FULL, NARROW_AT, PANEL_NARROW, PANEL_WIDE, RECENT_ROWS, ago, panelLines, rowKeyOf, who } from './panel.ts'
-import type { PanelList } from './panel.ts'
+import { FOLDED, MIN_FULL, NARROW_AT, PANEL_NARROW, PANEL_WIDE, RECENT_ROWS, TAB_IDS, ago, freshTabs, panelLines, promotions, rowKeyOf, who } from './panel.ts'
+import type { PanelList, Promoted, TabId } from './panel.ts'
 import type { Pulse } from './tasks.ts'
 import { agentFor, agentIdOf, agentsFromTurns, busyFor, canContinue, continueText, endRun, firstTask, handingBack, isQuiet, notifiedFor, nudgeText, pulseOf, QUIET_MS, resume as resumeRun, sendFailed, sendTask, stateWords, taskArrived, touch, wait as waitAgent, workingFor } from './tasks.ts'
 import { agentEndsIn, firedKey, followKey, lastCwd, lastUsage, readAgentFile, listSessions, loadKept, newTurn, readHistory, saveKept, toggleSaved } from './session.ts'
@@ -373,9 +373,14 @@ const S = {
   jobView: '',
   /** The Scheduled section's System tab (the system's own scheduler) is chosen; with no job of Claude Code's it shows anyway. */
   isSysTab: undefined as boolean | undefined,
-  /** The Saved section's Artifacts tab is chosen; it has the keys (↑↓ Enter j x u Esc), on this row; the one just removed (undo). */
-  isArtTab: false,
+  /** The Artifacts tab has the keys (↑↓ Enter j x u Esc), on this row; the one just removed (undo). */
   artFocus: false,
+  /** A tab of the tab row was just opened by a click or Alt+N: Esc folds it (any other key goes on to the box). */
+  tabFocus: false,
+  /** The tabs the row showed last, in its order (Alt+1…5), and how many lines are pinned at the panel's foot. */
+  panelTabs: [] as TabId[],
+  panelFoot: 0,
+  panelLen: 0,
   artPick: '',
   artRemoved: null as { id: string; at: number; note: string } | null,
   /** The system entry whose ✕ remove waits for your yes (its key), and the one being removed. */
@@ -1657,9 +1662,8 @@ function artRows(): Artifact[] {
   return [...s.visuals, ...s.links, ...(S.kept.artifacts?.docs ? s.docs : [])]
 }
 
-/** The Artifacts tab chosen (it takes the keys, on its first row), or ★ Saved again. */
+/** The Artifacts tab opened (it takes the keys, on its first row), or its keys given back. */
 function artTab(on: boolean) {
-  S.isArtTab = on
   S.artFocus = on
   S.listAt.artifacts = 0
   if (on && !artRows().some(a => a.id === S.artPick)) S.artPick = artRows()[0]?.id ?? ''
@@ -1671,8 +1675,9 @@ let artHadKeys = ''
 
 /** A click on a row's mark or time: that row, with the keys (shown whole, with its actions); on the row open already, closes it. */
 function artPick(id: string) {
-  S.isArtTab = true
   S.panelGrow = ''
+  // A row of the tab clicked: Esc closes that row now, not the tab.
+  S.tabFocus = false
   if ((S.artFocus || artHadKeys === id) && S.artPick === id) S.artFocus = false
   else {
     S.artPick = id
@@ -1681,10 +1686,77 @@ function artPick(id: string) {
   draw()
 }
 
+/** The tab open above the tab row ('' for none): kept with the session. */
+const panelTab = (): TabId | '' => {
+  const t = S.kept.panel?.tab
+  return t && (TAB_IDS as readonly string[]).includes(t) ? (t as TabId) : ''
+}
+
+/** Opens a tab of the tab row above it (another one closes), or folds it (''); Artifacts gets the keys, as a click on it always gave them. */
+function openTab(id: TabId | '') {
+  const { tab: _, ...rest } = S.kept.panel ?? {}
+  S.kept.panel = { ...rest, ...(id ? { tab: id } : {}) }
+  keep()
+  S.tabFocus = !!id
+  S.panelGrow = ''
+  if (id === 'artifacts') return artTab(true)
+  S.artFocus = false
+  if (!id) S.closedAt = Date.now()
+  draw()
+}
+
+/** Alt+1…5: the tab at that place in the row, open; again, folded. */
+function tabKey(n: number) {
+  const id = S.panelTabs[n - 1]
+  if (!id) return toast(S.panelTabs.length ? `The tab row has ${S.panelTabs.length} tab${S.panelTabs.length > 1 ? 's' : ''}: Alt+1${S.panelTabs.length > 1 ? `…${S.panelTabs.length}` : ''}.` : 'Nothing in the tab row yet.')
+  openTab(panelTab() === id ? '' : id)
+}
+
+/** ✕ on something a tab put in Waiting on you: off that list in this session (it stays in its tab). */
+function dropPromoted(keys: string[]) {
+  const dropped = [...(S.kept.panel?.dropped ?? []), ...keys].slice(-300)
+  S.kept.panel = { ...S.kept.panel, dropped }
+  keep()
+  draw()
+}
+
+/** What the tabs have that needs you now (panel.ts promotions): a click goes where the tab's row would. */
+function promotedNow(prs: Reviewing[]): Promoted[] {
+  return promotions(prs, sessionItems, new Set(S.kept.panel?.dropped ?? []), c => folderName(c)).map(x => ({
+    key: x.key,
+    mark: x.mark,
+    fg: x.fg,
+    text: x.text,
+    open: x.url ? () => openReview(x.url!) : () => void openSession(sessionItems.find(i => i.key === x.session)),
+  }))
+}
+
+/** Each tab's content in a word (a new artifact, a job that ran, a PR or session that changed changes it), for its •. */
+function tabSigs(prs: Reviewing[]): Partial<Record<TabId, string>> {
+  const made = madeNow().all
+  return {
+    artifacts: [...made.visuals, ...made.links, ...made.docs].map(a => a.id).sort().join('|'),
+    prs: prs.map(x => `${x.url}:${x.state}:${x.checks}:${x.comments}`).sort().join('|'),
+    scheduled: S.jobs.list.map(j => `${j.toolId}:${j.state}:${j.runs.length}`).join('|'),
+    sessions: sessionItems.filter(i => i.where !== 'this' && i.state !== 'stopped').map(i => `${i.key}:${i.state}`).sort().join('|'),
+  }
+}
+
+/** The tabs whose • shows: new since you last had them open (that is kept with the session). */
+function tabsFresh(prs: Reviewing[]): Set<TabId> {
+  const r = freshTabs(tabSigs(prs), (S.kept.panel?.seen ?? {}) as Partial<Record<TabId, string>>, panelTab(), ['prs', 'sessions'])
+  if (r.changed) {
+    S.kept.panel = { ...S.kept.panel, seen: r.seen as Record<string, string> }
+    keep()
+  }
+  return r.fresh
+}
+
 /** A click on a panel row's mark (a ★ Saved message, an agent): shows it whole, with its details; again, or Esc, closes it. */
 function togglePanelRow(key: string) {
   S.panelGrow = S.panelGrow === key ? '' : key
   S.artFocus = false
+  S.tabFocus = false
   draw()
 }
 
@@ -1769,9 +1841,12 @@ function artifactKey(k: string): boolean {
       break
     case '\x1b':
       S.artFocus = false
+      // Opened from the tab row: Esc folds the tab too.
+      if (S.tabFocus && panelTab() === 'artifacts') openTab('')
       break
     default:
       S.artFocus = false
+      S.tabFocus = false
       draw()
       return false
   }
@@ -1821,7 +1896,12 @@ function refreshClaudePrs() {
     for (const c of todo) {
       const r = await gh(['pr', 'view', c.url, '--json', STATUS_FIELDS], cwd)
       const got = r.ok ? parseStatus(r.stdout) : undefined
-      S.kept.prs = { ...S.kept.prs, [c.url]: { ...S.kept.prs?.[c.url], ...(got ?? {}), checkedAt: Date.now() } }
+      const was = S.kept.prs?.[c.url]
+      const next = { ...was, ...(got ?? {}), checkedAt: Date.now() }
+      // Its comments count as new from the first look on (those before it were there when Claude opened it).
+      if (got?.comments != null && was?.seen == null) next.seen = got.comments
+      if (got && !got.failed) delete next.failed
+      S.kept.prs = { ...S.kept.prs, [c.url]: next }
     }
     keep()
     draw()
@@ -4521,7 +4601,7 @@ function saveMessage(anchor: string, who: 'me' | 'claude', text: string) {
   const was = !!S.kept.saved?.some(x => x.anchor === anchor)
   S.kept.saved = toggleSaved(S.kept.saved ?? [], { anchor, who, text: stripMarks(text), at: Date.now() })
   keep()
-  toast(was ? 'Unsaved.' : 'Saved: it is under ★ Saved in the panel.')
+  toast(was ? 'Unsaved.' : "Saved: it is under ★ in the panel's tab row.")
   draw()
 }
 
@@ -5480,7 +5560,7 @@ function paint() {
   // for the times they show, like the chat's layout (see spinOnly).
   // The rows shown whole (pointed at, picked) change its lines: a frame kept for another would be stale.
   const isPickGrown = !!S.picked && (!S.text || !!S.search)
-  const panelKey = `${W}|${H}|${pw}|${sysJobs.version}|${S.isSysTab}|${isSysAll()}|${S.panelGrow}|${S.panelHover}|${isPickGrown ? S.picked : ''}`
+  const panelKey = `${W}|${H}|${pw}|${sysJobs.version}|${S.isSysTab}|${isSysAll()}|${S.panelGrow}|${S.panelHover}|${isPickGrown ? S.picked : ''}|${panelTab()}`
   const keepPanel = spinOnly && !S.setupView && !S.sessionsView && !S.review && !reviewBehind() && panelCache?.key === panelKey && Date.now() - panelCache.at < 1000
   if (!keepPanel) refreshBox()
   const lostTurns = new Set(S.box.messages.filter(m => m.state === 'lost').map(m => m.turn))
@@ -5498,9 +5578,15 @@ function paint() {
     // The PRs listed: their status looked up again when old (in the background).
     if (reviewing.length) refreshReviewing()
     refreshClaudePrs()
-    const { lines, head, lists } = panelLines(
+    const prs = prsNow()
+    const { lines, head, foot, lists, tabs } = panelLines(
       {
         others: (w, rw) => otherRows(sessionItems, sessionHeads, w, rw, Date.now(), key => void openSession(sessionItems.find(i => i.key === key)), openSessions),
+        tab: panelTab(),
+        openTab,
+        freshTabs: tabsFresh(prs.list),
+        promoted: promotedNow(prs.list),
+        drop: dropPromoted,
         isResultsOnly: S.isResultsOnly,
         isWorking: S.isWorking,
         spin: SPIN[S.spinAt % SPIN.length]!,
@@ -5561,16 +5647,11 @@ function paint() {
         topicTitle: id => S.kept.board.topics.find(t => t.id === id)?.title,
         // Asks Claude, visibly, to start on it now: sent as part of that request.
         startRequest: m => submit(`Please start on ${m.topicId ?? `“${preview(m.turn.text, 60)}”`} now.`, { about: m.turn.key }),
-        ...(() => {
-          const { list, byClaude } = prsNow()
-          return list.length ? { reviews: { list, byClaude, here: reposOf(remotes, reviewing, (S.sessionId && lastCwd(cwd, S.sessionId)) || cwd), open: (url: string) => openReview(url), done: reviewDone } } : {}
-        })(),
+        ...(prs.list.length ? { reviews: { list: prs.list, byClaude: prs.byClaude, here: reposOf(remotes, reviewing, (S.sessionId && lastCwd(cwd, S.sessionId)) || cwd), open: (url: string) => openReview(url), done: reviewDone } } : {}),
         artifacts: (() => {
           const just = artJust()
           return {
             list: shownArtifacts(madeNow().all, S.kept.artifacts, just),
-            isTab: S.isArtTab,
-            tab: artTab,
             isFocused: S.artFocus,
             picked: S.artPick,
             ...(just ? { justRemoved: just } : {}),
@@ -5587,12 +5668,18 @@ function paint() {
       },
       pw,
     )
-    const body = lines.slice(head)
-    const room = H - head
+    // The head pinned at the top, the open tab and the tab row at the foot, the sections between them scrolled.
+    const body = lines.slice(head, lines.length - foot)
+    const room = Math.max(0, H - head - foot)
     S.panelHead = head
+    S.panelFoot = foot
+    S.panelLen = lines.length
+    S.panelTabs = tabs
     S.panelLists = lists ?? {}
     S.panelScroll = Math.max(0, Math.min(S.panelScroll, body.length - room))
     const shown = [...lines.slice(0, head), ...body.slice(S.panelScroll, S.panelScroll + room)]
+    while (shown.length < H - foot) shown.push([])
+    shown.push(...lines.slice(lines.length - foot))
     const rows = Array.from({ length: H }, (_, r) => shown[r] ?? [])
     rows.forEach((l, r) => (frame[r] = lineText(l, pw, r + 1, 0) + `${sgr({ fg: S.dragging ? C.cyan : C.faint })}│${sgr()}`))
     regions.push({ row: -1, x0: pw + 1, x1: pw + 1, action: () => {} }) // the divider (drag)
@@ -6458,7 +6545,7 @@ function enter() {
 }
 
 /** What an Esc can close, as one string: an Esc that changes it closed something (see key). */
-const closable = () => JSON.stringify([S.isGameOpen, !!S.setupView, !!S.sessionsView, S.bugView?.step ?? '', !!S.review, S.review?.picker ? 1 : 0, S.agentView, S.requestView, S.jobView, !!S.search, !!S.replyTo, S.isLegend, S.asks.length, S.picked, S.text, local.cards.list.length, btw.asides.length, !!S.modelPicker, !!S.picker, !!S.sel, auth.flow?.step ?? '', S.artFocus, S.panelGrow])
+const closable = () => JSON.stringify([S.isGameOpen, !!S.setupView, !!S.sessionsView, S.bugView?.step ?? '', !!S.review, S.review?.picker ? 1 : 0, S.agentView, S.requestView, S.jobView, !!S.search, !!S.replyTo, S.isLegend, S.asks.length, S.picked, S.text, local.cards.list.length, btw.asides.length, !!S.modelPicker, !!S.picker, !!S.sel, auth.flow?.step ?? '', S.artFocus, S.panelGrow, S.tabFocus, panelTab()])
 
 /** After something closed, Esc waits this long before it can interrupt Claude again. */
 const ESC_GUARD_MS = 1000
@@ -6538,6 +6625,10 @@ function keyIn(k: string) {
   }
   if (S.modelPicker) return pickerKey(k)
   if (S.artFocus && artifactKey(k)) return
+  // A tab just opened keeps Esc (it folds it) and Alt+1…5; any other key goes on to the box.
+  const altN = /^\x1b[1-5]$/.test(k) ? Number(k[1]) : 0
+  if (altN) return tabKey(altN)
+  if (S.tabFocus && k !== '\x1b') S.tabFocus = false
   if (S.permissions.length && (k === 'y' || k === 'Y' || k === 'n' || k === 'N')) return answerPermission(k.toLowerCase() === 'y')
   // Claude's question: a number picks an option, unless you are typing your own answer.
   const asking = !S.permissions.length && S.asks.length > 0 && !S.search
@@ -6770,6 +6861,8 @@ function keyIn(k: string) {
       else if (S.isLegend) S.isLegend = false
       // A panel row a click opened (its whole text, its details) closes.
       else if (S.panelGrow) S.panelGrow = ''
+      // A tab just opened from the tab row folds.
+      else if (S.tabFocus && panelTab()) return openTab('')
       else if (asking) dismissAsk()
       else if (S.picked) S.picked = ''
       else if (local.cards.dismissLast() || btw.dismissLast()) {}
@@ -6862,7 +6955,9 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
   if (b === 64 || b === 65) {
     const d = b === 64 ? 3 : -3
     if (panelShown() && x <= pw) {
-      const line = y - 1 < S.panelHead ? -1 : S.panelHead + S.panelScroll + (y - 1 - S.panelHead)
+      const H = height()
+      // The head, the sections (scrolled), and the open tab and tab row pinned at the foot.
+      const line = y - 1 < S.panelHead ? -1 : y - 1 >= H - S.panelFoot ? S.panelLen - S.panelFoot + (y - 1 - (H - S.panelFoot)) : S.panelHead + S.panelScroll + (y - 1 - S.panelHead)
       // Over a section the wheel moves that section's box (a row at a time in small ones).
       const hit = Object.entries(S.panelLists).find(([, l]) => line >= l.start && line < l.end)
       if (hit) {
@@ -6914,6 +7009,8 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
   }
   if (b === 0 && isPress) {
     const area = chatPos(x, y) ? 'chat' : inputPos(x, y) != null ? 'input' : undefined
+    // A press in the chat or the box: Esc is theirs again, not the tab's.
+    if (area) S.tabFocus = false
     if (area) {
       S.press = { x, y, area, isMoved: false }
       if (S.sel) {
@@ -6971,6 +7068,8 @@ function mouse(b: number, x: number, y: number, isPress: boolean) {
   }
   if (b !== 0 || !isPress) return
   const hit = regions.find(r => r.row === y && x >= r.x0 && x <= r.x1)
+  // A click in the panel: Esc is for what it opens, not the tab (a click on a tab gives it Esc again).
+  if (b === 0) S.tabFocus = false
   if (hit) hit.action()
 }
 
@@ -7023,10 +7122,10 @@ function input(data: string) {
       s = s.slice(m[0].length)
       continue
     }
-    // Alt+letter keys the app uses come as ESC and the letter: read them as one key (Alt+V would otherwise be Esc, then v).
+    // Alt+letter keys the app uses come as ESC and the letter: read them as one key (Alt+V would otherwise be Esc, then v); Alt+1…5 (the tab row) too.
     // So do Alt and an arrow or Delete as ESC and its sequence (Terminal.app with Option as Meta). A
     // kitty-protocol key (CSI … u) is read as the bytes the app has always read (keys.ts).
-    const seq = s.match(/^\x1b\[[0-9;:]*[A-Za-z~]|^\x1bO[A-Za-z]|^\x1b\x1b\[(?:[ABCDHF]|3~)|^\x1b[\r\x7f\bbdfrRsvV]|^\x1b(?!\[)/)
+    const seq = s.match(/^\x1b\[[0-9;:]*[A-Za-z~]|^\x1bO[A-Za-z]|^\x1b\x1b\[(?:[ABCDHF]|3~)|^\x1b[\r\x7f\bbdfrRsvV1-5]|^\x1b(?!\[)/)
     if (seq) {
       const k = seq[0] === '\x1bOA' ? '\x1b[A' : seq[0] === '\x1bOB' ? '\x1b[B' : seq[0] === '\x1bOC' ? '\x1b[C' : seq[0] === '\x1bOD' ? '\x1b[D' : seq[0] === '\x1bOH' ? '\x1b[H' : seq[0] === '\x1bOF' ? '\x1b[F' : normalizeKey(seq[0])
       if (k) key(k)

@@ -13,6 +13,7 @@ Back to the [README](../README.md) · [Using clued](usage.md) · [Commands](comm
 | Alt+→ / Alt+← | on a message (Alt+↑/↓) with nothing typed: from it to its reply, and back. While you type: jump words |
 | Alt+R | reply to the reply you are on: the one Alt+→, Ctrl+N or a click in the panel went to, or the reply to the message Alt+↑/↓ picked; else Claude's latest. The chat goes to it, and the reply quotes it, as `↩ reply` under it does |
 | Alt+S | save the message Alt+↑/↓ picked to get back to later, or unsave it |
+| Alt+1 … Alt+5 | open the panel's tab at that place in its tab row (`★ 2 · Artifacts 4 · PRs 2 …`: Alt+1 is the first shown); again folds it. Esc right after folds it too. On a Mac, Option must act as Alt for this (see [below](#option--on-a-mac)) |
 | Ctrl+F | search your messages |
 | Ctrl+G | a game while Claude works (or any time): Comet, in the chat's place. Ctrl+G or Esc closes it. After 15 s of waiting, a line at the bottom of the chat suggests it: a click on it opens the game, its `✕` stops the hint (`/game hints on` brings it back) |
 | Ctrl+T | every session: this one, the others running and those stopped lately, in the chat's place; Enter takes this window to one, `t` opens it in a new tab ([details](usage.md#every-session-ctrlt)). Ctrl+T or Esc closes it |
@@ -30,7 +31,7 @@ Back to the [README](../README.md) · [Using clued](usage.md) · [Commands](comm
 
 On a question card, a number picks an option and Enter sends it. The last number is `✎ Other`: what you type in the box is then your answer (typing alone chooses it too), and with one answer allowed, digits go to the box from then on. Esc dismisses the question, and also closes what a command like `/status` shows.
 
-In the panel's **Artifacts** tab, once a click on the tab (or on a row's mark) gave it the keys: ↑↓ move through its rows, Enter opens the one picked, `j` goes to it in the chat, `x` or Delete removes it from the tab (nothing is deleted), `u` brings back the one removed last, and Esc goes back to typing (and closes the row's details). Any other key goes back to typing too, and types.
+In the panel's **Artifacts** tab, once opening it from the tab row (a click, or its Alt+number), or a click on a row's mark, gave it the keys: ↑↓ move through its rows, Enter opens the one picked, `j` goes to it in the chat, `x` or Delete removes it from the tab (nothing is deleted), `u` brings back the one removed last, and Esc goes back to typing (and closes the row's details; right after you opened the tab, Esc folds it). Any other key goes back to typing too, and types.
 
 In `/setup`, ↑↓ (or a number) picks an extra, Enter shows what installing it does, `y` installs it and `n` or Esc doesn't; Esc or `← back` goes back to the chat.
 

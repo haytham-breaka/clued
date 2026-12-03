@@ -21,12 +21,15 @@ describe('saved messages', () => {
       // A reply part: its own ☆ save.
       await app.hover('And this part answers', { area: 'chat' })
       await app.click('☆ save', { area: 'chat' })
-      let s = await app.waitFor('★ Saved')
-      assert.match(rowOf(s, '★ Saved'), /★ Saved +1/)
+      // In the tab row, "★ 1"; a click on it opens the list over the row.
+      let s = await app.waitFor(/★ 1/)
+      await app.openTab('★')
+      s = await app.waitFor('★ Saved')
+      assert.match(rowOf(s, '★ Saved'), /★ Saved +✕ close/)
       // Your own message.
       await app.hover('please split', { area: 'chat' })
       await app.click('☆ save', { area: 'chat' })
-      s = await app.waitFor(/★ Saved +2/)
+      s = await app.waitFor(/★ 2/)
       assert.match(s, / you please split/)
       assert.match(s, /✻ And this part answers/)
       // Unhovered, the bubbles say they are saved.
@@ -42,18 +45,18 @@ describe('saved messages', () => {
       await app.waitFor(s => chatRowsWith(s, 'And this part answers the split request.') === 1)
       // ✕ unsaves.
       await app.click('✕ you please split', { area: 'panel' })
-      s = await app.waitFor(/★ Saved +1/)
+      s = await app.waitFor(/★ 1/)
       assert.ok(!s.includes(' you please split'))
       // Alt+S on the message Alt+↑ picked saves it again.
       app.keys('M-s')
       await app.waitFor('Pick one of your messages')
       app.keys('M-Up')
-      await app.waitFor(/★ Saved +1/)
+      await app.waitFor(/★ 1/)
       app.keys('M-s')
-      await app.waitFor(/★ Saved +2/)
-      await app.waitFor('Saved: it is under ★ Saved in the panel.')
+      await app.waitFor(/★ 2/)
+      await app.waitFor("Saved: it is under ★ in the panel's tab row.")
       app.keys('M-s')
-      await app.waitFor(/★ Saved +1/)
+      await app.waitFor(/★ 1/)
       await app.waitFor('Unsaved.')
     }))
 
@@ -64,7 +67,9 @@ describe('saved messages', () => {
       await app.waitIdle('Echo: please keep')
       await app.hover('please keep this', { area: 'chat' })
       await app.click('☆ save', { area: 'chat' })
-      await app.waitFor(/★ Saved +1/)
+      await app.waitFor(/★ 1/)
+      await app.openTab('★')
+      await app.waitFor('★ Saved')
       await app.hover({ row: 1, col: 110 })
       await app.settle()
       const div = app.divider()
@@ -78,26 +83,31 @@ describe('saved messages', () => {
         await app.settle()
         assert.equal(panel(), before, `pointing at row ${r} changed the panel`)
       }
-      // A click on its mark: its whole text, and under it ↗ go to · ✕ unsave.
-      await app.click({ row: at.row, col: at.col + 1 })
+      // A click on its mark: its whole text, and under it ↗ go to · ✕ unsave. In the tab, over the tab
+      // row, its lines grow upward (the row stays above the tab row): its mark is looked up again.
+      const mark = async () => {
+        const p = await app.at(' you please keep', { area: 'panel' })
+        return app.click({ row: p.row, col: p.col + 1 })
+      }
+      await mark()
       let s = await app.waitFor('↗ go to')
       assert.match(s, /✕ unsave/)
       assert.match(s.split('\n').map(l => [...l].slice(0, div).join('')).join(' ').replace(/\s+/g, ' '), /long message about migrating/)
       // Again: closed, the panel as it was.
-      await app.click({ row: at.row, col: at.col + 1 })
+      await mark()
       await app.waitGone('↗ go to')
       await app.settle()
       assert.equal(panel(), before)
       // Esc closes it too.
-      await app.click({ row: at.row, col: at.col + 1 })
+      await mark()
       await app.waitFor('↗ go to')
       app.keys('Escape')
       await app.waitGone('↗ go to')
       // ✕ unsave in it unsaves.
-      await app.click({ row: at.row, col: at.col + 1 })
+      await mark()
       await app.waitFor('↗ go to')
       await app.click('✕ unsave', { area: 'panel' })
-      await app.waitGone('★ Saved')
+      await app.waitGone('★')
     }))
 
   test('hovering ★ saved moves nothing: it and what follows it keep their columns, and so does a click on it', () =>
@@ -162,10 +172,10 @@ describe('saved messages', () => {
       await app.waitFor('A reply worth keeping.')
       await app.hover('A reply worth keeping.', { area: 'chat' })
       await app.click('☆ save', { area: 'chat' })
-      await app.waitFor(/★ Saved +1/)
+      await app.waitFor(/★ 1/)
       await app.hover('remember this question', { area: 'chat' })
       await app.click('☆ save', { area: 'chat' })
-      await app.waitFor(/★ Saved +2/)
+      await app.waitFor(/★ 2/)
       const file = join(app.home, '.clued', 'sessions', 'old-1.json')
       const until = Date.now() + 5000
       const count = () => { try { return JSON.parse(readFileSync(file, 'utf8')).saved?.length ?? 0 } catch { return 0 } }
@@ -174,7 +184,9 @@ describe('saved messages', () => {
     })
     assert.equal(JSON.parse(kept).saved.length, 2)
     await withApp({ setup, args: ['--resume', 'old-1'], unfocused: true, height: 30 }, async app => {
-      const s = await app.waitFor(/★ Saved +2/)
+      await app.waitFor(/★ 2/)
+      await app.openTab('★')
+      const s = await app.waitFor('★ Saved')
       assert.match(s, / you remember this/)
       assert.match(s, /✻ A reply worth keeping\./)
       await app.click('remember this', { area: 'panel' })

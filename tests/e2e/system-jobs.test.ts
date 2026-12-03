@@ -1,4 +1,4 @@
-// The system's own scheduler under Scheduled's System tab: crontab lines (what Claude adds with
+// The system's own scheduler under the Scheduled tab's System tab (⏰ in the panel's tab row): crontab lines (what Claude adds with
 // `crontab` in its shell marked "by Claude"), launch agents, a click opens one, ✕ remove asks first
 // and takes out that one entry only. The tab is about the session: it shows once this session's Claude
 // ran something there, and lists only what it added or changed unless you show all; those marks are
@@ -34,16 +34,17 @@ describe('system cron jobs', () => {
       await app.waitFor(() => app.read('crontab.log').includes('crontab -l'))
       await app.send('hello')
       let s = await app.waitFor('Echo: hello')
-      assert.ok(!/Scheduled  System/.test(s), 'no System tab yet')
+      assert.ok(!/Scheduled  System/.test(s) && !s.includes('⏰'), 'no System tab yet')
       assert.ok(!s.includes('/tmp/report.sh'))
 
       // Claude adds a line with crontab in its shell: read again once the call ends, while its turn
-      // still runs. The tab shows that line only.
+      // still runs. The tab shows that line only (⏰ in the panel's tab row opens it).
       await app.send('add a system cron job')
+      await app.openTab('⏰')
       s = await app.waitFor('/tmp/sync.sh --quiet')
       assert.match(s, /● working/)
       assert.match(rowOf(s, '/tmp/sync.sh'), /⏰ \/tmp\/sync\.sh --quiet +✻ by Claude│/)
-      assert.match(s, /Scheduled  System +1 by Claude│/)
+      assert.match(s, /Scheduled  System +1 by Claude +✕ close│/)
       assert.match(s, /every 10 min · next (?:\w{3} )?\d\d:\d\d/)
       assert.ok(!s.includes('/tmp/report.sh') && !s.includes('/tmp/start.sh'), 'what was there already is hidden')
       // Kept with the session, by its key.
@@ -114,6 +115,7 @@ describe('system cron jobs', () => {
       height: 44,
       width: 150,
     }, async app => {
+      await app.openTab('⏰')
       let s = await app.waitFor('com.example.sync')
       assert.match(s, /⌘  com\.example\.sync/)
       assert.match(s, /every 5 min · loaded · last exit 1/)
@@ -135,6 +137,8 @@ describe('system cron jobs', () => {
   test("a crontab line that names a job of the Scheduled section shows once: under Scheduled, linked from the job's view", () =>
     withApp({ setup: ({ dir, home, work }) => { widePanel(home); writeFileSync(join(dir, 'crontab.txt'), '*/5 * * * * /tmp/run-job a1b2c3d4\n0 3 * * * /tmp/backup.sh\n'); session({ home, work }, 'sys1', { system: { touched: true, all: true } }) }, args: ['--resume', 'sys1'], height: 46, width: 150 }, async app => {
       await app.send('please schedule jobs')
+      await app.waitFor('Scheduled them.')
+      await app.openTab('⏰')
       let s = await app.waitFor(/Scheduled  System +3 active/)
       await app.click('System', { area: 'panel' })
       s = await app.waitFor('/tmp/backup.sh')
@@ -151,6 +155,7 @@ describe('system cron jobs', () => {
     // clued on a new session (s1): Claude adds a line; show all.
     await withApp({ setup: ({ dir, home }) => { widePanel(home); writeFileSync(join(dir, 'crontab.txt'), CRONTAB) }, height: 46, width: 150 }, async app => {
       await app.send('add a system cron job')
+      await app.openTab('⏰')
       await app.waitFor(/⏰ \/tmp\/sync\.sh --quiet +✻ by Claude/)
       app.release('cron')
       await app.waitIdle('Added it to your crontab.')
@@ -167,7 +172,7 @@ describe('system cron jobs', () => {
       let s = await app.waitFor('/tmp/report.sh')
       assert.match(rowOf(s, '/tmp/sync.sh'), /✻ by Claude│/)
       assert.ok(!rowOf(s, '/tmp/report.sh').includes('by Claude'))
-      assert.match(s, /Scheduled  System +1 by Claude│/)
+      assert.match(s, /Scheduled  System +1 by Claude +✕ close│/)
       await app.click("only this session's", { area: 'panel' })
       s = await app.waitGone('/tmp/report.sh')
       assert.match(rowOf(s, '/tmp/sync.sh'), /✻ by Claude│/)
@@ -182,9 +187,10 @@ describe('system cron jobs', () => {
       await app.waitFor(() => app.read('crontab.log').includes('crontab -l'))
       await app.send('hello')
       let s = await app.waitFor('Echo: hello')
-      assert.ok(!/Scheduled  System/.test(s), 'no System tab in another session')
+      assert.ok(!/Scheduled  System/.test(s) && !s.includes('⏰'), 'no System tab in another session')
       assert.ok(!s.includes('/tmp/sync.sh'))
       await app.send('add a system cron job')
+      await app.openTab('⏰')
       s = await app.waitFor(/⏰ \/tmp\/sync\.sh --quiet +✻ by Claude/)
       assert.ok(!s.includes('/tmp/report.sh'))
       assert.equal(s.split('\n').filter(l => l.includes('/tmp/sync.sh')).length, 1)

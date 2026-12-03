@@ -466,7 +466,7 @@ describe('a request with background work on it', () => {
       assert.deepEqual(notStarted(box.messages, new Set()), [])
       assert.ok(!text.some(l => l.startsWith('Not started')), text.join('\n'))
       assert.ok(!text.some(l => /▶ start|\+ queue/.test(l)))
-      const row = text.find(l => l.includes('Run the full test') && !l.includes('running'))!
+      const row = text.find(l => l.includes('Run the full test') && !l.includes('└'))!
       assert.match(row, / bg$/)
       assert.ok(!text.some(l => /waiting$/.test(l)))
       assert.match(text.find(l => l.includes('Start a background agent'))!, / Jake$/)

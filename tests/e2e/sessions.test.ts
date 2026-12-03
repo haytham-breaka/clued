@@ -1,7 +1,7 @@
 // Every session (app/sessions.ts): Ctrl+T and /sessions in the chat's place, with the others running in
 // the background and those stopped lately; Enter takes this window to one (this one keeps running), x
 // stops one (asked first while it waits on you), Enter on a stopped one starts it again; the panel's
-// "Other sessions". Served mode, as clued runs by default.
+// Sessions tab, and the one waiting on you in its Waiting on you. Served mode, as clued runs by default.
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -48,10 +48,15 @@ test('Ctrl+T: every session; Enter takes this window to another; x stops one; a 
     // Back to the first (the folder asks which).
     app.reattach({ args: ['--resume', 'first'] })
     await app.waitIdle('Echo: the first one')
-    // The panel lists the others running. Their state is read a moment after the section shows (a
-    // session first reads "nothing sent yet"): wait for the one that waits on you, not the section.
-    let s = await app.waitFor(/✋ work · “Which database/)
-    assert.match(s, /all sessions {2}Ctrl\+T/)
+    // The one that waits on you is in the panel's Waiting on you. Their state is read a moment after
+    // the panel shows (a session first reads "nothing sent yet"): wait for it, not the tab.
+    let s = await app.waitFor(/Waiting on you +1│[^\n]*\n *✕ ✋ work · “Which database/)
+    // The others running: in the panel's Sessions tab, its footer pointing to Ctrl+T.
+    await app.openTab('Sess')
+    s = await app.waitFor(/all sessions {2}Ctrl\+T/)
+    assert.match(s, /Other sessions +✋1 ✕ close/)
+    await app.openTab('Sess')
+    await app.waitGone('all sessions')
     app.keys('C-t')
     // The same in the list: all three read, the one that waits on you under Waiting on you.
     s = await app.waitFor(t => /Sessions {3}3 across 1 folder · 3 running/.test(t) && /Waiting on you +1\n[^\n]*▸ ✋ +work · notify-case ask Which database/.test(t))

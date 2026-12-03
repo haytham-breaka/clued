@@ -44,7 +44,8 @@ describe('/branch and /add-dir', () => {
       await app.waitFor('Echo: in the branch')
       await app.hover('in the branch', { area: 'chat' })
       await app.click('☆ save', { area: 'chat' })
-      await app.waitFor(/★ Saved +1/)
+      // Saved: ★ 1 in the panel's tab row.
+      await app.waitFor(/★ 1/)
       await app.waitFor(() => kept(app.home, id).saved?.length === 1)
       assert.equal(kept(app.home, id).forkOf.id, 'orig')
       assert.equal(kept(app.home, 'orig').saved, undefined)
@@ -62,7 +63,7 @@ describe('/branch and /add-dir', () => {
       await app.waitGone('Resume a session')
       await app.waitFor(() => after(lastStart(app), '--resume') === 'orig' && !lastStart(app).includes('--fork-session'))
       s = await app.waitFor('Postgres, I would say.')
-      assert.ok(!app.find('★ Saved', { area: 'panel' }), 'the branch\'s saved message is not the original\'s')
+      assert.ok(!app.find('★', { area: 'panel' }), 'the branch\'s saved message is not the original\'s')
       assert.doesNotMatch(s, /in the branch/)
       // The Claude Code before it ends, and that is not this one stopping.
       await new Promise(r => setTimeout(r, 2000))
@@ -72,7 +73,7 @@ describe('/branch and /add-dir', () => {
       await app.waitFor('Resume a session')
       app.keys('Enter')
       await app.waitFor(() => after(lastStart(app), '--resume') === id)
-      await app.waitFor(/★ Saved +1/)
+      await app.waitFor(/★ 1/)
     }))
 
   test('/branch needs a conversation, and waits for Claude to finish', () =>

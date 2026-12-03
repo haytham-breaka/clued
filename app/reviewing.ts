@@ -28,8 +28,12 @@ export type Reviewing = {
   state: 'OPEN' | 'MERGED' | 'CLOSED'
   isDraft?: boolean
   checks: Checks
+  /** Its first failing check's name, while one fails ("test (macos)"). */
+  failed?: string
   comments: number
   seen: number
+  /** Who wrote the newest comment or review in its conversation (their login). */
+  lastBy?: string
   openedAt: number
   checkedAt: number
   folder?: string
@@ -43,6 +47,9 @@ export function checksOf(checks: Check[]): Checks {
   const n = tally(checks)
   return n.fail ? 'fail' : n.running ? 'running' : n.pass ? 'pass' : 'none'
 }
+
+/** The first failing check's name, if one fails. */
+export const failedOf = (checks: Check[]): string | undefined => checks.find(c => c.state === 'fail')?.name
 
 const isEntry = (x: any): x is Reviewing => !!x && typeof x.url === 'string' && typeof x.number === 'number'
 
@@ -58,8 +65,10 @@ export function loadReviewing(path: string): Reviewing[] {
         state: x.state === 'MERGED' || x.state === 'CLOSED' ? x.state : 'OPEN',
         ...(x.isDraft ? { isDraft: true } : {}),
         checks: ['fail', 'running', 'pass'].includes(x.checks) ? x.checks : 'none',
+        ...(typeof x.failed === 'string' && x.failed ? { failed: x.failed } : {}),
         comments: Number.isFinite(x.comments) ? x.comments : 0,
         seen: Number.isFinite(x.seen) ? x.seen : 0,
+        ...(typeof x.lastBy === 'string' && x.lastBy ? { lastBy: x.lastBy } : {}),
         openedAt: Number.isFinite(x.openedAt) ? x.openedAt : 0,
         checkedAt: Number.isFinite(x.checkedAt) ? x.checkedAt : 0,
         ...(typeof x.folder === 'string' ? { folder: x.folder } : {}),
@@ -96,8 +105,10 @@ export function noteReview(path: string, pr: Pr, comments: number | undefined, n
     state: pr.state,
     ...(pr.isDraft ? { isDraft: true } : {}),
     checks: checksOf(pr.checks),
+    ...(failedOf(pr.checks) ? { failed: failedOf(pr.checks)! } : {}),
     comments: count,
     seen: count,
+    ...(was?.lastBy ? { lastBy: was.lastBy } : {}),
     openedAt: opts.opened || !was ? now : was.openedAt,
     checkedAt: now,
     ...(opts.folder ? { folder: opts.folder } : was?.folder ? { folder: was.folder } : {}),
@@ -119,7 +130,8 @@ export function markDone(path: string, url: string): Reviewing[] {
  * The status of a PR from `gh pr view --json state,isDraft,title,statusCheckRollup,comments,reviews`:
  * what of it gh gave (a field it left out keeps what was known).
  */
-export function parseStatus(json: string): Partial<Pick<Reviewing, 'state' | 'isDraft' | 'title' | 'checks' | 'comments'>> | undefined {
+export type Status = Partial<Pick<Reviewing, 'state' | 'isDraft' | 'title' | 'checks' | 'failed' | 'comments' | 'lastBy'>>
+export function parseStatus(json: string): Status | undefined {
   let j: any
   try {
     j = JSON.parse(json)
@@ -127,13 +139,24 @@ export function parseStatus(json: string): Partial<Pick<Reviewing, 'state' | 'is
     return undefined
   }
   if (!j || typeof j !== 'object') return undefined
-  const out: Partial<Pick<Reviewing, 'state' | 'isDraft' | 'title' | 'checks' | 'comments'>> = {}
+  const out: Status = {}
   if (typeof j.state === 'string') out.state = j.state === 'MERGED' || j.state === 'CLOSED' ? j.state : 'OPEN'
   if (typeof j.isDraft === 'boolean') out.isDraft = j.isDraft
   if (typeof j.title === 'string' && j.title.trim()) out.title = j.title.replace(/\s+/g, ' ').trim()
-  if (Array.isArray(j.statusCheckRollup)) out.checks = checksOf(parseChecks(j.statusCheckRollup))
-  // The conversation as the review counts it: the comments, and the reviews that say something.
-  if (Array.isArray(j.comments) && Array.isArray(j.reviews)) out.comments = j.comments.length + j.reviews.filter((r: any) => typeof r?.body === 'string' && r.body.trim() && r.state !== 'PENDING').length
+  if (Array.isArray(j.statusCheckRollup)) {
+    const checks = parseChecks(j.statusCheckRollup)
+    out.checks = checksOf(checks)
+    // Present even when none fails: the one known before is gone.
+    out.failed = failedOf(checks)
+  }
+  // The conversation as the review counts it: the comments, and the reviews that say something; and who wrote the newest.
+  if (Array.isArray(j.comments) && Array.isArray(j.reviews)) {
+    const said = [...j.comments, ...j.reviews.filter((r: any) => typeof r?.body === 'string' && r.body.trim() && r.state !== 'PENDING')]
+    out.comments = said.length
+    const at = (x: any) => String(x?.createdAt ?? x?.submittedAt ?? '')
+    const newest = said.filter(x => typeof x?.author?.login === 'string').sort((a, b) => at(a).localeCompare(at(b))).at(-1)
+    if (newest) out.lastBy = newest.author.login
+  }
   return out
 }
 
@@ -160,6 +183,7 @@ export async function refreshStatus(gh: Gh, path: string, cwd: string, now: numb
     // Failed or not: not again till it is stale again.
     list[at] = { ...list[at]!, ...(got ?? {}), checkedAt: now }
     if (got?.isDraft === false) delete list[at]!.isDraft
+    if (got && !got.failed) delete list[at]!.failed
     saveReviewing(path, list)
     if (got) n++
     opts.changed?.()

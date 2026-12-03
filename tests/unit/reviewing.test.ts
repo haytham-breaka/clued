@@ -22,7 +22,7 @@ const noop = () => {}
 const plain = (l: Line) => l.map(s => s.text).join('')
 const file = () => join(mkdtempSync(join(tmpdir(), 'clued-reviewing-')), 'reviewing.json')
 const pr = (over: Record<string, unknown> = {}) => parsePr(JSON.stringify(prJson(NOW, over)))
-const entry = (over: Partial<Reviewing> = {}): Reviewing => ({ url: 'https://github.com/acme/shop/pull/152', repo: 'acme/shop', number: 152, title: 'Add discount codes', state: 'OPEN', checks: 'fail', comments: 6, seen: 6, openedAt: NOW, checkedAt: NOW, ...over })
+const entry = (over: Partial<Reviewing> = {}): Reviewing => ({ url: 'https://github.com/acme/shop/pull/152', repo: 'acme/shop', number: 152, title: 'Add discount codes', state: 'OPEN', checks: 'fail', failed: 'test (macos)', comments: 6, seen: 6, openedAt: NOW, checkedAt: NOW, ...over })
 
 describe('the list on disk', () => {
   test('a review opened: added on top, its comments seen; again: brought up to date, nothing written when nothing changed', () => {
@@ -67,7 +67,10 @@ describe('the list on disk', () => {
 describe('the status, looked up again', () => {
   test('gh pr view: state, draft, title, checks, the conversation counted as the review counts it', () => {
     const json = { ...prJson(NOW, { state: 'CLOSED', isDraft: false, title: '  Add   codes ' }), comments: [{ body: 'a' }, { body: 'b' }], reviews: [{ body: 'ok', state: 'APPROVED' }, { body: '', state: 'APPROVED' }, { body: 'wip', state: 'PENDING' }] }
-    assert.deepEqual(parseStatus(JSON.stringify(json)), { state: 'CLOSED', isDraft: false, title: 'Add codes', checks: 'fail', comments: 3 })
+    assert.deepEqual(parseStatus(JSON.stringify(json)), { state: 'CLOSED', isDraft: false, title: 'Add codes', checks: 'fail', failed: 'test (macos)', comments: 3 })
+    // Who wrote the newest comment or review (a review with no words doesn't count); passing checks: no failed one.
+    const said = { statusCheckRollup: [{ name: 't', status: 'COMPLETED', conclusion: 'SUCCESS' }], comments: [{ body: 'a', author: { login: 'ann' }, createdAt: '2026-12-01T10:00:00Z' }, { body: 'b', author: { login: 'bob' }, createdAt: '2026-12-01T12:00:00Z' }], reviews: [{ body: 'ok', state: 'COMMENTED', author: { login: 'cat' }, submittedAt: '2026-12-01T11:00:00Z' }, { body: '', state: 'APPROVED', author: { login: 'dan' }, submittedAt: '2026-12-01T13:00:00Z' }] }
+    assert.deepEqual(parseStatus(JSON.stringify(said)), { checks: 'pass', failed: undefined, comments: 3, lastBy: 'bob' })
     // What gh left out stays as it was.
     assert.deepEqual(parseStatus('{"state":"OPEN"}'), { state: 'OPEN' })
     assert.equal(parseStatus('nope'), undefined)
@@ -96,7 +99,7 @@ describe('the status, looked up again', () => {
     assert.equal(changed, 2)
     const list = loadReviewing(f)
     const of = (k: number) => list.find(x => x.number === k)!
-    assert.deepEqual([of(152).checks, of(152).comments, of(152).seen], ['pass', 4, 2])
+    assert.deepEqual([of(152).checks, of(152).failed, of(152).comments, of(152).seen], ['pass', undefined, 4, 2])
     assert.ok(of(152).checkedAt > old)
     // The failed one: as it was, but not asked again till it is old again.
     assert.deepEqual([of(147).checks, of(147).isDraft], ['fail', true])
@@ -162,29 +165,30 @@ describe('in the panel', () => {
   test('the PRs section: its head counts the open ones and the new comments; none listed, no section; folded, one icon', () => {
     const log: string[] = []
     const reviews = { list: [entry({ comments: 8, seen: 6 }), entry({ url: 'm', number: 140, title: 'Old one', state: 'MERGED' as const, openedAt: 5 })], here: new Set(['acme/shop']), open: (u: string) => log.push(`open ${u}`), done: (u: string) => log.push(`done ${u}`) }
-    let out = panelLines(ctx({ reviews }), 34)
+    let out = panelLines(ctx({ reviews, tab: 'prs' }), 34)
     let t = out.lines.map(plain)
     const head = t.findIndex(l => l.startsWith('PRs'))
-    assert.match(t[head]!, /^PRs +💬2 new · 1$/)
+    assert.match(t[head]!, /^PRs +💬2 new · 1 open  ✕ close$/)
     assert.match(t[head + 1]!, /^ {2}✗ #152 Add discount cod… 💬2 new$/)
     assert.match(t[head + 2]!, /^ {2}● #140 Old one +merged$/)
     // Each row is known by its key (the pointer on it shows ✓ done there).
     assert.equal(rowKeyOf(out.lines[head + 2]!), 'reviews:1')
-    out = panelLines(ctx({ reviews, hover: 'reviews:1' }), 34)
+    out = panelLines(ctx({ reviews, tab: 'prs', hover: 'reviews:1' }), 34)
     // On the same line, in place of its note: the section has as many lines as without the pointer.
-    assert.equal(out.lines.length, panelLines(ctx({ reviews }), 34).lines.length)
+    assert.equal(out.lines.length, panelLines(ctx({ reviews, tab: 'prs' }), 34).lines.length)
     t = out.lines.map(plain)
     assert.match(t[head + 2]!, /● #140 Old one +✓ done$/)
     out.lines[head + 2]!.find(s => s.text === '✓ done')!.action!()
     out.lines[head + 1]!.find(s => s.text.includes('#152'))!.action!()
     assert.deepEqual(log, ['done m', 'open https://github.com/acme/shop/pull/152'])
     // Narrow: the counts short.
-    t = panelLines(ctx({ reviews }), 26).lines.map(plain)
-    assert.ok(t.some(l => /^PRs +1 open$/.test(l)), t.join('\n'))
+    t = panelLines(ctx({ reviews, tab: 'prs' }), 26).lines.map(plain)
+    assert.ok(t.some(l => /^PRs +💬2  ✕ close$/.test(l)), t.join('\n'))
     assert.ok(t.some(l => /#152 Add discount… +💬2$/.test(l) || /#152 Add discount +💬2$/.test(l)), t.join('\n'))
-    // Nothing listed: no section.
-    assert.ok(!panelLines(ctx({ reviews: { ...reviews, list: [] } }), 34).lines.map(plain).some(l => l.startsWith('PRs')))
-    assert.ok(!panelLines(ctx(), 34).lines.map(plain).some(l => l.startsWith('PRs')))
+    // In the tab row as "PRs 2"; nothing listed: no tab, and no section even when it was open.
+    assert.equal(plain(panelLines(ctx({ reviews }), 34).lines.at(-1)!).trim(), 'PRs 2')
+    assert.ok(!panelLines(ctx({ reviews: { ...reviews, list: [] }, tab: 'prs' }), 34).lines.map(plain).some(l => l.includes('PRs')))
+    assert.ok(!panelLines(ctx({ tab: 'prs' }), 34).lines.map(plain).some(l => l.includes('PRs')))
     // Folded: ⇄ and how many are open; a click opens the newest.
     out = panelLines(ctx({ reviews, isFolded: true }), 6)
     const row = out.lines.find(l => plain(l).startsWith('⇄'))!

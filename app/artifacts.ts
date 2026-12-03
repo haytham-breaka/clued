@@ -1,4 +1,4 @@
-// What Claude made in this session, for the panel's Artifacts tab (beside ★ Saved): the images,
+// What Claude made in this session, for the panel's Artifacts tab (in its tab row): the images,
 // diagrams and charts in its replies, its tools' screenshots, the pages and links it gave as a result,
 // and (folded) the documents it created. Worked out from the chat itself, so nothing is kept but what
 // you removed from the list (Kept.artifacts): a resume lists the same things.

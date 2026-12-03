@@ -10,7 +10,7 @@ import type { Reviewing } from './reviewing.ts'
 export type ClaudePr = { url: string; repo: string; number: number; title: string; at: number }
 
 /** What the session keeps of a PR Claude opened: its status as gh last gave it, and done once you marked it. */
-export type PrKept = Partial<Pick<Reviewing, 'title' | 'state' | 'isDraft' | 'checks'>> & { checkedAt?: number; done?: boolean }
+export type PrKept = Partial<Pick<Reviewing, 'title' | 'state' | 'isDraft' | 'checks' | 'failed' | 'comments' | 'seen' | 'lastBy'>> & { checkedAt?: number; done?: boolean }
 
 /** A PR's title from `gh pr create`'s arguments: --title "…" or -t '…'. */
 export function titleArg(command: string): string {
@@ -74,8 +74,11 @@ export function prList(reviewing: readonly Reviewing[], mine: readonly ClaudePr[
       state: k?.state ?? 'OPEN',
       ...(k?.isDraft ? { isDraft: true } : {}),
       checks: k?.checks ?? 'none',
-      comments: 0,
-      seen: 0,
+      ...(k?.failed ? { failed: k.failed } : {}),
+      // Its comments since the first look (those before it aren't new to you).
+      comments: k?.comments ?? 0,
+      seen: k?.seen ?? k?.comments ?? 0,
+      ...(k?.lastBy ? { lastBy: k.lastBy } : {}),
       openedAt: c.at,
       checkedAt: k?.checkedAt ?? 0,
     })

@@ -140,14 +140,19 @@ describe('your recent messages', () => {
 describe('scheduled jobs', () => {
   const job = (over: Partial<Job>): Job => ({ id: 'a1b2c3d4', toolId: 'tu-1', kind: 'cron', cron: '*/5 * * * *', recurring: true, prompt: 'Check the deploy', createdAt: NOW, nextAt: Date.now() + 3 * 60_000 + 5_000, for: [], state: 'scheduled', runs: [], ...over })
 
-  test('no section until there is a job', () => {
-    assert.ok(!text(ctx([])).some(l => l.startsWith('Scheduled')))
+  test('no tab until there is a job', () => {
+    assert.ok(!text(ctx([], { tab: 'scheduled' })).some(l => l.startsWith('Scheduled') || l.includes('⏰')))
+    // A job: "⏰ 1" in the tab row; the section only once the tab is open.
+    const shut = text(ctx([], { jobs: [{ job: job({}) }] }))
+    assert.equal(shut.at(-1)!.trim(), '⏰ 1')
+    assert.ok(!shut.some(l => l.startsWith('Scheduled')))
   })
 
   // The panel words times against the clock.
   test('each job: its mark, name, state, and when it runs; a click opens it', () => {
     const opened: string[] = []
     const p = ctx([], {
+      tab: 'scheduled',
       openJob: id => opened.push(id),
       jobView: 'tu-2',
       jobs: [
@@ -157,7 +162,7 @@ describe('scheduled jobs', () => {
       ],
     })
     const lines = text(p, 56)
-    assert.match(lines.find(l => l.startsWith('Scheduled'))!, /Scheduled +2 active/)
+    assert.match(lines.find(l => l.startsWith('Scheduled'))!, /Scheduled +2 active  ✕ close$/)
     assert.match(lines.find(l => l.includes('⏰ Check the deploy') && l.includes('ran once'))!, /│? ⏰ Check the deploy +ran once/)
     assert.ok(lines.some(l => /every 5 min · next (?:\w{3} )?\d\d:\d\d/.test(l)))
     assert.match(lines.find(l => l.includes('waiting for CI'))!, /▸⏲ waiting for CI +scheduled/)
@@ -166,7 +171,7 @@ describe('scheduled jobs', () => {
     panelLines(p, 56).lines.find(l => l.some(s => s.text.includes('waiting for CI')))!.find(s => s.action)!.action!()
     assert.deepEqual(opened, ['tu-2'])
     // All finished: none active.
-    assert.match(text(ctx([], { jobs: [{ job: job({ state: 'expired', endedAt: NOW }) }] })).find(l => l.startsWith('Scheduled'))!, /none active/)
+    assert.match(text(ctx([], { tab: 'scheduled', jobs: [{ job: job({ state: 'expired', endedAt: NOW }) }] })).find(l => l.startsWith('Scheduled'))!, /none active/)
   })
 
   test('folded, the panel counts the live jobs; a click opens the first', () => {
@@ -187,9 +192,9 @@ describe("the system's scheduler (Scheduled's System tab)", () => {
 
   test('its tab beside Scheduled: each entry, two rows, "✻ by Claude" on what Claude added; a click opens one', () => {
     const opened: string[] = []
-    const p = ctx([], { jobs: [{ job: job() }], system: sys({ open: k => opened.push(k) }), jobView: `sys:${old!.key}` })
+    const p = ctx([], { tab: 'scheduled', jobs: [{ job: job() }], system: sys({ open: k => opened.push(k) }), jobView: `sys:${old!.key}` })
     const lines = text(p, 56)
-    assert.match(lines.find(l => l.startsWith('Scheduled'))!, /^Scheduled  System +1 by Claude$/)
+    assert.match(lines.find(l => l.startsWith('Scheduled'))!, /^Scheduled  System +1 by Claude  ✕ close$/)
     assert.match(lines.find(l => l.includes('/tmp/sync.sh'))!, /^ +⏰ \/tmp\/sync\.sh --quiet +✻ by Claude$/)
     assert.ok(lines.some(l => /^ +every 10 min · next (?:\w{3} )?\d\d:\d\d *$/.test(l)))
     assert.match(lines.find(l => l.includes('/tmp/start.sh'))!, /▸⏰ \/tmp\/start\.sh *$/)
@@ -203,9 +208,9 @@ describe("the system's scheduler (Scheduled's System tab)", () => {
     const head = panelLines(p, 56).lines.find(l => l[0]?.text === 'Scheduled')!
     assert.equal(head.find(s => s.text === 'System')!.style?.underline, true)
     const tabs: boolean[] = []
-    const q = ctx([], { jobs: [{ job: job() }], system: sys({ isTab: false, tab: on => tabs.push(on) }) })
+    const q = ctx([], { tab: 'scheduled', jobs: [{ job: job() }], system: sys({ isTab: false, tab: on => tabs.push(on) }) })
     const qHead = panelLines(q, 56).lines.find(l => l[0]?.text === 'Scheduled')!
-    assert.match(qHead.map(s => s.text).join(''), /^Scheduled  System +1 active$/)
+    assert.match(qHead.map(s => s.text).join(''), /^Scheduled  System +1 active  ✕ close$/)
     assert.ok(text(q, 56).some(l => l.includes('Check the deploy')))
     qHead.find(s => s.text === 'System')!.action!()
     qHead.find(s => s.text === 'Scheduled')!.action!()
@@ -213,15 +218,18 @@ describe("the system's scheduler (Scheduled's System tab)", () => {
   })
 
   test('no job of Claude Code\'s: the System tab; nothing listed: its one line ("crontab isn\'t installed here"); without it, Scheduled as it was', () => {
-    assert.match(text(ctx([], { system: sys({ isTab: false }) }), 56).find(l => l.startsWith('Scheduled'))!, /^Scheduled  System/)
-    const empty = text(ctx([], { system: sys({ entries: [], note: "crontab isn't installed here" }) }), 56)
-    assert.match(empty.find(l => l.startsWith('Scheduled'))!, /^Scheduled  System +none$/)
+    const tab = 'scheduled' as const
+    assert.match(text(ctx([], { tab, system: sys({ isTab: false }) }), 56).find(l => l.startsWith('Scheduled'))!, /^Scheduled  System/)
+    const empty = text(ctx([], { tab, system: sys({ entries: [], note: "crontab isn't installed here" }) }), 56)
+    assert.match(empty.find(l => l.startsWith('Scheduled'))!, /^Scheduled  System +none  ✕ close$/)
     assert.ok(empty.some(l => /^ +crontab isn't installed here *$/.test(l)))
-    assert.ok(text(ctx([], { system: sys({ entries: [] }) }), 56).some(l => /^ +no crontab entries *$/.test(l)))
+    // The tab row's ⏰ tab is there for System alone too, counting its entries.
+    assert.equal(empty.at(-1)!.trim(), '⏰ 0')
+    assert.ok(text(ctx([], { tab, system: sys({ entries: [] }) }), 56).some(l => /^ +no crontab entries *$/.test(l)))
     // Not given (nothing to show): no tabs, the header as it was.
-    assert.match(text(ctx([], { jobs: [{ job: job() }] }), 56).find(l => l.startsWith('Scheduled'))!, /^Scheduled +1 active$/)
+    assert.match(text(ctx([], { tab, jobs: [{ job: job() }] }), 56).find(l => l.startsWith('Scheduled'))!, /^Scheduled +1 active  ✕ close$/)
     // Claude Code's own background service: named so, never "by Claude".
-    const d = text(ctx([], { system: sys({ entries: [{ entry: agent, isDaemon: true }] }) }), 56)
+    const d = text(ctx([], { tab, system: sys({ entries: [{ entry: agent, isDaemon: true }] }) }), 56)
     assert.match(d.find(l => l.includes('background service'))!, /⌘  Claude Code background service +Claude Code$/)
   })
 
@@ -229,44 +237,48 @@ describe("the system's scheduler (Scheduled's System tab)", () => {
     let toggled = 0
     const toggle = () => toggled++
     const only = sys({ entries: [{ entry: mine!, isClaude: true }], isAll: false, toggle })
-    const lines = text(ctx([], { system: only }), 56)
+    const tab = 'scheduled' as const
+    const lines = text(ctx([], { tab, system: only }), 56)
     assert.ok(lines.some(l => l.includes('/tmp/sync.sh')))
     assert.ok(!lines.some(l => l.includes('/tmp/start.sh') || l.includes('com.example.sync')), "others' entries hidden")
-    assert.match(lines.find(l => l.startsWith('Scheduled'))!, /^Scheduled  System +1 by Claude$/)
-    const foot = panelLines(ctx([], { system: only }), 56).lines.find(l => l.some(s => s.text.includes('show all')))!
+    assert.match(lines.find(l => l.startsWith('Scheduled'))!, /^Scheduled  System +1 by Claude  ✕ close$/)
+    const foot = panelLines(ctx([], { tab, system: only }), 56).lines.find(l => l.some(s => s.text.includes('show all')))!
     assert.equal(foot.map(s => s.text).join('').trim(), 'show all 3 jobs')
     foot.find(s => s.action)!.action!()
     assert.equal(toggled, 1)
     // Shown all: every entry, and the way back.
-    const all = panelLines(ctx([], { system: sys({ toggle }) }), 56).lines
+    const all = panelLines(ctx([], { tab, system: sys({ toggle }) }), 56).lines
     assert.ok(all.some(l => l.some(s => s.text.includes('/tmp/start.sh'))))
     const back = all.find(l => l.some(s => s.text.includes("only this session's")))!
     back.find(s => s.action)!.action!()
     assert.equal(toggled, 2)
     // Nothing of this session's: said, with the way to the rest (one: "job").
-    const none = text(ctx([], { system: sys({ entries: [], all: 1, isAll: false }) }), 56)
+    const none = text(ctx([], { tab, system: sys({ entries: [], all: 1, isAll: false }) }), 56)
     assert.ok(none.some(l => /^ +nothing added in this session *$/.test(l)))
     assert.ok(none.some(l => /^ +show all 1 job *$/.test(l)))
     // Every entry is this session's: nothing more to show, no toggle.
-    const mineOnly = text(ctx([], { system: sys({ entries: [{ entry: mine!, isClaude: true }], all: 1, isAll: false }) }), 56)
+    const mineOnly = text(ctx([], { tab, system: sys({ entries: [{ entry: mine!, isClaude: true }], all: 1, isAll: false }) }), 56)
     assert.ok(!mineOnly.some(l => /show all|only this session/.test(l)))
   })
 
-  test('narrow: the header keeps its tabs whole (its count shortens, then goes); a cut row can show whole', () => {
-    const lines = panelLines(ctx([], { jobs: [{ job: job() }], system: sys() }), PANEL_NARROW).lines
+  test('narrow: the header keeps its tabs whole (its count goes, then ✕ close shortens); a cut row can show whole', () => {
+    const tab = 'scheduled' as const
+    const wider = panelLines(ctx([], { tab, jobs: [{ job: job() }], system: sys() }), 34).lines.find(l => l[0]?.text === 'Scheduled')!
+    assert.match(wider.map(s => s.text).join(''), /^Scheduled  System +✻ 1  ✕ close$/)
+    const lines = panelLines(ctx([], { tab, jobs: [{ job: job() }], system: sys() }), PANEL_NARROW).lines
     const head = lines.find(l => l[0]?.text === 'Scheduled')!
-    assert.match(head.map(s => s.text).join(''), /^Scheduled  System +✻ 1$/)
-    const cut = panelLines(ctx([], { system: sys() }), 22 + 4).lines.find(l => l.some(s => s.text.includes('/tmp/sync')))!
+    assert.match(head.map(s => s.text).join(''), /^Scheduled  System +✕ close$/)
+    const cut = panelLines(ctx([], { tab, system: sys() }), 22 + 4).lines.find(l => l.some(s => s.text.includes('/tmp/sync')))!
     assert.match(cut.map(s => s.text).join(''), /✻$/)
     // Shown whole, it grows in place: its words wrapped inside the panel.
     const key = rowKeyOf(cut)!
     assert.ok(key)
-    const grown = panelLines(ctx([], { system: sys(), grow: [key] }), 22 + 4).lines.filter(isGrownRow)
+    const grown = panelLines(ctx([], { tab, system: sys(), grow: [key] }), 22 + 4).lines.filter(isGrownRow)
     assert.ok(grown.length > 1)
     assert.ok(grown.every(l => lineCells(l) <= 22 + 4))
     assert.ok(grown.map(l => l.map(s => s.text).join('')).join(' ').replace(/✻/g, '').replace(/\s+/g, ' ').includes('/tmp/sync.sh --quiet'))
-    const tiny = panelLines(ctx([], { jobs: [{ job: job() }], system: sys({ isTab: false }) }), 24).lines.find(l => l[0]?.text === 'Scheduled')!
-    assert.match(tiny.map(s => s.text).join(''), /^Scheduled  System +1$/)
+    const tiny = panelLines(ctx([], { tab, jobs: [{ job: job() }], system: sys({ isTab: false }) }), 24).lines.find(l => l[0]?.text === 'Scheduled')!
+    assert.match(tiny.map(s => s.text).join(''), /^Scheduled  System +✕$/)
   })
 })
 
@@ -279,19 +291,20 @@ describe('saved messages', () => {
   test('★ Saved lists them newest first: who, the first words, when; a click goes to one, ✕ unsaves it', () => {
     const opened: string[] = []
     const gone: string[] = []
-    const p = ctx([], { saved, openSaved: a => opened.push(a), unsave: a => gone.push(a) })
+    const p = ctx([], { saved, openSaved: a => opened.push(a), unsave: a => gone.push(a), tab: 'saved' })
     const lines = text(p, 60)
     const head = lines.findIndex(l => l.startsWith('★ Saved'))
     assert.ok(head > 0, 'the section is there')
-    assert.match(lines[head]!, /^★ Saved +2$/)
+    assert.match(lines[head]!, /^★ Saved +✕ close$/)
     assert.match(lines[head + 1]!, /✕ ✻ Use port 8137 for staging\./)
     assert.match(lines[head + 2]!, /✕ you remember the staging port/)
     const first = panelLines(p, 60).lines[head + 1]!
     first.find(s => s.text.includes('Use port'))!.action!()
     first.find(s => s.text === ' ✕')!.action!()
     assert.deepEqual([opened, gone], [['part:k2:0'], ['part:k2:0']])
-    // Between Unread and Waiting on you: it comes right after Unread.
+    // Opened from the tab row, over it at the foot: after the sections; the row says "★ 2", highlighted.
     assert.ok(lines.findIndex(l => l.startsWith('Unread')) < head)
+    assert.equal(lines.at(-1)!.trim(), '★ 2')
   })
 
   test('nothing saved: no section; folded: a ★ count that opens the newest', () => {
@@ -452,13 +465,15 @@ describe('a cut row shown whole grows in place', () => {
       saved: [{ anchor: 'me:x', who: 'me', text: `Saved: ${task}`, at: NOW } as never],
       openShell: noop,
     })
+    // The sections always shown, and each tab opened from the tab row (the background command is under Agents).
+    for (const tab of ['saved', 'scheduled'] as const)
     for (const width of [PANEL_WIDE, PANEL_NARROW]) {
       // The rows cut (ending in …): in sections with their own keys (agents, saved) every row has one.
-      const keys = [...new Set(panelLines(p, width).lines.filter(l => flat(l).includes('…')).map(rowKeyOf).filter((k): k is string => !!k))]
+      const keys = [...new Set(panelLines({ ...p, tab }, width).lines.filter(l => flat(l).includes('…')).map(rowKeyOf).filter((k): k is string => !!k))]
       const sections = new Set(keys.map(k => k.split(':')[0]))
-      for (const id of ['unread', 'waiting', 'saved', 'agents', 'background', 'notstarted', 'scheduled', 'recent']) assert.ok(sections.has(id), `${width}: no cut row in ${id}`)
+      for (const id of ['unread', 'waiting', 'agents', 'notstarted', 'recent', tab]) assert.ok(sections.has(id), `${width}: no cut row in ${id}`)
       for (const key of keys) {
-        const { lines } = panelLines({ ...p, grow: [key] }, width)
+        const { lines } = panelLines({ ...p, tab, grow: [key] }, width)
         for (const l of lines) assert.ok(cellsOf(l) <= width, `${key} at ${width}: ${cellsOf(l)} > ${width}: ${flat(l)}`)
         const grown = lines.filter(isGrownRow)
         // An agent opens whole: each of its cut lines (its row, its message, its last step) up to GROW_LINES.
@@ -559,7 +574,7 @@ describe('the pointer on a panel row grows nothing; a click on a mark opens one'
   test('a saved row: its mark opens it (whole, ↗ go to · ✕ unsave), its words still go to it', () => {
     const log: string[] = []
     const saved = [{ anchor: 'me:x', who: 'me' as const, text: `Saved: ${task}`, at: NOW }]
-    const p = ctx([], { saved, openSaved: a => log.push(`open ${a}`), unsave: a => log.push(`unsave ${a}`), toggleRow: k => log.push(`toggle ${k}`) })
+    const p = ctx([], { saved, openSaved: a => log.push(`open ${a}`), unsave: a => log.push(`unsave ${a}`), toggleRow: k => log.push(`toggle ${k}`), tab: 'saved' })
     const shut = panelLines(p, PANEL_WIDE).lines
     const row = shut.find(l => flat(l).includes(' you Saved:'))!
     assert.match(flat(row), /…/)

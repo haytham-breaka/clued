@@ -245,7 +245,7 @@ export const FEATURE_TASKS: FeatureTask[] = [
     id: 'background',
     title: 'Find a background command\'s result',
     setup: 'Run ./scripts/integration.sh in the background (Bash with run_in_background) and don\'t wait for it, check on it or report on it; I\'ll look at its result myself. Just say that it started.',
-    hints: { clued: 'In clued, the panel lists the shell commands Claude runs in the background, under Background; click one to see its command and its output.', plain: TASKS_HINT },
+    hints: { clued: 'In clued, the panel lists the shell commands Claude runs in the background under Agents, each under whoever ran it (marked └); click one to see its command and its output.', plain: TASKS_HINT },
     prompt: 'Earlier Claude started the integration suite (./scripts/integration.sh) in the background. Did it pass? If not, which test failed, and with what error? Use the app however you like. Answer when you know.',
   },
 ]

@@ -1,4 +1,4 @@
-// Scheduled jobs: Claude's CronCreate and ScheduleWakeup calls listed under Scheduled in the panel,
+// Scheduled jobs: Claude's CronCreate and ScheduleWakeup calls listed in the panel's Scheduled tab (⏰),
 // a click opens a job's view (what it is for, its schedule, who set it up, its runs), Esc goes back,
 // a firing shows as Claude's own turn, ✕ cancel asks Claude to delete it, and jobs come back on resume.
 
@@ -20,10 +20,13 @@ describe('scheduled jobs', () => {
   test('the section lists the jobs; a click opens one, Esc goes back; a firing counts as a run; ✕ cancel asks Claude', () =>
     withApp({ setup: widePanel, height: 44, width: 150, unfocused: true }, async app => {
       let s = await app.screen()
-      assert.ok(!s.includes('Scheduled'), 'no section without a job')
+      assert.ok(!s.includes('Scheduled') && !s.includes('⏰'), 'no tab without a job')
       await app.send('please schedule jobs')
       s = await app.waitFor('Scheduled them.')
-      s = await app.waitFor(/Scheduled +3 active/)
+      // In the tab row (⏰ and its count); a click opens the tab above it.
+      await app.waitFor(/⏰ 3/)
+      await app.openTab('⏰')
+      s = await app.waitFor(/Scheduled +3 active +✕ close/)
       // Each job: its mark, a short name (the reason, for a wakeup), when it runs, and how it stands.
       assert.match(rowOf(s, 'Check the deploy'), /⏰ Check the deploy and tell me if it is gr.* scheduled│/)
       assert.match(s, /every 5 min · next (?:\w{3} )?\d\d:\d\d/)
@@ -117,8 +120,9 @@ describe('scheduled jobs', () => {
     await withApp({ setup, args: ['--resume', 'old-1'], height: 44, width: 150 }, async app => {
       let s = await app.waitFor('PING-CRON again')
       assert.match(s, /⏰ scheduled job ran: “Reply with exactly PING-CRON\.”/)
+      await app.openTab('⏰')
       s = await app.waitFor(/Scheduled +none active/)
-      assert.match(rowOf(s, 'Reply with exactly PING-CRON.'), /expired/)
+      assert.match(rowOf(s, '⏰ Reply with exactly PING-CRON.'), /expired/)
       await app.click('Reply with exactly PING-CRON.', { area: 'panel' })
       s = await app.waitFor('Runs (2)')
       assert.match(s, /⏰ Recurring job +72deb24a +· +expired/)

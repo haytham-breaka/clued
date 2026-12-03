@@ -227,6 +227,11 @@ export type Kept = {
   prs?: Record<string, PrKept>
   /** The Claude account it runs as (app/accounts.ts): where to look first when it opens again. */
   account?: string
+  /**
+   * The panel's tab row (panel.ts): the tab open, what each tab listed when you last had it open (its
+   * • says what is new since), and what you dropped from Waiting on you (by key; it stays in its tab).
+   */
+  panel?: { tab?: string; seen?: Record<string, string>; dropped?: string[] }
 }
 
 /**

@@ -325,7 +325,7 @@ export function sessionsHint(v: SessionsView, picked: Item | undefined, width = 
  * those waiting on you first; each a click away, and a way to all of them. Rows `rowWidth` wide (the
  * panel's box), the header and footer `width`. None running: no section.
  */
-export function otherRows(items: Item[], accounts: AccountHead[], width: number, rowWidth: number, now: number, open: (key: string) => void, all: () => void, home = homedir()): { header: Line; rows: Line[]; footer: Line } | undefined {
+export function otherRows(items: Item[], accounts: AccountHead[], width: number, rowWidth: number, now: number, open: (key: string) => void, all: () => void, home = homedir()): { header: Line; rows: Line[]; footer: Line; count: number } | undefined {
   const others = items.filter(i => i.where !== 'this' && i.state !== 'stopped')
   if (!others.length) return undefined
   const w = others.filter(i => i.state === 'waiting').length
@@ -340,7 +340,7 @@ export function otherRows(items: Item[], accounts: AccountHead[], width: number,
       rows.push(fit(rowWidth, [{ text: ' ' }, mark(i.state), { text: ' ' }, { text: folderName(i.cwd, home), style: { fg: C.white } }, sep, { text: detail, style: { fg: C.gray } }], right).map(s => ({ ...s, action: () => open(i.key) })))
     }
   }
-  return { header, rows, footer: fit(width, [{ text: '    ' }, { text: 'all sessions', style: { fg: C.cyan }, action: all }, { text: '  Ctrl+T', style: { fg: C.gray }, action: all }]) }
+  return { header, rows, footer: fit(width, [{ text: '    ' }, { text: 'all sessions', style: { fg: C.cyan }, action: all }, { text: '  Ctrl+T', style: { fg: C.gray }, action: all }]), count: others.length }
 }
 
 /**

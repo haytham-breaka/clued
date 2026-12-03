@@ -1,4 +1,4 @@
-// The PRs you are reviewing in the chat's panel (PRs), a new comment on the PR itself (written by
+// The PRs you are reviewing in the chat's panel (its PRs tab), a new comment on the PR itself (written by
 // you or drafted by Claude, posted only after y), and ? explain on the conversation's folded comments
 // (the earlier ones, a bot's), against the fake gh (fake-gh.ts) and the fake Claude Code.
 
@@ -29,7 +29,10 @@ describe('/review: the PRs list in the chat\'s panel', () => {
         writeFileSync(join(home, '.clued', 'reviewing.json'), JSON.stringify({ reviewing: [{ url: 'https://github.com/bob/tools/pull/12', repo: 'bob/tools', number: 12, title: 'Fix the build', state: 'OPEN', checks: 'running', comments: 1, seen: 1, openedAt: old, checkedAt: old }] }))
       },
     }, async app => {
-      let s = await app.waitFor(/PRs +1/)
+      // In the tab row: PRs, with its count; a click opens it above the row.
+      await app.waitFor(/PRs 1/)
+      await app.openTab('PRs')
+      let s = await app.waitFor(/PRs +.*✕ close/)
       assert.match(s, /bob\/tools#12 /)
       // Its status was old: gh looked it up (pr.json's: a failing check).
       await app.waitFor(() => ghLog(app).some(l => l.startsWith('pr view https://github.com/bob/tools/pull/12 --json state,isDraft,title,statusCheckRollup,comments,reviews')))
@@ -37,10 +40,12 @@ describe('/review: the PRs list in the chat\'s panel', () => {
       await app.send('/review 152')
       await app.waitFor(loaded)
       app.keys('Escape')
-      s = await app.waitFor(/PRs +2/)
+      // The tab stays open (kept with the session).
+      s = await app.waitFor(/PRs 2/)
+      s = await app.waitFor(/PRs +.*✕ close/)
       // This folder's PR by its number; the other with its repository; the newest opened on top.
       const rows = s.split('\n')
-      const at = rows.findIndex(l => /PRs +2/.test(l))
+      const at = rows.findIndex(l => /^PRs +.*✕ close/.test(l))
       assert.match(rows[at + 1]!, / ✗ #152 Add discount codes/)
       assert.match(rows[at + 2]!, / ✗ bob\/tools#12 Add discount cod/)
       assert.deepEqual(kept(app).map(x => [x.number, x.comments, x.seen]), [[152, 6, 6], [12, 1, 1]])
@@ -48,14 +53,14 @@ describe('/review: the PRs list in the chat\'s panel', () => {
       await app.click('#152 Add discount codes', { area: 'panel' })
       await app.waitFor(loaded)
       app.keys('Escape')
-      await app.waitFor(/PRs +2/)
+      await app.waitFor(/PRs +.*✕ close/)
       // Under the pointer: ✓ done; a click takes it off, here only.
       await app.hover('#152 Add discount codes', { area: 'panel' })
       s = await app.waitFor(/#152 Add discount c.* ✓ done/)
       const before = ghLog(app).length
       await app.click('✓ done', { area: 'panel' })
       s = await app.waitFor('Done with #152 Add discount codes: off your list (nothing changed on GitHub).')
-      assert.match(s, /PRs +1/)
+      assert.match(s, /PRs 1/)
       assert.deepEqual(kept(app).map(x => x.number), [12])
       assert.equal(ghLog(app).length, before)
       assert.deepEqual(posts(app), [])

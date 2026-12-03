@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { canRerun, exitInFile, newShells, onShellCall, onShellLevel, onShellResult, onShellsExit, onShellTask, readOutput, rerunText, shellName, shellsFromTurns, shellState, shownShells, stopText, SHELL_CUT_KEEP_MS, SHELL_KEEP_MS } from '../../app/shells.ts'
 import type { Shell } from '../../app/shells.ts'
 import { panelLines } from '../../app/panel.ts'
-import type { PanelCtx } from '../../app/panel.ts'
+import type { Agent, PanelCtx } from '../../app/panel.ts'
 import { newTurn } from '../../app/session.ts'
 
 const NOW = 1_700_000_000_000
@@ -251,7 +251,7 @@ describe('its output', () => {
   })
 })
 
-describe('the Background section', () => {
+describe('background commands in the panel', () => {
   const noop = () => {}
   const ctx = (extra: Partial<PanelCtx>): PanelCtx => ({
     isResultsOnly: false, isWorking: false, isFolded: false, hscroll: 0, results: noop, fold: noop, side: noop,
@@ -267,35 +267,48 @@ describe('the Background section', () => {
   const s = (x: Partial<Shell>): Shell => ({ id: 'u', command: 'npm test', description: '', state: 'running', startedAt: now - 65_000, for: [], ...x })
   const text = (p: PanelCtx, width = 56) => panelLines(p, width).lines.map(l => l.map(x => x.text).join(''))
 
-  test('a row each: running for how long, or how it ended; the command and who ran it under it; the open one marked', () => {
+  const agent = (x: Partial<Agent>): Agent => ({ id: 'ag1', name: 'Test it', type: 'tester', isBackground: true, for: [], startedAt: now - 60_000, state: 'running', steps: 1, last: '', prompt: '', log: [], tasks: [], person: 'Maya', ...x })
+
+  test('under Agents, each under whoever started it (└): running for how long, or how it ended; the open one marked', () => {
     let opened = ''
     const p = ctx({
+      agents: [agent({})],
       shells: [
-        { shell: s({ id: 'a', description: 'Run the tests' }), by: 'Maya (tester)' },
+        { shell: s({ id: 'a', description: 'Run the tests', by: 'ag1' }), by: 'Maya (tester)' },
         { shell: s({ id: 'b', state: 'failed', exitCode: 2, endedAt: now - 5000 }) },
-        { shell: s({ id: 'c', state: 'stopped', endedAt: now - 5000 }) },
+        // Its agent isn't listed (gone a while): under Claude.
+        { shell: s({ id: 'c', state: 'stopped', endedAt: now - 5000, by: 'gone' }) },
         { shell: s({ id: 'd', state: 'done', endedAt: now - 5000 }) },
       ],
       openShell: id => (opened = id),
       jobView: 'a',
     })
     const L = text(p)
-    assert.match(L.find(l => l.includes('Background'))!, /Background +1 running/)
-    assert.match(L.find(l => l.includes('Run the tests'))!, /▸◐ Run the tests +running 1m 5s/)
-    assert.match(L.find(l => l.includes('by Maya'))!, /\$ npm test · by Maya \(tester\)/)
-    assert.match(L.find(l => l.includes('✕ npm test'))!, /failed \(exit 2\) 5s ago/)
-    assert.match(L.find(l => l.includes('■ npm test'))!, /stopped 5s ago/)
-    assert.match(L.find(l => l.includes('✓ npm test'))!, /done 5s ago/)
+    assert.ok(!L.some(l => l.includes('Background')), L.join('\n'))
+    const at = (what: string) => L.findIndex(l => l.includes(what))
+    // Claude's own (and those whose agent isn't listed) under Claude's row, the agent's under its own.
+    assert.ok(at('Claude (lead)') < at('✕ npm test') && at('✕ npm test') < at('■ npm test') && at('■ npm test') < at('✓ npm test') && at('✓ npm test') < at('Maya (tester)') && at('Maya (tester)') < at('Run the tests'), L.join('\n'))
+    assert.match(L[at('Run the tests')]!, /^ {3}▸ ◐ Run the tests +1m$/)
+    assert.match(L[at('✕ npm test')]!, /^ {3}└ ✕ npm test +failed 5s ago$/)
+    assert.match(L[at('■ npm test')]!, /└ ■ npm test +stopped 5s ago$/)
+    assert.match(L[at('✓ npm test')]!, /└ ✓ npm test +done 5s ago$/)
     const row = panelLines(p, 56).lines.find(l => l.map(x => x.text).join('').includes('Run the tests'))!
     row.find(x => x.text.includes('Run the tests'))!.action!()
     assert.equal(opened, 'a')
+    // Only commands, nobody working: Claude's row (idle) with them under it, and the header says how many run.
+    const only = text(ctx({ shells: [{ shell: s({}) }, { shell: s({ id: 'v', state: 'done', endedAt: now }) }] }))
+    assert.match(only.find(l => l.startsWith('Agents'))!, /Agents +1 in background$/)
+    assert.match(only.find(l => l.includes('Claude (lead)'))!, /idle$/)
+    // A name too long for its state in words: only when it ended (its mark says how).
+    const long = text(ctx({ shells: [{ shell: s({ description: 'Run every integration test of the shop', state: 'failed', endedAt: now - 5000 }) }] }), 34)
+    assert.match(long.find(l => l.includes('└ ✕'))!, /…\s+5s ago$/)
     // All finished: so it says.
-    assert.match(text(ctx({ shells: [{ shell: s({ state: 'done', endedAt: now }) }] })).find(l => l.includes('Background'))!, /all done/)
+    assert.match(text(ctx({ shells: [{ shell: s({ state: 'done', endedAt: now }) }] })).find(l => l.startsWith('Agents'))!, /all done/)
     // None: no section.
-    assert.ok(!text(ctx({})).some(l => l.includes('Background')))
+    assert.ok(!text(ctx({})).some(l => l.startsWith('Agents')))
   })
 
-  test('↻ run again on a stopped or failed row, when there is room; a click asks for that command', () => {
+  test('↻ run again under a stopped or failed row, when there is room; a click asks for that command', () => {
     let again = ''
     const shells = [
       { shell: s({ id: 'a' }) },
@@ -306,18 +319,15 @@ describe('the Background section', () => {
     const p = ctx({ shells, rerunShell: id => (again = id) })
     const L = text(p)
     assert.equal(L.filter(l => l.includes('↻ run again')).length, 2)
-    assert.match(L.find(l => l.includes('$ make lint'))!, /\$ make lint · ran 1m 0s +↻ run again/)
-    assert.match(L.find(l => l.includes('ran 1m') && !l.includes('make lint'))!, /ran 1m 0s +↻ run again/)
+    // Under it: what it ran (the row shows its description) and how long, then the button.
+    assert.match(L[L.findIndex(l => l.includes('└ ✕ Lint')) + 1]!, /^ {7}\$ make lint · ran 1m 0s +↻ run again$/)
     const rows = panelLines(p, 56).lines
     rows.find(l => l.some(x => x.text === '↻ run again'))!.find(x => x.text === '↻ run again')!.action!()
     assert.equal(again, 'b')
-    // Too narrow for it beside the rest: the command's view still has it.
-    assert.ok(!text(p, 24).some(l => l.includes('↻ run again')))
+    // Narrow: the button alone.
+    assert.ok(text(p, 24).some(l => /^ +↻ run again$/.test(l)))
     // No way to ask (a panel without it): no button.
     assert.ok(!text(ctx({ shells })).some(l => l.includes('↻ run again')))
-    // A stopped one with nothing else to say under it: the button alone.
-    const bare = text(ctx({ shells: [{ shell: s({ state: 'stopped' }) }], rerunShell: noop }))
-    assert.match(bare.find(l => l.includes('↻ run again'))!, /^\W*\s+↻ run again/)
   })
 
   test('folded: how many run, and a click opens the first', () => {
