@@ -41,6 +41,15 @@ The main marks: ⏳ Claude is on it, ✋ waiting on you, ✓ done, and ⚠ reply
 
 A message you send while Claude is busy waits in clued (`⏳ in queue`) and goes as a turn of its own when Claude's turn ends, one per turn, so each gets its own answer. A reply to the work in progress (a part of the running turn, its request, or a running agent's view) goes at once, so you can still steer. `/queue off` sends everything at once instead, into the running turn the way Claude Code does it.
 
+A message that adds to the one Claude is working on goes into that work at once instead of waiting: a correction ("I meant the other file", "قصدي الملف الثاني"), more detail, a constraint ("use zod, not yup"), or "also do X" for the same work. A new request still waits its turn. clued tells them apart while your message waits out its hold: an obvious one by its first words (`actually`, `also`, `I meant`, `wait`, `and`, `plus`, `بس`, `كمان`, `قصدي`…, or a very short message sent within 20 s of the one Claude is on), the rest by asking Haiku through your own Claude Code sign-in. When the answer doesn't come within 3 s, or Haiku is unsure, or anything fails, the message waits in queue as before: nothing is ever held up by it.
+
+- During the hold, a message about to be added says so under it: `◌ adds to “…” in 3s`.
+- Once sent, its bubble says `↪ added to your message “…”`. Until Claude reads it (`✓ sent`, not `✓✓`), `↪ send as its own turn instead` takes it out of the running turn and puts it in queue for a turn of its own.
+- A message in queue (or in its hold) shows `↪ add to current`, which sends it into the running work at once, as part of the message Claude is on.
+- **Tab** does the same as those two for your newest such message, so you don't need the mouse: it adds a message that waits, and takes out one just added. `(Tab)` marks the one it would move.
+
+Haiku gets only your new message, the text of the message(s) Claude is on, and a few words on what Claude is doing (`Bash · npm test`): nothing else from the chat. It runs in a Claude Code of its own, started as you write or send while Claude works and stopped after 5 minutes with nothing to do (about 200 MB while it runs). It has no tools, MCP servers, hooks, plugins or CLAUDE.md, saves no session, and runs as the session's account (`--account`). Each check is a few hundred tokens and counts toward your Claude usage. clued logs none of the text, only counts: `/queue smart` says how many messages it checked this session and how they went. `/queue smart off` turns it off (kept in `~/.clued/panel.json`), and `/queue smart on` back on; with it off, every message sent while Claude works waits in queue, and Tab still adds one. `/queue off` sends everything at once as before, whatever this is set to.
+
 Under each message, `✓ sent` means Claude Code has it, and `✓✓` means Claude has actually taken it in (a message sent into the running turn says `⏸ queued: Claude reads it at its next step` until then).
 
 Messages still in queue when the app closes are held again when you open the session.

@@ -111,7 +111,8 @@ describe('/feedback', () => {
     }))
 
   test('what looks private is highlighted and stops it until edited out; Esc keeps the draft for the next /bug (an alias)', () =>
-    withApp({}, async app => {
+    // Tall enough for the preview to show the description under the harness's CLUED_* settings.
+    withApp({ height: 40 }, async app => {
       await app.send('/bug')
       await app.waitFor('▸ Title')
       app.type('Crash')

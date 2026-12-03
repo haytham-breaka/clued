@@ -48,6 +48,7 @@ Type `/` and a menu lists the commands that match what you typed, each with a fe
 | `/hold <seconds>` | time to take a message back |
 | `/game [hints on\|off]` | open Comet, the game to play while Claude works (as Ctrl+G does); `hints on\|off`: the line that suggests it after a while of waiting ([details](usage.md#a-game-while-you-wait)) |
 | `/queue on\|off` | hold messages while Claude works |
+| `/queue smart on\|off` | while Claude works, send a message that adds to the one it's on (a correction, more detail, "also do X") into its work at once, and keep the rest in queue; on by default. Alone, `/queue smart` says how it did this session ([details](usage.md#sending-while-claude-works)) |
 | `/results` | hide Claude's steps and keep its results |
 | `/work folded\|edits\|all` | how much of Claude's work to show |
 | `/panel` | fold the panel |

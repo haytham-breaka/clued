@@ -39,3 +39,10 @@ export function appGuide(diagramSkill: boolean): string {
 /** The note line on a message sent while Claude works: `busyOn` the topics of the turns still running, `raised` this message's. */
 export const busyNote = (busyOn: string[], raised: { topicId: string }) =>
   `Sent while you were working on ${busyOn.join(', ')}: answer it in its own part (<<reply ${raised.topicId}>>) as soon as you have the answer, then go on with that work.`
+
+/**
+ * The note line on a message the smart queue (or Tab) added to the work on `on` (its topic id and
+ * start): a correction, more detail or a constraint for that work, taken in as part of it.
+ */
+export const addedNote = (on: string, text: string, raised: { topicId: string }) =>
+  `The user sent this while you were working on ${on} ("${text}"), as an addition to it: a correction, more detail or a constraint for that work. Take it into that work now (same_as ${on} in your tag); reply to ${raised.topicId} in a part of its own only if it asks something the work doesn't answer.`

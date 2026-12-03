@@ -47,7 +47,7 @@ export const ABOUT: Record<string, { args?: string; about: string }> = {
   feedback: { args: '[text]', about: 'report a bug or suggest an idea: privacy check and preview, nothing is posted for you; GitHub\'s new-issue page opens filled in for you to submit' },
   review: { args: '[number | link]', about: 'review a GitHub pull request here: its overview, checks and every file\'s diff (alone: the PR of this branch; needs gh)' },
   hold: { args: '<seconds>', about: 'time to edit or delete a message before it goes' },
-  queue: { args: 'on|off', about: 'hold messages sent while Claude works until its turn ends' },
+  queue: { args: 'on|off | smart on|off', about: 'hold messages sent while Claude works until its turn ends; smart: one that adds to the work goes into it at once' },
   results: { about: 'hide Claude\'s steps and keep its results' },
   work: { args: 'folded|edits|all', about: 'how much of Claude\'s work the chat shows' },
   panel: { about: 'fold the panel' },

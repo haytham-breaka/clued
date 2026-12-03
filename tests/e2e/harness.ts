@@ -113,6 +113,8 @@ export async function launch(opts: LaunchOpts = {}) {
     CLUED_HOLD_MS: '0',
     // And a message sent while Claude works goes at once too (Claude Code folds it in), unless a test sets it.
     CLUED_QUEUE: '0',
+    // And the smart queue doesn't ask Haiku (the fake's classifier) unless a test sets it.
+    CLUED_SMART: '0',
     // A toast stays up (it goes after 3.5 s in the app): its row going moves the chat down a row, and
     // a click on its way, at a place looked up a moment before, would land a row off.
     CLUED_TOAST_MS: '600000',

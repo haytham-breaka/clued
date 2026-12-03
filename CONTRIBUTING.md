@@ -39,6 +39,7 @@ app/
   chat.ts          drawing the chat: bubbles, quotes, steps, live views
   panel.ts         drawing the panel: unread, waiting on you, working, agents, recent messages
   inbox.ts         which reply answers which message, message states, questions in a message
+  smart-queue.ts   the smart queue: whether a message sent while Claude works adds to its work (Haiku)
   session.ts       history from Claude Code's session file, and what the app keeps per session
   markdown.ts      Markdown to terminal text
   diff.ts, text.ts diffs and text width
