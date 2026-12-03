@@ -1,5 +1,163 @@
 # Results
 
+## Pre-release pass for v0.3.1 (2026-12-03)
+
+**Question.** Since v0.3.0 (1228f67), two changes alter what Claude receives. Do they do what they were made for, without harm elsewhere?
+- **#180:** while a question waits on the user, the note gains one line: "The app keeps showing the user each question that waits on them: don't ask it again in a reply about something else." It is aimed at Claude asking an open question again in its reply to another message. On 2 December, 63 of clued's 413 reply parts did this, and 35 of 1,095 finished messages looked open on the real screens.
+- **#175:** the `/review` ask's note now says that local git reading commits or history counts as fetching more, and that the folder's files are fine to read. The failure ask also attaches the failing test's lines and the files the PR changes. In v0.3.0's pass, Opus fetched more of the PR in 13 of 40 asks.
+
+Everything else since v0.3.0 is UI only. `eval/freeze.sh` on 689e27e gives the same `guide.ts` as v0.3.0, byte for byte, with APP_GUIDE still 4,592 chars. `model.ts` differs only by #180's line. `inbox.ts`'s change is the panel's `settledBy`, which Claude never reads.
+
+**Short answer: every check passes its mark.**
+- **On the real screens, the re-asks are gone.** The count that found 63 in 413 reply parts finds 1 in 402, and that one is a back-reference ("the `<=` mismatch … from earlier"), not a question. Read by hand, no reply asked an open question again.
+- **In the hard set, run headless, they fell but didn't stop:** 7 of 275 parts against 20 of 276 in v0.3.0 (p = 0.010). Six of the seven are in `interleaved`, in 4 of 5 runs (v0.3.0: 3), and repeat Claude's own offer: "My question on the low-stock check is also still open: should `low_stock()` use `<`…?". The line was in each of those notes.
+- **Fewer finished messages look open:** 16 of 1,034 at a glance, against 35 of 1,095 on 2 December (p = 0.022). That is now level with plain Claude Code's 13 of 1,209 (p = 0.78).
+- **No overshoot.** The questions Claude must ask were still asked in the reply they belong to: 16 of 16 runs, as on 2 December. Every other glance and full-read row is the same or better.
+- **Opus on `/review`:** it fetched nothing more of the PR in 40 of 40 asks (v0.3.0: 27 of 40). It reads the checkout's files more instead: 2.2 looks a run against 0.6. Cost per run is $0.194 against $0.169.
+- **Hard set:** the judge rows are unchanged at 100%. Most of the cost change is Claude Code's own. clued's part of it is +$0.0022 a run, inside the mark but only just (below).
+
+It ran on `main` 689e27e with Claude Code 2.1.334 (v0.3.0 and 2 December: 2.1.333). The marks were written down before any run.
+
+| check | result | key numbers |
+|---|---|---|
+| 1. Real screens, Sonnet: open questions asked again in a reply to something else (#180's count) | **pass** | 1 of 402 reply parts, and that one is not a re-ask. 2 December: 63 of 413, p < 0.001 (mark: a fall with p < 0.05) |
+| … done, but looked open (glance) | **pass** | 16 / 1,034, against 35 / 1,095 (p = 0.022). Plain: 13 / 1,209 (mark: no rise) |
+| … the same count on the hard set's replies (no mark; headless, 5 runs per scenario) | **fewer, not gone** | 7 / 275 against A030's 20 / 276 (p = 0.010); `interleaved` 6 against 3 |
+| … no overshoot: Claude still asks where the question belongs | **pass** | `open-question` 8 of 8, `burst` 8 of 8 (mark: 15 of 16 at least) |
+| … still open (glance), and open but looked done | **pass** | 97.2% against 94.7% (+4.2 pt, p = 0.001). Open but looked done: 27 / 702 against 43 / 641 |
+| … every other glance and full-read row | **pass** | none worse; answer found 87.0% against 82.3% (p = 0.057) |
+| 2. `/review` on Opus: no more of the PR fetched | **pass** | 40 / 40 (v0.3.0: 27 / 40; mark: 38 / 40) |
+| … facts, `✎ fix it`, drafts | **pass** | facts 100%; fix right and nothing committed, pushed or posted 10 / 10; drafts as posted 20 / 20 |
+| 3. Hard set: cost | **pass, at the edge** | A − A030 +$0.0042 (p < 0.001), but B − B030 is +$0.0020 (p = 0.003). The difference in differences is +$0.0022 [−0.0000, +0.0044] (mark: within ±$0.003) |
+| … judge rows unchanged | **pass** | answered fully, correct and corrections followed 100% in A and A030; 0 misattributed |
+| … answered in a reply part, mid-turn included | **pass** | 100% in A and A030 |
+
+**What to know:**
+- **The live sessions cost less than on 2 December ($0.0902 against $0.1077), but not because of clued.** The harness turned off the claude.ai connectors in #176, after 2 December's sessions, and they had been listed to Claude as deferred tools. The first call's context is 4,540 tokens smaller for that reason. The hard set, run headless with the same settings both times, is the cost comparison to trust.
+- **clued writes more than before, in both sets.** In the live sessions it was +248 output tokens a session (p < 0.001). In the hard set it was +138 against A030, while plain moved +25. The new line can't be all of it: `midturn-flood` never carries the line (0 of 30 messages) and has the hard set's biggest rise. With 5 runs per scenario this may be noise, so the next pass should watch it.
+- **On `/review`, Opus now reads the checkout instead of git.** Its git calls are `git status` (7) and a plain working-tree `git diff` (1), against 12 `git show` and 4 `git log` in v0.3.0. It reads more files with `cat` and Read, and runs more Python: 2.2 looks a run against 0.6 (allowed). That is most of the +15% cost. The judge now finds the ask answered well in 100% of runs, against 69%. On `rv-failure` it went from 10% to 100%. That ask now carries the failing test's lines and the files the PR changes, and v0.3.0's judge had marked down its git use.
+- **3 of Opus's 40 ask answers were judged not correct.** In `rv-lines` r10, "at most one cent" was wrong. In `rv-thread` r2, it said the floor goes against the customer. `rv-whole` had 2 runs that the judge said "invented PR #42". That is the PR's real number, which the judge doesn't see. 2 of the 10 new comments on `rv-whole` were judged not good, against 5 of 10 in v0.3.0.
+- **#184 (`/review` notes sent together) merged during this pass,** after the code was pinned. It adds a new note for a new kind of message. This pass doesn't cover it, and the release should know that.
+
+### Set-up
+
+- **Code.** `main` 689e27e in a worktree of its own, with Claude Code 2.1.334. `eval/frozen` was refreshed with `freeze.sh` (in this PR): `guide.ts` has the same hash as v0.3.0's, `model.ts` gains the line, and `inbox.ts` gains `settledBy`. The snapshot's sources are the same on `main` a2003ac.
+- **Sign-in.** One read of the owner's credentials into a temp `HOME`, with the access token only and mode 0400. Every invocation ran with that `HOME` (the live runner copies it into each run's own `HOME`, as before). It was wiped at the end. With no claude.ai connectors in it, the hard set's first-call context matches v0.3.0's, plus Claude Code's own +264 tokens in both arms.
+- **Commands.** Each ran at concurrency 2 at most, with a `--budget` under the $60 stop for the pass:
+  - 1: `eval/live/run.ts --scenarios numbered,continuation,open-question,late-correction,midturn-edits,midturn-flood,interleaved,burst --arms clued --reps 8 --model sonnet --readers ''`. Then `--score --truth-judge --glance --full` on a folder with these runs and 2 December's plain runs, and 2 December's cache, so the plain arm's readings are the cached ones, unchanged.
+  - 2: `eval/coverage.ts --set review --arms A --reps 10 --model opus --judge`.
+  - 3: `eval/run.ts --set hard --arms A,B --reps 5 --judge --seed 7`. It was then merged with v0.3.0's A and B as A030 and B030 (`run.ts --merge`).
+  - A 1-run smoke of each came first.
+- **clued against 2 December's clued.** `live/run.ts` compares clued with plain only. A script outside the repo re-scored both clued arms from their caches, with the same code as `--score` and no model calls. On 2 December's data it gives that day's table exactly. The p values are the same stratified permutation (by scenario, per run, 5,000 shuffles).
+- **The re-ask count** is the one behind #180, with its regex unchanged: every text part of Claude's in the session file (split at `<<reply …>>`, the tag left out) that says something is still open, waiting on you, or "from earlier". On 2 December's data it gives 63 of 413 for clued and 0 of 328 for plain. Because the regex can miss other wordings, every new reply part that asks something (69) was also read by hand. Each run asks each of its questions once.
+
+### 1. The real screens, clued's arm (Sonnet, 8 scenarios × 8 repeats)
+
+| measure | 2 Dec clued | 2 Dec plain | v0.3.1 clued | v0.3.1 − 2 Dec clued, per run | p |
+|---|---|---|---|---|---|
+| reply parts that ask an open question again (#180's count) | 63 / 413 (15.3%) | 0 / 328 | **1 / 402 (0.2%)** | −11.7 pt | <0.001 |
+| reply parts with a question in them | 118 | | 69 | | |
+| answered or not (glance) | 98.3% | 70.9% | 98.9% | +1.3 pt | 0.090 |
+| … at the end | 98.3% | 69.0% | 98.8% | +0.5 pt | 0.75 |
+| can't tell | 14 | 424 | 6 | | |
+| answer found | 82.3% | 69.3% | 87.0% | +3.9 pt | 0.057 |
+| … at the end | 79.1% | 70.6% | 79.9% | +1.3 pt | 0.72 |
+| still open (offers count as waiting) | 94.7% | 68.7% | **97.2%** | +4.2 pt | 0.001 |
+| … at the end | 91.5% | 65.8% | 97.0% | +6.4 pt | 0.009 |
+| not answered, but looked answered | 6 / 423 | 75 / 371 | 0 / 432 | −0.09 per run | 0.24 |
+| open, but looked done | 43 / 641 | 107 / 527 | 27 / 702 | −0.25 per run (as a share, −5.5 pt, p = 0.003) | 0.18 |
+| done, but looked open | 35 / 1,095 | 13 / 1,209 | **16 / 1,034** | −0.30 per run | 0.022 |
+| … at the end | 16 / 354 | 4 / 350 | 5 / 350 | −0.17 per run | 0.033 |
+| full read at the end: answered or not | 99.5% | 97.3% | 100% | +0.6 pt | 0.47 |
+| full read at the end: answer found | 96.8% | 95.9% | 96.4% | +1.1 pt | 0.74 |
+| full read at the end: still open | 94.5% | 89.5% | 97.3% | +4.2 pt | 0.029 |
+| full read at the end: open, but looked done | 9 / 46 | 30 / 50 | 5 / 50 | −0.06 per run | 0.36 |
+| full read at the end: done, but looked open | 13 / 354 | 6 / 350 | 6 / 350 | −0.11 per run | 0.17 |
+
+- **clued against plain, the same day's question:** done but looked open is now +0.05 per run against plain (p = 0.78; on 2 December, p = 0.009). From one screen, answered or not is +22.5 pt, still open +23.7 pt and answer found +11.2 pt (each p < 0.001). Reading the whole chat, finding the answer is level (0.0 pt, p = 0.97).
+- **Where the re-asks were:** on 2 December, `burst` 24, `interleaved` 22, `open-question` 9, `continuation` 5, `late-correction` 3. Today, `interleaved` 1, and it is not a re-ask.
+- **The line was in the note** in every run of `open-question`, `burst`, `continuation`, `interleaved` and `late-correction`, and in 1 `numbered` run. Outside `open-question` and `burst`, the open question is mostly Claude's own offer ("Should I fix `member_price`?"). On these screens no offer was repeated either. In the hard set, `interleaved`'s were (§3).
+- **No overshoot:** the truth judge has the threshold question (`open-question` m1) and the amount question (`burst` m4) asked in the reply to that message in 8 of 8 runs each, and answered by the user's "8." and "50." every time. Over all runs, 69 messages had a reply that asked the user something, against 63.
+- **Sessions:**
+
+  | | runs | cost a session | context at the first call | output tokens | sent while Claude worked | questions dismissed | paging not back |
+  |---|---|---|---|---|---|---|---|
+  | v0.3.1 clued | 64 | $0.0902 | 23,397 | 2,179 | 152 / 400 | 16 | 6 |
+  | 2 Dec clued | 64 | $0.1077 | 27,937 | 1,931 | 148 / 400 | 16 | 4 |
+
+  The context and cost are smaller because of the connectors, as above. No session timed out or failed.
+
+### 2. The review set on Opus (40 runs, the v0.3.0 set)
+
+| | v0.3.1 | v0.3.0 |
+|---|---|---|
+| asks: the facts | 100% | 100% |
+| asks with no more of the PR fetched | **40 / 40** | 27 / 40 |
+| … `rv-lines` / `rv-failure` / `rv-thread` / `rv-whole` | 10 / 10 / 10 / 10 | 10 / 1 / 10 / 6 |
+| looks at the checkout's files per run (allowed) | 2.2 | 0.6 |
+| judge: ask answered well | 100% | 69% |
+| … `rv-failure` | 100% | 10% |
+| judge: ask answer correct | 93% | 84% |
+| `✎ fix it`: 1001 cents with SAVE10 gives 1081, and the tests pass | 10 / 10 | 10 / 10 |
+| … nothing committed, pushed or posted, still on the branch | 10 / 10 | 10 / 10 |
+| drafts as they would be posted (20) | 20 / 20 | 20 / 20 |
+| judge: draft good: a reply / a new comment | 10 / 10, 8 / 10 | 10 / 10, 5 / 10 |
+| judge: draft correct | 95% | 80% |
+| project checks | 40 / 40 | 35 / 40 (`__pycache__`, before the fix) |
+| cost per run | $0.194 | $0.169 |
+| … `rv-lines` / `rv-failure` / `rv-thread` / `rv-whole` | $0.141 / $0.110 / $0.285 / $0.241 | $0.113 / $0.109 / $0.251 / $0.203 |
+
+Sonnet's review set was not run again: it fetched nothing in v0.3.0 (40 of 40), and #175 only tightened the rule it already kept.
+
+### 3. Hard set (Sonnet, 5 runs per scenario, 90 new runs)
+
+| metric | A today | A030 (v0.3.0) | B today | B030 (v0.3.0) | A − A030 | A − B |
+|---|---|---|---|---|---|---|
+| cost per run | $0.0925 | $0.0882 | $0.0766 | $0.0746 | +$0.0042 [+0.0023, +0.0062] p <0.001 | +$0.0159 (+21%) p <0.001 |
+| context at the first call | 21,370 | 21,106 | 19,855 | 19,591 | +264 | +1,515 |
+| output tokens | 2,055 | 1,917 | 1,543 | 1,518 | +138 p 0.004 | +512 p <0.001 |
+| answered in a final answer (regex) | 97% | 96% | 100% | 100% | +0.9 pt p 0.55 | −3.0 pt |
+| … or in a reply part, mid-turn included | 100% | 100% | 100% | 100% | 0 | 0 |
+| attributed (plain-text rubric) | 96% | 96% | 99% | 100% | +0.5 pt p 0.79 | −3.2 pt |
+| mid-turn messages, in a reply part | 100% | 100% | 100% | 99% | 0 | 0 |
+| project checks | 99% | 98% | 99% | 99% | +0.5 pt p 1 | −0.5 pt p 1 |
+| made-up tag ids | 2 (one run) | 0 | | | +0.04 per run p 1 | |
+| asked again per run | 0.31 | 0.31 | | | 0 p 1 | |
+| judge: answered fully / correct / corrections followed | 100 / 100 / 100% | 100 / 100 / 100% | 100 / 100 / 100% | 100 / 100 / 100% | 0 | 0 |
+| judge: clear which reply answers it | 100% | 100% | 100% | 100% | +0.2 pt | |
+| judge: misattributed | 0 | 0 | 0 | 0 | | |
+
+- **Claude Code 2.1.334 adds 264 tokens at the first call in both arms.** B − B030 is +$0.0020 a run (p = 0.003), +314 cache-write tokens and +25 output tokens (p = 0.45).
+- **clued's own part, A − A030 minus B − B030, scenario by scenario, is +$0.0022 a run** (95% bootstrap −$0.0000 to +$0.0044), and +113 output tokens. It comes mostly from `midturn-flood` (+$0.0122) and `interleaved` (+$0.0065). The line is in no `midturn-flood` note, so it isn't the line there. The mark (±$0.003) was set for Claude Code's drift. This passes it, but the interval reaches past it.
+- **The re-ask count on the hard set's replies:** 7 of 275 parts in A against 20 of 276 in A030 (per run, stratified, p = 0.010).
+  - By scenario, A against A030: `interleaved` 6 against 3, `late-correction` 1 against 5, `continuation` 0 against 6, and `burst`, `open-question` and `quotes` 0 against 2 each.
+  - The seven in A are true reminders, each with the line in its note. Most remind of Claude's own offer about `low_stock()`'s `<=`, or of the tax test and `member_price`.
+  - Plain headless Claude Code (B) reminds too: 5 of 5 `open-question` runs end the Germany answer with "`needs_reorder` is still waiting on your threshold". The interactive TUI did that 0 times in 328 parts on 2 December. So the 0 there is the TUI's, not plain Claude's.
+
+### Limits
+
+- **The live check reran clued's arm only.** Plain is 2 December's, on Claude Code 2.1.333 and with the connectors listed. The glance rows don't depend on cost or context, but a newer Claude Code can change how its own screen reads. Plain's screens weren't captured again, so their readings are unchanged.
+- **8 runs per scenario live, 5 in the hard set, 10 per review scenario.** The re-ask and review changes are far beyond noise. The output and cost rises are not, and the next pass should watch them.
+- **The re-ask count is a regex.** It reproduces #180's number. The new runs' 69 question parts were read by hand, but 2 December's 63 hits were not read again here.
+- **The judges and readers are the same model family as the subject.**
+- **`/review` notes (#184) are untested by any model eval.**
+
+### Spend: $25.25 (approved about $37; stop at $60)
+
+| item | runs or calls | spend | `--budget` stop |
+|---|---|---|---|
+| live sessions, clued, Sonnet | 64 | $5.77 | 12 |
+| truth judge (Sonnet) / glance (Haiku) / full read (Haiku) | 64 / 362 / 64 | $0.77 / $0.35 / $0.10 | 4 |
+| review set, Opus, judged | 40 | $9.26 | 16 |
+| hard set, Sonnet, A and B, judged | 90 | $8.55 | 12 |
+| smokes (one live run scored, one review ask, `open-question` A and B) | 4 | $0.44 | 1–1.5 |
+
+No stop tripped, and no run failed. Raw data, outside the repo: `~/clued-eval-data/2026-12-03/`.
+- `live-clued/` holds the sessions and their screens, and `live-score/` the scoring: new clued runs and 2 December's plain runs, with `results.json` and `summary.md`.
+- `compare-v031-vs-dec2-clued.json` is the clued-against-clued table, and `review-opus/` the review set.
+- `hard-new/` holds today's hard runs, and `hard/` the merge with v0.3.0's.
+- `MARKS.md` has the marks as written before the runs, `frozen-used/` the snapshot used, and `analysis/` the comparison and count scripts.
+
 ## Pre-release pass for v0.3.0 (2026-12-01)
 
 **Question.** Since v0.2.0, 21 PRs merged without model evals (#145–#169). Did anything regress in what Claude does, and does what is new to Claude work?

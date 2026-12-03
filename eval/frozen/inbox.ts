@@ -3,7 +3,7 @@
 
 import { keyOf, stripTag } from './model.ts'
 import type { Board } from '../../types/index.d.ts'
-import type { Turn } from '../../app/session.ts'
+import type { Link, Turn } from '../../app/session.ts'
 import { remember } from '../../app/text.ts'
 
 /** One reply in Claude's answer: `to` holds the topic ids (your messages) it answers. */
@@ -225,6 +225,11 @@ export type MessageRef = {
   replyId?: string
   /** The text of that reply (the panel shows its gist under the message). */
   replyText?: string
+  /**
+   * When that reply asked you something and the message is done since: the reply to your later
+   * message that answered the question (↩ reply, or Claude's "about"), which the gist shows instead.
+   */
+  settledBy?: { id: string; text: string }
   active?: boolean
   stale?: boolean
   queued?: boolean
@@ -322,7 +327,8 @@ export function questionOf(text: string): string | undefined {
 
 export type Inbox = { unread: PartRef[]; waiting: (PartRef & { question: string })[]; messages: MessageRef[] }
 
-export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, live: Live = { isWorking: false, busy: new Set(), now: Date.now() }): Inbox {
+/** `links`: what each of your messages replied to (Kept.links, by turn key). */
+export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, live: Live = { isWorking: false, busy: new Set(), now: Date.now() }, links: Readonly<Record<string, Pick<Link, 'key' | 'who' | 'anchor'>>> = {}): Inbox {
   const parts: PartRef[] = []
   for (const turn of turns) (turn.parts ?? []).forEach((part, index) => parts.push({ id: partId(turn, index), turn, index, part, preview: preview(part.text) }))
   const latestFor = new Map<string, PartRef>()
@@ -343,6 +349,19 @@ export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, li
   const openFrom: boolean[] = []
   for (let i = turns.length - 1, open = false; i >= 0; i--) openFrom[i] = open = open || !turns[i]!.isDone
   const topicOf = (t: Turn) => t.topicId ?? topicByKey.get(t.key)?.id
+  // The latest reply to a later message of yours that replied to an earlier one (by that one's key):
+  // "8." linked to "Add needs_reorder" (whose reply asked for the threshold) and answered "Added it".
+  const answeredLater = new Map<string, PartRef>()
+  turns.forEach(t => {
+    const link = links[t.key]
+    const id = link && topicOf(t)
+    const reply = id ? latestFor.get(id) : undefined
+    if (!link || !reply) return
+    // Your message, or the messages a quoted reply of Claude's answered.
+    const quoted = link.who === 'claude' && link.anchor?.startsWith('part:') ? partById.get(link.anchor.slice(5)) : undefined
+    const keys = quoted ? quoted.part.to.flatMap(to => topicById.get(to)?.messageKeys ?? []) : link.who === 'me' ? [link.key] : []
+    for (const k of keys) answeredLater.set(k, reply)
+  })
 
   // Waiting on you: a message whose topic waits on you, through the latest part that answered it,
   // when that part asks something; or any recent part ending on a question you haven't answered since.
@@ -416,7 +435,11 @@ export function inbox(turns: Turn[], board: Board, read: ReadonlySet<string>, li
     const updatedAt = Math.max(turn.at, repliedAt, statusAt)
     // The tag that came with a reply stamps its topic a moment later: that is still the reply.
     const event = updatedAt === turn.at ? 'sent' : repliedAt && updatedAt - repliedAt < 10_000 ? 'replied' : 'status'
-    messages.push({ turn, topicId, state, replyId, ...(reply ? { replyText: reply.part.text } : {}), updatedAt, event, ...(active ? { active } : {}), ...(stale ? { stale } : {}), ...(queued ? { queued } : {}), ...(topic ? { homeId: topic.id } : {}) })
+    // Its reply asked, and it is done since: the question's answer was what settled it.
+    const later = state === 'done' && reply && questionOf(reply.part.text) ? answeredLater.get(turn.key) : undefined
+    const after = later && reply && (indexOf.get(later.turn)! - indexOf.get(reply.turn)! || later.index - reply.index) > 0
+    const settledBy = after ? { id: later!.id, text: later!.part.text } : undefined
+    messages.push({ turn, topicId, state, replyId, ...(reply ? { replyText: reply.part.text } : {}), ...(settledBy ? { settledBy } : {}), updatedAt, event, ...(active ? { active } : {}), ...(stale ? { stale } : {}), ...(queued ? { queued } : {}), ...(topic ? { homeId: topic.id } : {}) })
   })
   // What is being worked on first, then what waits in queue (oldest first: Claude takes them in
   // order), then what Claude still owes with nothing on it ("waiting"), then the rest by newest
