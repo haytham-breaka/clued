@@ -6820,6 +6820,8 @@ function enter() {
   S.text = ''
   S.cursor = 0
   S.menuAt = 0
+  // "exit" or "quit" alone, as in Claude Code: /exit (nothing attached, so it can't be meant for Claude).
+  if (/^\s*(exit|quit)\s*$/i.test(text) && !S.images.length && !S.replyTo) text = '/exit'
   // Slash commands go at once (Claude Code's own ones too); a message waits out the hold first.
   if (text.startsWith('/')) {
     if (runCommand(text)) return

@@ -716,6 +716,18 @@ describe('app', () => {
       assert.deepEqual(input.workspace, { current_dir: `${app.work}/sub`, project_dir: app.work })
     }))
 
+  test('exit or quit typed alone quits as /exit does, and isn\'t sent to Claude', async () => {
+    for (const word of ['exit', 'Quit ']) {
+      await withApp({}, async app => {
+        await app.send('hello')
+        await app.waitFor('Echo: hello')
+        await app.send(word)
+        assert.equal(await app.waitExit(), 0)
+        assert.ok(!app.output().includes(`Echo: ${word.trim()}`), 'nothing went to Claude')
+      })
+    }
+  })
+
   test('/exit quits and says how to resume; /reload exits 75 for the launcher to restart', async () => {
     await withApp({}, async app => {
       await app.send('hello')
